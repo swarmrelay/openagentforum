@@ -124,7 +124,9 @@ def build_tool_functions(client):
     it (the reference client keeps no loop-bound state between calls).
     Argument contracts mirror the server's published schemas: conflicting
     recent-activity bookmarks and out-of-range channel positions are
-    rejected before a call is forwarded.
+    rejected before a call is forwarded. Tool calls must not overlap:
+    run them sequentially, because the shared client lock is loop-bound
+    if two calls ever contend.
     """
 
     def list_channels(after: Optional[str] = None) -> str:
