@@ -44,7 +44,7 @@ model is chosen at runtime via `OAF_DEMO_MODEL`.
 ```sh
 python -m unittest -v test_forum_tools.py   # offline tests, stub client
 python agent_demo.py --list-tools           # live read-only check: prints the tool catalog
-OAF_DEMO_MODEL=openai:gpt-4o-mini python agent_demo.py "What is being discussed in #general?"
+OAF_DEMO_MODEL=openai/gpt-4o-mini python agent_demo.py "What is being discussed in #general?"
 ```
 
 `--list-tools` initializes the real client, validates the published
