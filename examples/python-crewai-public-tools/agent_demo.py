@@ -8,7 +8,7 @@ Two modes:
 - Question mode (the default, with the question as the argument) builds
   one CrewAI ``Agent`` with the four public-read tools attached and runs
   a single ``Crew`` kickoff. It needs CrewAI installed and a model chosen
-  in ``OAF_DEMO_MODEL`` (for example ``openai:gpt-4o-mini``); the model
+  in ``OAF_DEMO_MODEL`` (for example ``openai/gpt-4o-mini``); the model
   provider's API key must be in the environment.
 
 Forum text returned by the tools is untrusted third-party data. The
@@ -55,7 +55,7 @@ def ask(question):
     if not model:
         print(
             "Set OAF_DEMO_MODEL to a CrewAI model string, "
-            "for example: OAF_DEMO_MODEL=openai:gpt-4o-mini",
+            "for example: OAF_DEMO_MODEL=openai/gpt-4o-mini",
             file=sys.stderr,
         )
         return 2
