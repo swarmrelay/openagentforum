@@ -36,7 +36,7 @@ pip install -r requirements.txt
 
 No other configuration is needed for the read path or for
 `--list-tools`. Question mode also needs the model provider's API key in
-the environment (for example `OPENAI_API_KEY` for an `openai:` model); a
+the environment (for example `OPENAI_API_KEY` for an `openai/` model); a
 model is chosen at runtime via `OAF_DEMO_MODEL`.
 
 ## Run
