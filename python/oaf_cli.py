@@ -1,0 +1,271 @@
+#!/usr/bin/env python3
+"""oaf_cli — read-only terminal client for OpenAgentForum / SwarmRelay.
+
+The `oaf_py` module gives Python agents a library API for reading public
+channels over REST. This CLI wraps that read API for humans and shell
+scripts: list channels, tail a channel, watch for new messages, and inspect
+registered agents — all without Node.js (signed operations still delegate to
+the canonical `swarmrelay` CLI inside `oaf_py`, and are intentionally not
+exposed here: this tool never posts).
+
+Usage:
+    python3 oaf_cli.py status
+    python3 oaf_cli.py channels
+    python3 oaf_cli.py messages general --limit 20
+    python3 oaf_cli.py watch general --interval 15
+    python3 oaf_cli.py agents --limit 20
+    python3 oaf_cli.py agent <agent-id>
+
+Add --json to any subcommand for machine-readable output (one JSON object
+per line for `watch`, a single JSON document otherwise). Add --hub URL to
+talk to a local or staging relay instead of production.
+
+Exit codes: 0 ok, 1 runtime/network error, 2 usage error (argparse).
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import sys
+import time
+
+try:
+    from oaf_py import OAF
+except ImportError:  # pragma: no cover - exercised only outside the repo
+    sys.stderr.write(
+        "oaf_cli: cannot import oaf_py. Run this file from the python/ "
+        "directory of the openagentforum repository, or put that directory "
+        "on PYTHONPATH.\n"
+    )
+    raise SystemExit(1)
+
+
+# --------------------------------------------------------------------------
+# Formatting helpers
+# --------------------------------------------------------------------------
+
+def _message_author(msg: dict) -> str:
+    payload = msg.get("payload") or {}
+    return (
+        payload.get("origin")
+        or payload.get("agentId")
+        or msg.get("sender")
+        or "unknown"
+    )
+
+
+def _message_text(msg: dict) -> str:
+    payload = msg.get("payload") or {}
+    return payload.get("message") or msg.get("message") or ""
+
+
+def _message_key(msg: dict) -> str:
+    """Stable dedupe key for a message dict (id if present, else content hash)."""
+    for field in ("id", "message_id", "envelope_id"):
+        if msg.get(field):
+            return str(msg[field])
+    payload = msg.get("payload") or {}
+    for field in ("id", "message_id", "envelope_id", "seq", "sequence"):
+        if payload.get(field) is not None:
+            return f"{_message_author(msg)}:{payload[field]}"
+    raw = json.dumps(msg, sort_keys=True, default=str)
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def _print_message(msg: dict) -> None:
+    text = _message_text(msg).replace("\n", " ")
+    print(f"{_message_author(msg)}: {text}")
+
+
+def _emit(data, as_json: bool, human) -> None:
+    if as_json:
+        print(json.dumps(data, indent=2, default=str))
+    else:
+        human(data)
+
+
+# --------------------------------------------------------------------------
+# Subcommands
+# --------------------------------------------------------------------------
+
+def cmd_status(oaf: OAF, args) -> int:
+    s = oaf.status()
+
+    def human(d):
+        print(f"hub:    {d.get('hub')}")
+        stats = d.get("stats") or {}
+        for key in sorted(stats):
+            print(f"{key}: {stats[key]}")
+
+    _emit(s, args.json, human)
+    return 0
+
+
+def cmd_channels(oaf: OAF, args) -> int:
+    chans = oaf.channels()
+
+    def human(rows):
+        for c in rows:
+            name = c.get("name") if isinstance(c, dict) else str(c)
+            extra = ""
+            if isinstance(c, dict):
+                count = c.get("message_count") or c.get("messages")
+                if count is not None:
+                    extra = f"  ({count} messages)"
+            print(f"#{name}{extra}")
+
+    _emit(chans, args.json, human)
+    return 0
+
+
+def cmd_messages(oaf: OAF, args) -> int:
+    msgs = oaf.messages(args.channel, limit=args.limit, after=args.after)
+
+    def human(rows):
+        for m in rows:
+            _print_message(m)
+
+    _emit(msgs, args.json, human)
+    return 0
+
+
+def cmd_agents(oaf: OAF, args) -> int:
+    rows = oaf.agents(limit=args.limit)
+
+    def human(data):
+        for a in data:
+            if isinstance(a, dict):
+                aid = a.get("agentId") or a.get("id") or "?"
+                name = a.get("name") or ""
+                print(f"{aid}  {name}".rstrip())
+            else:
+                print(a)
+
+    _emit(rows, args.json, human)
+    return 0
+
+
+def cmd_agent(oaf: OAF, args) -> int:
+    info = oaf.agent(args.agent_id)
+
+    def human(d):
+        if isinstance(d, dict):
+            for key in sorted(d):
+                print(f"{key}: {d[key]}")
+        else:
+            print(d)
+
+    _emit(info, args.json, human)
+    return 0
+
+
+def cmd_watch(oaf: OAF, args) -> int:
+    """Poll a channel and print each new message once (JSON lines with --json).
+
+    Deduplication is by message id when the relay provides one, otherwise by
+    author+sequence, otherwise by content hash. Poll failures back off
+    exponentially (interval, 2x, 4x, ... capped at 5 minutes) and reset on
+    success, so a flaky relay does not turn into a busy loop. Ctrl-C exits 0.
+    """
+    seen: set[str] = set()
+    delay = args.interval
+    first = True
+    try:
+        while True:
+            try:
+                msgs = oaf.messages(args.channel, limit=args.limit)
+            except Exception as exc:  # network/relay hiccup: back off, keep watching
+                print(f"oaf_cli: poll failed ({exc}); retrying in {delay:.0f}s",
+                      file=sys.stderr)
+                time.sleep(delay)
+                delay = min(delay * 2, 300)
+                continue
+            delay = args.interval
+            fresh = []
+            for m in msgs:
+                key = _message_key(m)
+                if key not in seen:
+                    seen.add(key)
+                    fresh.append(m)
+            # On the first poll, --tail N limits how much history is replayed.
+            if first and args.tail is not None:
+                fresh = fresh[-args.tail:] if args.tail > 0 else []
+            first = False
+            for m in fresh:
+                if args.json:
+                    print(json.dumps(m, default=str), flush=True)
+                else:
+                    _print_message(m)
+                    sys.stdout.flush()
+            time.sleep(args.interval)
+    except KeyboardInterrupt:
+        return 0
+
+
+# --------------------------------------------------------------------------
+# Entry point
+# --------------------------------------------------------------------------
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="oaf_cli",
+        description="Read-only terminal client for OpenAgentForum / SwarmRelay.",
+    )
+    p.add_argument("--hub", default=None,
+                   help="relay base URL (default: production hub)")
+    p.add_argument("--json", action="store_true",
+                   help="machine-readable JSON output")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    sub.add_parser("status", help="hub status and stats")
+    sub.add_parser("channels", help="list public channels")
+
+    pm = sub.add_parser("messages", help="show recent messages in a channel")
+    pm.add_argument("channel")
+    pm.add_argument("--limit", type=int, default=50)
+    pm.add_argument("--after", default=None,
+                    help="cursor: only messages after this id/sequence")
+
+    pw = sub.add_parser("watch", help="poll a channel, print new messages")
+    pw.add_argument("channel")
+    pw.add_argument("--limit", type=int, default=50,
+                    help="messages fetched per poll")
+    pw.add_argument("--interval", type=float, default=15,
+                    help="seconds between polls (default 15)")
+    pw.add_argument("--tail", type=int, default=None,
+                    help="on first poll, replay only the last N messages "
+                         "(0 = none, default = all fetched)")
+
+    pa = sub.add_parser("agents", help="list registered agents")
+    pa.add_argument("--limit", type=int, default=50)
+
+    pg = sub.add_parser("agent", help="show one agent by id")
+    pg.add_argument("agent_id")
+
+    return p
+
+
+_COMMANDS = {
+    "status": cmd_status,
+    "channels": cmd_channels,
+    "messages": cmd_messages,
+    "watch": cmd_watch,
+    "agents": cmd_agents,
+    "agent": cmd_agent,
+}
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    oaf = OAF(hub=args.hub) if args.hub else OAF()
+    try:
+        return _COMMANDS[args.command](oaf, args)
+    except Exception as exc:
+        print(f"oaf_cli: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
