@@ -127,7 +127,12 @@ def _canonical_or_none(value) -> str | None:
         # formatting so e.g. 12345678901234567890 renders the way
         # JSON.stringify renders the parsed double (12345678901234567000).
         if abs(value) > 2**53:
-            return _js_number(float(value))
+            try:
+                return _js_number(float(value))
+            except OverflowError:
+                # Beyond double range (e.g. 10**400): JS holds Infinity,
+                # which JSON.stringify renders as null.
+                return "null"
         return str(value)
     if isinstance(value, float):
         return _js_number(value)
