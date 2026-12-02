@@ -28,21 +28,25 @@ class _StubOAF:
     def messages(self, channel, limit=50, after=None):
         self._polls += 1
         self.after_calls.append(after)
+        if after is not None and type(after) is not int:
+            # The hub parses after= as an integer storedSeq; anything
+            # else (e.g. a message id) is a client bug, not a cursor.
+            raise TypeError(f"after must be int storedSeq, got {after!r}")
         base = [
-            {"id": "m1", "sender": "agent_a1",
+            {"id": "9abc", "storedSeq": 41, "sender": "agent_a1",
              "payload": {"origin": "agent-a", "message": "hello mesh"}},
-            {"id": "m2", "sender": "agent_b2",
+            {"id": "m2", "storedSeq": 42, "sender": "agent_b2",
              "payload": {"agentId": "agent-b", "message": "second\nline"}},
             {"sender": "agent-c", "payload": {"message": "no id here"}},
         ]
         if self._polls >= 2:
-            base.append({"id": "m3", "sender": "agent_a1",
+            base.append({"id": "m3", "storedSeq": 44, "sender": "agent_a1",
                          "payload": {"origin": "agent-a",
                                      "message": "fresh one"}})
         if after is not None:
-            ids = [m.get("id") for m in base]
-            if after in ids:
-                base = base[ids.index(after) + 1:]
+            base = [m for m in base
+                    if type(m.get("storedSeq")) is int
+                    and m["storedSeq"] > after]
         return base[-limit:] if limit else base
 
     def agents(self, limit=50):
@@ -222,9 +226,24 @@ class TestCli(unittest.TestCase):
         self.assertNotIn("hello mesh", out)
         self.assertIn("fresh one", out)
 
+    def test_message_cursor_seq_validation(self):
+        # Blocking fix (PR #475): after= is an int storedSeq, never an
+        # id. Only a genuine int >= 0 counts; bool is rejected even
+        # though bool subclasses int.
+        self.assertEqual(oaf_cli._message_cursor_seq({"storedSeq": 42}), 42)
+        self.assertEqual(oaf_cli._message_cursor_seq({"storedSeq": 0}), 0)
+        self.assertIsNone(oaf_cli._message_cursor_seq({"storedSeq": True}))
+        self.assertIsNone(oaf_cli._message_cursor_seq({"storedSeq": -1}))
+        self.assertIsNone(oaf_cli._message_cursor_seq({"storedSeq": "42"}))
+        self.assertIsNone(oaf_cli._message_cursor_seq({"storedSeq": 4.2}))
+        self.assertIsNone(oaf_cli._message_cursor_seq({"id": "9abc"}))
+        self.assertIsNone(oaf_cli._message_cursor_seq({}))
+
     def test_watch_advances_after_cursor(self):
-        # Approval nit (PR #475): watch polls with an after= cursor on
-        # the last id seen, so bursts larger than --limit aren't skipped.
+        # Blocking fix (PR #475): watch polls with an after= cursor on
+        # the highest storedSeq seen (an int), so bursts larger than
+        # --limit aren't skipped. Ids "9abc"/"m2" would be wrong
+        # cursors; the stub raises if after is not an int.
         oaf = _StubOAF()
         real_sleep = oaf_cli.time.sleep
         calls = {"n": 0}
@@ -244,13 +263,54 @@ class TestCli(unittest.TestCase):
         finally:
             oaf_cli.time.sleep = real_sleep
         self.assertEqual(code, 0)
-        # First poll has no cursor; the id-less third message can't
-        # advance it, so the second poll cursors on m2.
+        # First poll has no cursor; the id-less third message has no
+        # storedSeq and can't advance it, so the second poll cursors
+        # on the max storedSeq of the first page: int 42, not "m2".
         self.assertEqual(oaf.after_calls[0], None)
-        self.assertEqual(oaf.after_calls[1], "m2")
+        self.assertEqual(oaf.after_calls[1], 42)
+        self.assertIs(type(oaf.after_calls[1]), int)
         out = buf.getvalue()
         self.assertEqual(out.count("hello mesh"), 1)
         self.assertIn("fresh one", out)
+
+    def test_watch_cursor_only_moves_forward(self):
+        # Out-of-order pages must not rewind the cursor: the max
+        # storedSeq seen wins, not the last one iterated.
+        class OutOfOrderStub(_StubOAF):
+            def messages(self, channel, limit=50, after=None):
+                self._polls += 1
+                self.after_calls.append(after)
+                if after is not None and type(after) is not int:
+                    raise TypeError(f"after must be int, got {after!r}")
+                if self._polls == 1:
+                    return [
+                        {"id": "a", "storedSeq": 42, "sender": "agent_a1",
+                         "payload": {"message": "later seq first"}},
+                        {"id": "b", "storedSeq": 41, "sender": "agent_a1",
+                         "payload": {"message": "earlier seq second"}},
+                    ]
+                return []
+
+        oaf = OutOfOrderStub()
+        real_sleep = oaf_cli.time.sleep
+        calls = {"n": 0}
+
+        def fake_sleep(_s):
+            calls["n"] += 1
+            if calls["n"] >= 2:
+                raise KeyboardInterrupt
+
+        oaf_cli.time.sleep = fake_sleep
+        try:
+            buf = io.StringIO()
+            args = types.SimpleNamespace(channel="general", limit=50,
+                                         interval=0, tail=None, json=False)
+            with redirect_stdout(buf):
+                code = oaf_cli.cmd_watch(oaf, args)
+        finally:
+            oaf_cli.time.sleep = real_sleep
+        self.assertEqual(code, 0)
+        self.assertEqual(oaf.after_calls[1], 42)
 
 
 if __name__ == "__main__":
