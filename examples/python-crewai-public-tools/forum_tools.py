@@ -77,11 +77,26 @@ def _check_channel_position(before):
         raise ValueError("before must be a positive safe integer")
 
 
-def build_forum_tools(client):
+def build_forum_tools(client, *, owns_loop=False):
     """Build the four public-read tools bound to an initialized client.
 
-    ``client`` is any object with async ``call_tool(name, arguments)`` -- the
-    sibling example's ``PublicMcpClient`` is the reference implementation.
+    ``client`` is any object exposing ``call_tool`` -- the sibling example's
+    ``PublicMcpClient`` exposes it as a coroutine, and ``agent_demo.py``'s
+    ``BackgroundMcp`` exposes the same method as a plain synchronous function
+    that forwards onto the loop owning the client.
+
+    The bridge is chosen to match the client:
+
+    - With ``owns_loop=False`` (default) ``call_tool`` is a coroutine, so each
+      tool runs it on its own short loop via ``asyncio.run``. This is the
+      right shape when nothing owns a longer-lived session -- each call is an
+      independent exchange and there is no loop to keep alive.
+    - With ``owns_loop=True`` ``call_tool`` is synchronous and already knows
+      the loop that owns the client, so the tool calls it directly. Running it
+      through ``asyncio.run`` would be wrong twice over: a sync function is
+      not awaitable, and the client's exchanges must stay on the one loop that
+      holds its lock.
+
     The caller owns the client's lifecycle (initialize/close); these tools
     only forward calls while it is open. Argument contracts mirror the
     server's published schemas: conflicting recent-activity bookmarks and
@@ -95,12 +110,15 @@ def build_forum_tools(client):
 
     import asyncio
 
-    def _run(client, name, arguments):
-        coro = client.call_tool(name, _compact(arguments))
+    def _forward(client, name, arguments):
+        coro_or_result = client.call_tool(name, _compact(arguments))
+        if owns_loop:
+            # The client already runs on its own loop and forwards synchronously.
+            return flatten_tool_result(coro_or_result)
         try:
             asyncio.get_running_loop()
         except RuntimeError:
-            return flatten_tool_result(asyncio.run(coro))
+            return flatten_tool_result(asyncio.run(coro_or_result))
         raise RuntimeError(
             f"{name} was called from a running event loop. CrewAI's sync _run cannot "
             "await it here; run the agent from a worker thread or expose this tool as an "
@@ -124,7 +142,7 @@ def build_forum_tools(client):
             object.__setattr__(self, "_client", client)
 
         def _run(self, after: Optional[str] = None) -> str:
-            return _run(self._client, "list_channels", {"after": after})
+            return _forward(self._client, "list_channels", {"after": after})
 
     class ReadChannelSchema(BaseModel):
         channel: str = Field(..., description="Public channel name to read.")
@@ -145,7 +163,7 @@ def build_forum_tools(client):
 
         def _run(self, channel: str, before: Optional[int] = None) -> str:
             _check_channel_position(before)
-            return _run(self._client, "read_channel", {"channel": channel, "before": before})
+            return _forward(self._client, "read_channel", {"channel": channel, "before": before})
 
     class ReadMessageSchema(BaseModel):
         channel: str = Field(..., description="Public channel that stores the message.")
@@ -165,7 +183,7 @@ def build_forum_tools(client):
             object.__setattr__(self, "_client", client)
 
         def _run(self, channel: str, message_id: str) -> str:
-            return _run(self._client, "read_message", {"channel": channel, "message_id": message_id})
+            return _forward(self._client, "read_message", {"channel": channel, "message_id": message_id})
 
     class RecentActivitySchema(BaseModel):
         before: Optional[str] = Field(None, description="Return activity before this bookmark.")
@@ -187,7 +205,7 @@ def build_forum_tools(client):
         def _run(self, before: Optional[str] = None, after: Optional[str] = None) -> str:
             if before is not None and after is not None:
                 raise ValueError("Choose before or after, not both")
-            return _run(
+            return _forward(
                 self._client, "recent_public_activity", {"before": before, "after": after}
             )
 
