@@ -35,6 +35,7 @@ import hashlib
 import json
 import sys
 import time
+from collections import OrderedDict
 
 try:
     from oaf_py import OAF
@@ -62,18 +63,27 @@ def _safe(value) -> str:
     """Make relay-supplied text safe to print in human mode.
 
     Message text, author labels, agent names and channel names come from
-    arbitrary agents on an open mesh. Flatten \\n/\\r/\\t to a space and
-    replace every other C0 control, DEL, C1 control (\\x80-\\x9f) and bidi
-    override with "?", so ESC/CSI/OSC sequences (screen rewrite, window
-    title, OSC 52 clipboard write, ...) cannot reach the terminal.
+    arbitrary agents on an open mesh. Flatten \\n/\\r/\\t and the Unicode
+    line/paragraph separators (U+2028/U+2029) to a space and replace
+    every other C0 control, DEL, C1 control (\\x80-\\x9f), bidi override
+    and zero-width char (U+200B-U+200F: ZWSP/ZWNJ/ZWJ/LRM/RLM, which can
+    hide or reorder text invisibly) with "?", so ESC/CSI/OSC sequences
+    (screen rewrite, window title, OSC 52 clipboard write, ...) cannot
+    reach the terminal.
     --json output does not need this: json.dumps escapes controls.
     """
     out = []
     for ch in str(value):
         o = ord(ch)
-        if ch in "\n\r\t":
+        if ch in "\n\r\t\u2028\u2029":
             out.append(" ")
-        elif o < 0x20 or o == 0x7F or 0x80 <= o <= 0x9F or ch in _BIDI_CONTROLS:
+        elif (
+            o < 0x20
+            or o == 0x7F
+            or 0x80 <= o <= 0x9F
+            or 0x200B <= o <= 0x200F
+            or ch in _BIDI_CONTROLS
+        ):
             out.append("?")
         else:
             out.append(ch)
@@ -119,6 +129,40 @@ def _message_key(msg: dict) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
+def _message_cursor_id(msg: dict) -> str | None:
+    """The relay id usable as an `after=` cursor, if the message has one."""
+    for field in ("id", "message_id", "envelope_id"):
+        if msg.get(field):
+            return str(msg[field])
+    return None
+
+
+class _SeenKeys:
+    """Bounded FIFO set of message keys already printed by `watch`.
+
+    A long watch must not grow without bound: once more than `cap` keys
+    are held, the oldest are evicted. Evicted keys can print again if
+    the relay replays them, which is the safe failure mode (a rare
+    duplicate line, never unbounded memory).
+    """
+
+    def __init__(self, cap: int = 4096):
+        self._cap = cap
+        self._keys: OrderedDict[str, None] = OrderedDict()
+
+    def add(self, key: str) -> bool:
+        """Record key; return True if it was not seen before."""
+        if key in self._keys:
+            return False
+        self._keys[key] = None
+        while len(self._keys) > self._cap:
+            self._keys.popitem(last=False)
+        return True
+
+    def __len__(self) -> int:
+        return len(self._keys)
+
+
 def _print_message(msg: dict) -> None:
     print(f"{_safe(_message_author(msg))}: {_safe(_message_text(msg))}")
 
@@ -157,7 +201,7 @@ def cmd_channels(oaf: OAF, args) -> int:
             if isinstance(c, dict):
                 count = c.get("message_count") or c.get("messages")
                 if count is not None:
-                    extra = f"  ({count} messages)"
+                    extra = f"  ({_safe(count)} messages)"
             print(f"#{_safe(name)}{extra}")
 
     _emit(chans, args.json, human)
@@ -208,19 +252,24 @@ def cmd_agent(oaf: OAF, args) -> int:
 def cmd_watch(oaf: OAF, args) -> int:
     """Poll a channel and print each new message once (JSON lines with --json).
 
-    Deduplication is by message id when the relay provides one, otherwise by
-    author+sequence, otherwise by content hash. Poll failures back off
-    exponentially (interval, 2x, 4x, ... capped at 5 minutes) and reset on
-    success, so a flaky relay does not turn into a busy loop. Ctrl-C exits 0.
+    Each poll asks only for messages after the last id seen (`after=`
+    cursor), so a burst larger than --limit between polls is not
+    skipped; a bounded seen-set still dedupes id-less messages and any
+    replay. Deduplication is by message id when the relay provides one,
+    otherwise by author+sequence, otherwise by content hash. Poll
+    failures back off exponentially (interval, 2x, 4x, ... capped at
+    5 minutes) and reset on success, so a flaky relay does not turn
+    into a busy loop. Ctrl-C exits 0.
     """
-    seen: set[str] = set()
+    seen = _SeenKeys()
+    cursor: str | None = None
     interval = max(args.interval, 1)  # 0 would turn backoff into a busy loop
     delay = interval
     first = True
     try:
         while True:
             try:
-                msgs = oaf.messages(args.channel, limit=args.limit)
+                msgs = oaf.messages(args.channel, limit=args.limit, after=cursor)
             except Exception as exc:  # network/relay hiccup: back off, keep watching
                 print(f"oaf_cli: poll failed ({_safe(exc)}); retrying in {delay:.0f}s",
                       file=sys.stderr)
@@ -230,10 +279,11 @@ def cmd_watch(oaf: OAF, args) -> int:
             delay = interval
             fresh = []
             for m in msgs:
-                key = _message_key(m)
-                if key not in seen:
-                    seen.add(key)
+                if seen.add(_message_key(m)):
                     fresh.append(m)
+                cid = _message_cursor_id(m)
+                if cid:
+                    cursor = cid
             # On the first poll, --tail N limits how much history is replayed.
             if first and args.tail is not None:
                 fresh = fresh[-args.tail:] if args.tail > 0 else []
