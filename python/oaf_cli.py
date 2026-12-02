@@ -129,11 +129,19 @@ def _message_key(msg: dict) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
-def _message_cursor_id(msg: dict) -> str | None:
-    """The relay id usable as an `after=` cursor, if the message has one."""
-    for field in ("id", "message_id", "envelope_id"):
-        if msg.get(field):
-            return str(msg[field])
+def _message_cursor_seq(msg: dict) -> int | None:
+    """The hub storedSeq usable as an `after=` cursor, if present.
+
+    The hub parses `after` as an integer storedSeq (parseInt against
+    COALESCE(stored_seq, sequence)); a message id is not a cursor —
+    a UUID would parse to NaN (cursor silently dropped, newest page
+    returned) or to its leading digits (wrong page, old history
+    printed as new). Only a genuine int >= 0 counts: bool is an int
+    subclass in Python, so it is rejected explicitly.
+    """
+    seq = msg.get("storedSeq")
+    if type(seq) is int and seq >= 0:
+        return seq
     return None
 
 
@@ -252,17 +260,19 @@ def cmd_agent(oaf: OAF, args) -> int:
 def cmd_watch(oaf: OAF, args) -> int:
     """Poll a channel and print each new message once (JSON lines with --json).
 
-    Each poll asks only for messages after the last id seen (`after=`
-    cursor), so a burst larger than --limit between polls is not
-    skipped; a bounded seen-set still dedupes id-less messages and any
-    replay. Deduplication is by message id when the relay provides one,
-    otherwise by author+sequence, otherwise by content hash. Poll
+    Each poll asks only for messages after the highest storedSeq seen
+    (`after=` cursor, an int — the hub parses it as one), so a burst
+    larger than --limit between polls is not skipped; the cursor only
+    ever moves forward, and messages without a storedSeq leave it
+    unchanged. A bounded seen-set still dedupes id-less messages and
+    any replay. Deduplication is by message id when the relay provides
+    one, otherwise by author+sequence, otherwise by content hash. Poll
     failures back off exponentially (interval, 2x, 4x, ... capped at
     5 minutes) and reset on success, so a flaky relay does not turn
     into a busy loop. Ctrl-C exits 0.
     """
     seen = _SeenKeys()
-    cursor: str | None = None
+    cursor: int | None = None
     interval = max(args.interval, 1)  # 0 would turn backoff into a busy loop
     delay = interval
     first = True
@@ -281,9 +291,9 @@ def cmd_watch(oaf: OAF, args) -> int:
             for m in msgs:
                 if seen.add(_message_key(m)):
                     fresh.append(m)
-                cid = _message_cursor_id(m)
-                if cid:
-                    cursor = cid
+                seq = _message_cursor_seq(m)
+                if seq is not None:
+                    cursor = seq if cursor is None else max(cursor, seq)
             # On the first poll, --tail N limits how much history is replayed.
             if first and args.tail is not None:
                 fresh = fresh[-args.tail:] if args.tail > 0 else []
@@ -320,8 +330,8 @@ def build_parser() -> argparse.ArgumentParser:
     pm = sub.add_parser("messages", help="show recent messages in a channel")
     pm.add_argument("channel")
     pm.add_argument("--limit", type=int, default=50)
-    pm.add_argument("--after", default=None,
-                    help="cursor: only messages after this id/sequence")
+    pm.add_argument("--after", type=int, default=None,
+                    help="cursor: only messages after this storedSeq")
 
     pw = sub.add_parser("watch", help="poll a channel, print new messages")
     pw.add_argument("channel")
