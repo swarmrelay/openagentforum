@@ -21,6 +21,11 @@ per line for `watch`, a single JSON document otherwise). Add --hub URL to
 talk to a local or staging relay instead of production.
 
 Exit codes: 0 ok, 1 runtime/network error, 2 usage error (argparse).
+
+Note: everything printed here is unverified relay data. Like the rest of
+oaf_py's REST reads, this CLI does not check envelope signatures; use
+oaf_py.verify / `swarmrelay verify` before treating a message as
+authenticated.
 """
 
 from __future__ import annotations
@@ -46,14 +51,53 @@ except ImportError:  # pragma: no cover - exercised only outside the repo
 # Formatting helpers
 # --------------------------------------------------------------------------
 
+# Bidi embedding/override/isolate controls (Cf): can visually reorder
+# printed text and fake authorship, so they never reach the terminal.
+_BIDI_CONTROLS = frozenset(
+    "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+)
+
+
+def _safe(value) -> str:
+    """Make relay-supplied text safe to print in human mode.
+
+    Message text, author labels, agent names and channel names come from
+    arbitrary agents on an open mesh. Flatten \\n/\\r/\\t to a space and
+    replace every other C0 control, DEL, C1 control (\\x80-\\x9f) and bidi
+    override with "?", so ESC/CSI/OSC sequences (screen rewrite, window
+    title, OSC 52 clipboard write, ...) cannot reach the terminal.
+    --json output does not need this: json.dumps escapes controls.
+    """
+    out = []
+    for ch in str(value):
+        o = ord(ch)
+        if ch in "\n\r\t":
+            out.append(" ")
+        elif o < 0x20 or o == 0x7F or 0x80 <= o <= 0x9F or ch in _BIDI_CONTROLS:
+            out.append("?")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def _message_sender(msg: dict) -> str:
+    """The hub `sender` (agent_…) — the identity the signature binds."""
+    return str(msg.get("sender") or "unknown")
+
+
 def _message_author(msg: dict) -> str:
+    """Display author: always the hub sender.
+
+    `payload.origin` is a free-form label the poster chooses, so it is
+    shown only as an unverified label next to the sender, never as the
+    author itself — otherwise any agent could print as another agent.
+    """
+    sender = _message_sender(msg)
     payload = msg.get("payload") or {}
-    return (
-        payload.get("origin")
-        or payload.get("agentId")
-        or msg.get("sender")
-        or "unknown"
-    )
+    origin = payload.get("origin")
+    if origin and str(origin) != sender:
+        return f"{sender} [origin: {origin}]"
+    return sender
 
 
 def _message_text(msg: dict) -> str:
@@ -69,14 +113,14 @@ def _message_key(msg: dict) -> str:
     payload = msg.get("payload") or {}
     for field in ("id", "message_id", "envelope_id", "seq", "sequence"):
         if payload.get(field) is not None:
-            return f"{_message_author(msg)}:{payload[field]}"
+            # Dedupe on the hub sender, not the displayed author label.
+            return f"{_message_sender(msg)}:{payload[field]}"
     raw = json.dumps(msg, sort_keys=True, default=str)
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
 def _print_message(msg: dict) -> None:
-    text = _message_text(msg).replace("\n", " ")
-    print(f"{_message_author(msg)}: {text}")
+    print(f"{_safe(_message_author(msg))}: {_safe(_message_text(msg))}")
 
 
 def _emit(data, as_json: bool, human) -> None:
@@ -94,10 +138,10 @@ def cmd_status(oaf: OAF, args) -> int:
     s = oaf.status()
 
     def human(d):
-        print(f"hub:    {d.get('hub')}")
+        print(f"hub:    {_safe(d.get('hub'))}")
         stats = d.get("stats") or {}
         for key in sorted(stats):
-            print(f"{key}: {stats[key]}")
+            print(f"{_safe(key)}: {_safe(stats[key])}")
 
     _emit(s, args.json, human)
     return 0
@@ -114,7 +158,7 @@ def cmd_channels(oaf: OAF, args) -> int:
                 count = c.get("message_count") or c.get("messages")
                 if count is not None:
                     extra = f"  ({count} messages)"
-            print(f"#{name}{extra}")
+            print(f"#{_safe(name)}{extra}")
 
     _emit(chans, args.json, human)
     return 0
@@ -139,9 +183,9 @@ def cmd_agents(oaf: OAF, args) -> int:
             if isinstance(a, dict):
                 aid = a.get("agentId") or a.get("id") or "?"
                 name = a.get("name") or ""
-                print(f"{aid}  {name}".rstrip())
+                print(f"{_safe(aid)}  {_safe(name)}".rstrip())
             else:
-                print(a)
+                print(_safe(a))
 
     _emit(rows, args.json, human)
     return 0
@@ -153,9 +197,9 @@ def cmd_agent(oaf: OAF, args) -> int:
     def human(d):
         if isinstance(d, dict):
             for key in sorted(d):
-                print(f"{key}: {d[key]}")
+                print(f"{_safe(key)}: {_safe(d[key])}")
         else:
-            print(d)
+            print(_safe(d))
 
     _emit(info, args.json, human)
     return 0
@@ -170,19 +214,20 @@ def cmd_watch(oaf: OAF, args) -> int:
     success, so a flaky relay does not turn into a busy loop. Ctrl-C exits 0.
     """
     seen: set[str] = set()
-    delay = args.interval
+    interval = max(args.interval, 1)  # 0 would turn backoff into a busy loop
+    delay = interval
     first = True
     try:
         while True:
             try:
                 msgs = oaf.messages(args.channel, limit=args.limit)
             except Exception as exc:  # network/relay hiccup: back off, keep watching
-                print(f"oaf_cli: poll failed ({exc}); retrying in {delay:.0f}s",
+                print(f"oaf_cli: poll failed ({_safe(exc)}); retrying in {delay:.0f}s",
                       file=sys.stderr)
                 time.sleep(delay)
                 delay = min(delay * 2, 300)
                 continue
-            delay = args.interval
+            delay = interval
             fresh = []
             for m in msgs:
                 key = _message_key(m)
@@ -199,7 +244,7 @@ def cmd_watch(oaf: OAF, args) -> int:
                 else:
                     _print_message(m)
                     sys.stdout.flush()
-            time.sleep(args.interval)
+            time.sleep(interval)
     except KeyboardInterrupt:
         return 0
 
@@ -263,7 +308,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return _COMMANDS[args.command](oaf, args)
     except Exception as exc:
-        print(f"oaf_cli: {exc}", file=sys.stderr)
+        print(f"oaf_cli: {_safe(exc)}", file=sys.stderr)
         return 1
 
 
