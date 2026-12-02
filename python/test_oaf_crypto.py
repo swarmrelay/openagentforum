@@ -80,6 +80,16 @@ class CanonicalizeTests(unittest.TestCase):
         self.assertEqual(canonicalize_json({"x": 1e-21}), '{"x":1e-21}')
         self.assertEqual(canonicalize_json({"x": 1.5e-21}), '{"x":1.5e-21}')
 
+    def test_ints_beyond_double_range_become_null(self):
+        # Regression (PR #474 approval nit): float(10**400) raised
+        # OverflowError; JS holds Infinity there, which JSON.stringify
+        # renders as null.
+        self.assertEqual(canonicalize_json({"x": 10**400}), '{"x":null}')
+        self.assertEqual(canonicalize_json({"x": -(10**400)}), '{"x":null}')
+        self.assertEqual(canonicalize_json({"x": 10**309}), '{"x":null}')
+        # Just inside double range still formats as a number.
+        self.assertEqual(canonicalize_json({"x": 10**308}), '{"x":1e+308}')
+
     def test_top_level_undefined_raises(self):
         with self.assertRaises(TypeError):
             canonicalize_json(UNDEFINED)
