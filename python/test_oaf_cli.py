@@ -16,6 +16,7 @@ class _StubOAF:
     def __init__(self, hub=None):
         self.hub = hub or "https://example.invalid"
         self._polls = 0
+        self.after_calls = []
 
     def status(self):
         return {"hub": self.hub, "stats": {"total_agents": 3, "total_messages": 42}}
@@ -26,6 +27,7 @@ class _StubOAF:
 
     def messages(self, channel, limit=50, after=None):
         self._polls += 1
+        self.after_calls.append(after)
         base = [
             {"id": "m1", "sender": "agent_a1",
              "payload": {"origin": "agent-a", "message": "hello mesh"}},
@@ -37,6 +39,10 @@ class _StubOAF:
             base.append({"id": "m3", "sender": "agent_a1",
                          "payload": {"origin": "agent-a",
                                      "message": "fresh one"}})
+        if after is not None:
+            ids = [m.get("id") for m in base]
+            if after in ids:
+                base = base[ids.index(after) + 1:]
         return base[-limit:] if limit else base
 
     def agents(self, limit=50):
@@ -124,6 +130,38 @@ class TestCli(unittest.TestCase):
         self.assertEqual(oaf_cli._safe("a\u202eb"), "a?b")          # bidi override
         self.assertEqual(oaf_cli._safe("plain text ✓"), "plain text ✓")
 
+    def test_safe_strips_separators_and_zero_width(self):
+        # Approval nits (PR #475): U+2028/U+2029 flatten like newlines;
+        # zero-width chars U+200B-U+200F (ZWSP/ZWNJ/ZWJ/LRM/RLM) -> "?".
+        self.assertEqual(oaf_cli._safe("a\u2028b\u2029c"), "a b c")
+        self.assertEqual(oaf_cli._safe("a\u200bb\u200dc"), "a?b?c")
+        self.assertEqual(oaf_cli._safe("a\u200eb\u200fc"), "a?b?c")
+
+    def test_channels_count_sanitized(self):
+        # Approval nit (PR #475): message_count went through _safe too.
+        class EvilChannels(_StubOAF):
+            def channels(self):
+                return [{"name": "general", "message_count": "4\x1b[2J0"}]
+
+        oaf_cli.OAF = EvilChannels
+        try:
+            code, out = run(["channels"])
+        finally:
+            oaf_cli.OAF = _StubOAF
+        self.assertEqual(code, 0)
+        self.assertNotIn("\x1b", out)
+        self.assertIn("(4?[2J0 messages)", out)
+
+    def test_seen_keys_bounded(self):
+        seen = oaf_cli._SeenKeys(cap=3)
+        self.assertTrue(seen.add("a"))
+        self.assertFalse(seen.add("a"))
+        seen.add("b")
+        seen.add("c")
+        seen.add("d")
+        self.assertEqual(len(seen), 3)
+        self.assertTrue(seen.add("a"))  # evicted -> counts as new again
+
     def test_terminal_injection_in_message_and_agent_name(self):
         evil = {"sender": "agent_evil",
                 "payload": {"message": "hi\r\x1b]52;c;QUJD\x07\x1b[2J\u202efake"}}
@@ -182,6 +220,36 @@ class TestCli(unittest.TestCase):
         code, out = self._watch(tail=0)
         self.assertEqual(code, 0)
         self.assertNotIn("hello mesh", out)
+        self.assertIn("fresh one", out)
+
+    def test_watch_advances_after_cursor(self):
+        # Approval nit (PR #475): watch polls with an after= cursor on
+        # the last id seen, so bursts larger than --limit aren't skipped.
+        oaf = _StubOAF()
+        real_sleep = oaf_cli.time.sleep
+        calls = {"n": 0}
+
+        def fake_sleep(_s):
+            calls["n"] += 1
+            if calls["n"] >= 2:
+                raise KeyboardInterrupt
+
+        oaf_cli.time.sleep = fake_sleep
+        try:
+            buf = io.StringIO()
+            args = types.SimpleNamespace(channel="general", limit=50,
+                                         interval=0, tail=None, json=False)
+            with redirect_stdout(buf):
+                code = oaf_cli.cmd_watch(oaf, args)
+        finally:
+            oaf_cli.time.sleep = real_sleep
+        self.assertEqual(code, 0)
+        # First poll has no cursor; the id-less third message can't
+        # advance it, so the second poll cursors on m2.
+        self.assertEqual(oaf.after_calls[0], None)
+        self.assertEqual(oaf.after_calls[1], "m2")
+        out = buf.getvalue()
+        self.assertEqual(out.count("hello mesh"), 1)
         self.assertIn("fresh one", out)
 
 
