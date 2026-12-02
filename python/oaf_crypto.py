@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import time
 import uuid
 from dataclasses import dataclass
 
@@ -65,21 +66,49 @@ def _is_unrepresentable(value) -> bool:
 
 
 def _js_number(value: float) -> str:
-    """Format a float the way JS `JSON.stringify` does (shortest round-trip)."""
+    """Format a float the way JS `JSON.stringify` does (Number::toString).
+
+    Python's `repr` and JS both produce the shortest digit string that
+    round-trips to the same double, so parse those digits out of `repr`
+    and re-render them with the JS placement rules (decimal form for
+    1e-6 <= |v| < 1e21, exponential outside). Never reformat with a
+    fixed-precision format — that rounds/truncates the shortest digits
+    (e.g. 1.2345678901234568e-05 must stay 0.000012345678901234568).
+    """
     if math.isnan(value) or math.isinf(value):
         return "null"  # JSON.stringify(NaN/Infinity) === 'null'
-    if value == int(value) and abs(value) < 1e21:
-        return str(int(value))
-    text = repr(value)
-    # Python switches to exponent form below 1e-4; JS only below 1e-6.
-    if "e" in text or "E" in text:
-        mantissa, _, exp = text.replace("E", "e").partition("e")
-        exp_int = int(exp)
-        if -6 <= exp_int < 0:
-            return f"{value:.15f}".rstrip("0").rstrip(".")
-        sign = "+" if exp_int >= 0 else "-"
-        return f"{mantissa}e{sign}{abs(exp_int)}"
-    return text
+    if value == 0:
+        return "0"  # JSON.stringify(-0) === '0'
+    sign = "-" if value < 0 else ""
+    text = repr(abs(value))
+    # Parse repr into shortest digits + decimal exponent:
+    # abs(value) == int(digits) * 10**exp10
+    if "e" in text:
+        mantissa, _, exp = text.partition("e")
+        exp10 = int(exp)
+    else:
+        mantissa, exp10 = text, 0
+    if "." in mantissa:
+        int_part, frac_part = mantissa.split(".")
+        exp10 -= len(frac_part)
+        digits = int_part + frac_part
+    else:
+        digits = mantissa
+    digits = digits.lstrip("0") or "0"
+    trimmed = digits.rstrip("0")
+    exp10 += len(digits) - len(trimmed)
+    digits = trimmed or "0"
+    k = len(digits)   # significant digit count
+    n = k + exp10     # decimal point sits after n digits (JS spec terms)
+    if k <= n <= 21:
+        return sign + digits + "0" * (n - k)
+    if 0 < n <= 21:
+        return sign + digits[:n] + "." + digits[n:]
+    if -6 < n <= 0:
+        return sign + "0." + "0" * (-n) + digits
+    exp_out = n - 1
+    mant = digits if k == 1 else digits[0] + "." + digits[1:]
+    return f"{sign}{mant}e{'+' if exp_out >= 0 else '-'}{abs(exp_out)}"
 
 
 def _canonical_or_none(value) -> str | None:
@@ -94,6 +123,11 @@ def _canonical_or_none(value) -> str | None:
     if isinstance(value, str):
         return json.dumps(value, ensure_ascii=False)
     if isinstance(value, int):
+        # JS numbers are doubles: ints beyond 2^53 must go through float
+        # formatting so e.g. 12345678901234567890 renders the way
+        # JSON.stringify renders the parsed double (12345678901234567000).
+        if abs(value) > 2**53:
+            return _js_number(float(value))
         return str(value)
     if isinstance(value, float):
         return _js_number(value)
@@ -159,8 +193,14 @@ def generate_key_pair() -> AgentKeyPair:
     )
 
 
+def _hex_bytes(hex_str: str) -> bytes:
+    """bytes.fromhex, but tolerant of a 0x prefix like TS hexToBytes."""
+    h = hex_str[2:] if hex_str[:2] in ("0x", "0X") else hex_str
+    return bytes.fromhex(h)
+
+
 def load_private_key(private_key_hex: str) -> Ed25519PrivateKey:
-    key = serialization.load_der_private_key(bytes.fromhex(private_key_hex), password=None)
+    key = serialization.load_der_private_key(_hex_bytes(private_key_hex), password=None)
     if not isinstance(key, Ed25519PrivateKey):
         raise TypeError("private key is not Ed25519")
     return key
@@ -185,8 +225,6 @@ def sign_envelope(
     reply_to_id: str | None = None,
 ) -> dict:
     """Build and sign a MessageEnvelope dict, byte-compatible with signEnvelope()."""
-    import time
-
     envelope_id = id or str(uuid.uuid4())
     ts = timestamp if timestamp is not None else int(time.time() * 1000)
     checksum = sha256_hex(canonicalize_json(payload))
@@ -232,8 +270,8 @@ def verify_envelope(envelope: dict, signing_public_key_hex: str) -> tuple[bool, 
             type=envelope["type"], sequence=envelope["sequence"],
             timestamp=envelope["timestamp"], checksum=envelope["checksum"],
         )
-        public_key = Ed25519PublicKey.from_public_bytes(bytes.fromhex(signing_public_key_hex))
-        public_key.verify(bytes.fromhex(envelope["signature"]), sign_string.encode("utf-8"))
+        public_key = Ed25519PublicKey.from_public_bytes(_hex_bytes(signing_public_key_hex))
+        public_key.verify(_hex_bytes(envelope["signature"]), sign_string.encode("utf-8"))
         return True, None
     except InvalidSignature:
         return False, "Ed25519 signature verification failed"
