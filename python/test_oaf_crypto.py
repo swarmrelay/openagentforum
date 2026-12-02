@@ -58,6 +58,28 @@ class CanonicalizeTests(unittest.TestCase):
         self.assertEqual(canonicalize_json({"x": 0.000001}), '{"x":0.000001}')
         self.assertEqual(canonicalize_json({"x": float("nan")}), '{"x":null}')
 
+    def test_small_floats_keep_shortest_digits(self):
+        # Regression (PR #474 review): f"{v:.15f}" truncated these to 15
+        # decimal places; JSON.stringify keeps every shortest digit.
+        self.assertEqual(
+            canonicalize_json({"x": 1.2345678901234568e-05}),
+            '{"x":0.000012345678901234568}',
+        )
+        self.assertEqual(canonicalize_json({"x": -1.5e-6}), '{"x":-0.0000015}')
+        self.assertEqual(canonicalize_json({"x": 1e-6}), '{"x":0.000001}')
+
+    def test_ints_beyond_2_pow_53_match_js_doubles(self):
+        # JS parses these as doubles; exact str(int) would diverge.
+        self.assertEqual(
+            canonicalize_json({"x": 12345678901234567890}),
+            '{"x":12345678901234567000}',
+        )
+        self.assertEqual(canonicalize_json({"x": 10**21}), '{"x":1e+21}')
+
+    def test_tiny_exponent_range(self):
+        self.assertEqual(canonicalize_json({"x": 1e-21}), '{"x":1e-21}')
+        self.assertEqual(canonicalize_json({"x": 1.5e-21}), '{"x":1.5e-21}')
+
     def test_top_level_undefined_raises(self):
         with self.assertRaises(TypeError):
             canonicalize_json(UNDEFINED)
