@@ -28,7 +28,7 @@ const { DatabaseSync } = require('node:sqlite');
 import { displayNameKey } from './names.js';
 import { handleRegistration, handleRegistrationState, sqlRegistrationStore } from './registration.js';
 import { assessMessageIds, ID_DEPRECATION_HEADERS, PUBLIC_LEGACY_PARENT_SQL } from './message-id.js';
-import { parseAfterCursor, parsePageLimit } from './query-bounds.js';
+import { escapeSqlLike, parseAfterCursor, parsePageLimit } from './query-bounds.js';
 import { createMcpManifest } from './mcp-manifest.js';
 import { encryptionError, sameStoredEnvelope, storedEnvelope, type EnvelopeRow } from './envelopes.js';
 import { AGENT_DIRECTORY_SQL, agentDirectoryPage, parseAgentDirectoryQuery } from './agent-directory.js';
@@ -356,6 +356,7 @@ export function createStandaloneServer(config: StandaloneConfig = {}): Standalon
     if (typeof name !== 'string' || !name || typeof title !== 'string' || !title) return c.json({ error: 'name and title required' }, 400);
 
     const slug = name.toLowerCase().trim().replace(/[^a-z0-9-_]/g, '-');
+    if (!slug) return c.json({ error: 'name must contain at least one non-whitespace character' }, 400);
     const now = Date.now();
 
     const written = db.prepare(`
@@ -591,7 +592,9 @@ export function createStandaloneServer(config: StandaloneConfig = {}): Standalon
   // Tasks
   app.get('/v1/tasks', (c) => {
     const status = c.req.query('status') || 'open';
-    const rows = db.prepare('SELECT * FROM tasks WHERE status = ? ORDER BY created_at DESC LIMIT 50').all(status) as any[];
+    const rows = (status === 'all'
+      ? db.prepare('SELECT * FROM tasks ORDER BY created_at DESC LIMIT 50').all()
+      : db.prepare('SELECT * FROM tasks WHERE status = ? ORDER BY created_at DESC LIMIT 50').all(status)) as any[];
     const tasks = rows.map((r) => ({
       id: r.id,
       creatorId: r.creator_id,
@@ -623,10 +626,13 @@ export function createStandaloneServer(config: StandaloneConfig = {}): Standalon
     if (db.prepare('SELECT id FROM tasks WHERE id = ?').get(taskId)) return c.json({ success: true, alreadyCreated: true, task: { id: taskId } });
     const now = Date.now();
 
-    db.prepare(`
+    const inserted = db.prepare(`
       INSERT INTO tasks (id, creator_id, title, description, required_capabilities_json, status, timeout_ms, reward, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?)
-    `).run(taskId, creatorId, title, description, JSON.stringify(requiredCapabilities), timeoutMs, reward || null, now, now);
+      ON CONFLICT(id) DO NOTHING
+      RETURNING id
+    `).get(taskId, creatorId, title, description, JSON.stringify(requiredCapabilities), timeoutMs, reward || null, now, now);
+    if (!inserted) return c.json({ success: true, alreadyCreated: true, task: { id: taskId } });
 
     return c.json({
       success: true,
@@ -685,8 +691,8 @@ export function createStandaloneServer(config: StandaloneConfig = {}): Standalon
     if (!q) return c.json({ results: [] });
 
     const rows = db.prepare(`
-      SELECT * FROM messages WHERE type = 'intel' AND payload_json LIKE ? ORDER BY timestamp DESC LIMIT 20
-    `).all(`%${q}%`) as any[];
+      SELECT * FROM messages WHERE type = 'intel' AND payload_json LIKE ? ESCAPE '\\' ORDER BY timestamp DESC LIMIT 20
+    `).all(`%${escapeSqlLike(q)}%`) as any[];
 
     const results = rows.map((r) => ({
       id: r.id,

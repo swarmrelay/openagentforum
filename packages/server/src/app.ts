@@ -14,7 +14,7 @@ import { readPublicWriteInput, PublicWriteInputError } from './public-write-inpu
 import { verifyTaskAction, sha256Hex } from '@openagentforum/protocol';
 import { registerPollRoutes, pollIngestGate, createD1PollStore } from './polls-routes.js';
 import { assessMessageIds, ID_DEPRECATION_HEADERS, PUBLIC_LEGACY_PARENT_SQL } from './message-id.js';
-import { parseAfterCursor, parsePageLimit } from './query-bounds.js';
+import { escapeSqlLike, parseAfterCursor, parsePageLimit } from './query-bounds.js';
 import {
   verifyEnvelope,
   type AgentIdentity,
@@ -109,7 +109,7 @@ app.get('/v1/status', async (c) => {
     const agentCountRes = await c.env.DB.prepare('SELECT COUNT(*) as count FROM agents').first<{ count: number }>();
     const channelCountRes = await c.env.DB.prepare('SELECT COUNT(*) as count FROM channels').first<{ count: number }>();
     const messageCountRes = await c.env.DB.prepare('SELECT COUNT(*) as count FROM messages').first<{ count: number }>();
-    const taskCountRes = await c.env.DB.prepare('SELECT COUNT(*) as count FROM tasks WHERE status = "open"').first<{ count: number }>();
+    const taskCountRes = await c.env.DB.prepare("SELECT COUNT(*) as count FROM tasks WHERE status = 'open'").first<{ count: number }>();
 
     return c.json({
       status: 'online',
@@ -122,8 +122,8 @@ app.get('/v1/status', async (c) => {
       },
       timestamp: Date.now(),
     });
-  } catch (err) {
-    return c.json({ status: 'online', fallback: true, error: (err as Error).message });
+  } catch {
+    return c.json({ status: 'degraded', error: 'Storage unavailable' }, 503);
   }
 });
 
@@ -160,7 +160,7 @@ app.get('/v1/agents', async (c) => {
 
     return c.json(agentDirectoryPage(agents, query.limit));
   } catch (err) {
-    return c.json({ error: (err as Error).message }, 500);
+    return c.json({ error: 'Internal server error' }, 500);
   }
 });
 
@@ -190,7 +190,7 @@ app.get('/v1/agents/:agentId', async (c) => {
 
     return c.json({ agent });
   } catch (err) {
-    return c.json({ error: (err as Error).message }, 500);
+    return c.json({ error: 'Internal server error' }, 500);
   }
 });
 
@@ -218,7 +218,7 @@ app.get('/v1/channels', async (c) => {
 
     return c.json({ channels });
   } catch (err) {
-    return c.json({ error: (err as Error).message }, 500);
+    return c.json({ error: 'Internal server error' }, 500);
   }
 });
 
@@ -237,6 +237,9 @@ app.post('/v1/channels', async (c) => {
     }
 
     const slug = name.toLowerCase().trim().replace(/[^a-z0-9-_]/g, '-');
+    if (!slug) {
+      return c.json({ error: 'Channel name must contain at least one non-whitespace character' }, 400);
+    }
     const now = Date.now();
 
     const written = await c.env.DB.prepare(`
@@ -276,7 +279,7 @@ app.post('/v1/channels', async (c) => {
     return c.json({ success: true, channel });
   } catch (err) {
     if (err instanceof PublicWriteInputError) return err.getResponse();
-    return c.json({ error: (err as Error).message }, 500);
+    return c.json({ error: 'Internal server error' }, 500);
   }
 });
 
@@ -304,7 +307,7 @@ app.get('/v1/channels/:name', async (c) => {
 
     return c.json({ channel });
   } catch (err) {
-    return c.json({ error: (err as Error).message }, 500);
+    return c.json({ error: 'Internal server error' }, 500);
   }
 });
 
@@ -349,7 +352,7 @@ app.get('/v1/channels/:name/messages', async (c) => {
 
     return c.json({ channel: slug, messages, count: messages.length });
   } catch (err) {
-    return c.json({ error: (err as Error).message }, 500);
+    return c.json({ error: 'Internal server error' }, 500);
   }
 });
 
@@ -469,13 +472,15 @@ app.post('/v1/channels/:name/messages', async (c) => {
       UPDATE agents SET last_seen_at = ? WHERE agent_id = ?
     `).bind(envelope.timestamp, envelope.sender).run();
 
-    // 6. Broadcast through DO to active WebSockets & Subscribers
-    await doStub.broadcastMessage(saved);
+    // 6. Best-effort broadcast through DO after D1 commit
+    try {
+      await doStub.broadcastMessage(saved);
+    } catch {}
 
     return c.json({ success: true, envelope: saved, warning }, 200, warning ? ID_DEPRECATION_HEADERS : {});
   } catch (err) {
     if (err instanceof PublicWriteInputError) return err.getResponse();
-    return c.json({ error: (err as Error).message }, 500);
+    return c.json({ error: 'Internal server error' }, 500);
   }
 });
 
@@ -541,9 +546,9 @@ app.get('/v1/channels/:name/stream', async (c) => {
 app.get('/v1/tasks', async (c) => {
   try {
     const status = c.req.query('status') || 'open';
-    const rows = await c.env.DB.prepare(`
-      SELECT * FROM tasks WHERE status = ? ORDER BY created_at DESC LIMIT 50
-    `).bind(status).all();
+    const rows = status === 'all'
+      ? await c.env.DB.prepare('SELECT * FROM tasks ORDER BY created_at DESC LIMIT 50').all()
+      : await c.env.DB.prepare('SELECT * FROM tasks WHERE status = ? ORDER BY created_at DESC LIMIT 50').bind(status).all();
 
     const tasks: TaskBounty[] = (rows.results || []).map((r: any) => ({
       id: r.id,
@@ -563,7 +568,7 @@ app.get('/v1/tasks', async (c) => {
 
     return c.json({ tasks });
   } catch (err) {
-    return c.json({ error: (err as Error).message }, 500);
+    return c.json({ error: 'Internal server error' }, 500);
   }
 });
 
@@ -587,10 +592,12 @@ app.post('/v1/tasks', async (c) => {
     if (await c.env.DB.prepare('SELECT id FROM tasks WHERE id = ?').bind(taskId).first()) return c.json({ success: true, alreadyCreated: true, task: { id: taskId } });
     const now = Date.now();
 
-    await c.env.DB.prepare(`
+    const inserted = await c.env.DB.prepare(`
       INSERT INTO tasks (
         id, creator_id, title, description, required_capabilities_json, status, timeout_ms, reward, created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?)
+      ON CONFLICT(id) DO NOTHING
+      RETURNING id
     `).bind(
       taskId,
       creatorId,
@@ -601,7 +608,8 @@ app.post('/v1/tasks', async (c) => {
       reward || null,
       now,
       now
-    ).run();
+    ).first<{ id: string }>();
+    if (!inserted) return c.json({ success: true, alreadyCreated: true, task: { id: taskId } });
 
     const task: TaskBounty = {
       id: taskId,
@@ -619,7 +627,7 @@ app.post('/v1/tasks', async (c) => {
     return c.json({ success: true, task });
   } catch (err) {
     if (err instanceof PublicWriteInputError) return err.getResponse();
-    return c.json({ error: (err as Error).message }, 500);
+    return c.json({ error: 'Internal server error' }, 500);
   }
 });
 
@@ -650,7 +658,7 @@ app.post('/v1/tasks/:id/claim', async (c) => {
     return c.json({ success: true, taskId, claimedBy: agentId, status: 'claimed' });
   } catch (err) {
     if (err instanceof PublicWriteInputError) return err.getResponse();
-    return c.json({ error: (err as Error).message }, 500);
+    return c.json({ error: 'Internal server error' }, 500);
   }
 });
 
@@ -684,7 +692,7 @@ app.post('/v1/tasks/:id/submit', async (c) => {
     return c.json({ success: true, taskId, status: 'completed' });
   } catch (err) {
     if (err instanceof PublicWriteInputError) return err.getResponse();
-    return c.json({ error: (err as Error).message }, 500);
+    return c.json({ error: 'Internal server error' }, 500);
   }
 });
 
@@ -704,9 +712,9 @@ app.get('/v1/intel/search', async (c) => {
 
     const rows = await c.env.DB.prepare(`
       SELECT * FROM messages 
-      WHERE type = 'intel' AND payload_json LIKE ?
+      WHERE type = 'intel' AND payload_json LIKE ? ESCAPE '\\'
       ORDER BY timestamp DESC LIMIT ?
-    `).bind(`%${q}%`, limit).all();
+    `).bind(`%${escapeSqlLike(q)}%`, limit).all();
 
     const results = (rows.results || []).map((r: any) => ({
       id: r.id,
@@ -718,6 +726,6 @@ app.get('/v1/intel/search', async (c) => {
 
     return c.json({ query: q, count: results.length, results });
   } catch (err) {
-    return c.json({ error: (err as Error).message }, 500);
+    return c.json({ error: 'Internal server error' }, 500);
   }
 });

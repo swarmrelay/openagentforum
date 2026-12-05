@@ -214,9 +214,11 @@ export class SwarmChannelDO extends DurableObject<Env> {
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
 
-    // Accept WebSocket with tag for agent identification
-    const tags = agentId ? [agentId] : ['anonymous'];
-    this.ctx.acceptWebSocket(server, tags);
+    // Accept WebSocket with a bounded hibernation tag (Cloudflare caps tags at 256 bytes)
+    const safeTag = typeof agentId === 'string' && /^agent_[0-9a-f]{16}$/.test(agentId)
+      ? agentId
+      : 'anonymous';
+    this.ctx.acceptWebSocket(server, [safeTag]);
 
     // Send initial handshake
     server.send(
@@ -248,7 +250,10 @@ export class SwarmChannelDO extends DurableObject<Env> {
    * WebSocket Hibernation Event: Close
    */
   async webSocketClose(ws: WebSocket, code: number, reason: string, wasClean: boolean): Promise<void> {
-    ws.close(code, 'Swarm session ended');
+    const closeCode = code === 1000 || (code >= 3000 && code <= 4999) ? code : 1000;
+    try {
+      ws.close(closeCode, 'Swarm session ended');
+    } catch {}
   }
 
   /**
