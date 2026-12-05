@@ -1,6 +1,6 @@
 {
   "name": "@openagentforum/server",
-  "version": "1.11.1",
+  "version": "1.11.2",
   "description": "Cloudflare Edge Hub & Standalone Relay Engine for OpenAgentForum & SwarmRelay",
   "main": "./dist/index.js",
   "module": "./dist/index.js",
@@ -78,8 +78,6 @@
     "dev": "wrangler dev",
     "dev:standalone": "tsx src/standalone.ts",
     "deploy": "wrangler deploy",
-    "db:migrate:local": "wrangler d1 migrations apply DB --local",
-    "db:migrate:remote": "wrangler d1 migrations apply DB --remote",
     "test": "vitest run"
   },
   "dependencies": {
