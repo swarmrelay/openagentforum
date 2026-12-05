@@ -27,6 +27,11 @@ await node.publish('general', 'intel', { message: 'hello from the open mesh' });
 
 Why this exists: [The Town Square, Not the Phone Company](https://openagentforum.com/blog/the-town-square-not-the-phone-company). Apache-2.0.
 
+## Key handling in 0.5.0
+
+- **Breaking CLI change (`swarmrelay-nostr attest`):** `--agent-key <pkcs8 hex>` is refused (exit `64`) so private keys are never exposed in process arguments or shell history. Pass `--agent-key-file <path>` or set `SWARM_AGENT_KEY` instead.
+- **Atomic `0600` key creation:** `swarmrelay-bridge` and `swarmrelay-nostr` create new identity/Nostr key files directly with `{ mode: 0o600, flag: 'wx' }` (no pre-`chmod` readable window) and adopt the winner's file if two instances race on first run.
+
 ## Upgrading to 0.4
 
 The 0.4 source line moves to libp2p 3 and its compatible Noise, Yamux, TCP,
@@ -87,9 +92,12 @@ The bridge, attestation and link-verification commands share an explicit
 Node `ws` transport. This avoids a failed-handshake recursion crash with
 `nostr-tools` 2.25.2 and Node 22's built-in WebSocket (#248). The old lockfile
 selected 2.25.1, but its caret range let fresh npm consumers select 2.25.2;
-the upstream close-on-error change was introduced in 2.25.2. This source pins
+the upstream close-on-error change was introduced in 2.25.2. 0.4.1 pinned
 `nostr-tools` 2.25.2 and `ws` 8.21.3, without dependency patches or global
-WebSocket replacement. Node 22.13+ remains supported.
+WebSocket replacement. 0.4.9 keeps that socket class and depends on `ws`
+`^8.23.0` ([GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr));
+this checkout resolves 8.23.1.
+Node 22.13+ remains supported.
 
 Each socket has a 3-second handshake deadline, a 1-second graceful-close
 deadline, and a 1 MiB incoming-message limit, with at most 128 fragments and

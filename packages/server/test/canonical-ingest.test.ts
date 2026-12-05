@@ -53,20 +53,21 @@ describe.each(['Worker', 'standalone', 'Pages D1', 'Pages memory'] as const)('%s
     }
   });
 
-  it('warns on a legacy envelope ID and independently verifies the signed parent', async () => {
+  it('rejects a new non-canonical envelope ID at ingest after the sunset (#414)', async () => {
     const f = await setup(adapter);
     const legacyId = `urn:uuid:${crypto.randomUUID()}`;
     const payload = { message: 'legacy writer' };
     const legacy = await signed(f.key, f.channel, payload, await sha256Hex(canonicalizeJson(payload)), 0, legacyId);
     const response = await f.request(f.path, legacy);
-    expect(response.status).toBe(200);
-    expect(response.headers.get('Deprecation')).toBe('@1795132800');
-    expect(response.headers.get('Sunset')).toBe('Tue, 01 Dec 2026 00:00:00 GMT');
-    expect(await response.json()).toMatchObject({ envelope: { id: legacyId },
-      warning: { code: 'non_canonical_message_id', field: 'id', expected: CANONICAL_MESSAGE_ID_FORM, enforcedFrom: '2026-12-01' } });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({
+      code: 'non_canonical_message_id',
+      field: 'id',
+      expected: CANONICAL_MESSAGE_ID_FORM,
+    });
     for (const inReplyTo of [42, `urn:uuid:${crypto.randomUUID()}`]) {
       const reply = { message: 'reply', inReplyTo };
-      const invalid = await signed(f.key, f.channel, reply, await sha256Hex(canonicalizeJson(reply)), 1, `urn:uuid:${crypto.randomUUID()}`);
+      const invalid = await signed(f.key, f.channel, reply, await sha256Hex(canonicalizeJson(reply)), 1);
       const rejected = await f.request(f.path, invalid);
       expect(rejected.status).toBe(400);
       expect(await rejected.json()).toMatchObject({ field: 'inReplyTo' });
@@ -124,7 +125,8 @@ describe.each(['Worker', 'standalone', 'Pages D1', 'Pages memory'] as const)('%s
     expect(await replay.json()).toMatchObject({ success: true, alreadyStored: true });
     const other = await signed(f.key, f.channel, { message: 'different' }, await sha256Hex('{"message":"different"}'), 0, legacyId);
     const refused = await f.request(f.path, other);
-    expect(refused.status).toBe(409);
+    expect(refused.status).toBe(400);
+    expect(await refused.json()).toMatchObject({ code: 'non_canonical_message_id', field: 'id' });
     expect(f.db.prepare('SELECT COUNT(*) AS n FROM messages WHERE channel = ?').get(f.channel)?.n).toBe(1);
   });
 
@@ -189,10 +191,14 @@ describe.each(['Worker', 'standalone', 'Pages D1', 'Pages memory'] as const)('%s
 });
 
 describe('strict ID rollout', () => {
-  it('refuses new noncanonical IDs and preserves exact historical replays', async () => {
-    const { assessMessageIds } = await import('../src/message-id.js');
+  it('enforces canonical IDs by default while preserving exact historical replays and opt-out warning mode', async () => {
+    const { assessMessageIds, STRICT_ENVELOPE_IDS } = await import('../src/message-id.js');
+    expect(STRICT_ENVELOPE_IDS).toBe(true);
     const envelope = { id: `urn:uuid:${crypto.randomUUID()}`, type: 'intel', payload: {} };
-    expect(await assessMessageIds(envelope, async () => false, async () => false, true)).toMatchObject({ problem: { field: 'id' } });
-    expect(await assessMessageIds(envelope, async () => false, async () => true, true)).toEqual({});
+    expect(await assessMessageIds(envelope, async () => false, async () => false)).toMatchObject({ problem: { field: 'id' } });
+    expect(await assessMessageIds(envelope, async () => false, async () => true)).toEqual({});
+    expect(await assessMessageIds(envelope, async () => false, async () => false, false)).toMatchObject({
+      warning: { code: 'non_canonical_message_id', field: 'id', expected: CANONICAL_MESSAGE_ID_FORM },
+    });
   });
 });
