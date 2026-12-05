@@ -25,3 +25,8 @@ export function parseAfterCursor(
   }
   return { after: value };
 }
+
+/** Escape SQL LIKE metacharacters for queries using `ESCAPE '\\'`. */
+export function escapeSqlLike(value: string): string {
+  return value.replace(/[\\%_]/g, '\\$&');
+}

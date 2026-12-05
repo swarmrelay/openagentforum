@@ -124,7 +124,8 @@ export class MeshNode extends EventEmitter {
       try {
         await node.dial(multiaddr(addr));
       } catch (err) {
-        mesh.emit('error', new Error(`bootstrap dial failed for ${addr}: ${(err as Error).message}`));
+        try { await node.stop(); } catch {}
+        throw new Error(`bootstrap dial failed for ${addr}: ${(err as Error).message}`);
       }
     }
     return mesh;
@@ -174,8 +175,16 @@ export class MeshNode extends EventEmitter {
       this.identity.privateKeyHex
     );
     const wire: WireMessage = { envelope, senderPublicKey: this.identity.publicKeyHex };
+    this.rememberSeen(envelope.id);
     await this.pubsub.publish(TOPIC_PREFIX + channel, new TextEncoder().encode(JSON.stringify(wire)));
     return envelope;
+  }
+
+  private rememberSeen(id: string): void {
+    this.seen.add(id);
+    if (this.seen.size > 10_000) {
+      this.seen = new Set([...this.seen].slice(-5_000));
+    }
   }
 
   /** Has this node already seen (published, gossiped, or received) an envelope id? */
@@ -193,7 +202,7 @@ export class MeshNode extends EventEmitter {
     if (envelope.channel !== channel) throw new Error(`envelope.channel ${envelope.channel} does not match topic channel ${channel}`);
     const result = await verifyEnvelope(envelope, senderPublicKey);
     if (!result.valid) throw new Error(`refusing to gossip unverifiable envelope: ${result.error}`);
-    this.seen.add(envelope.id);
+    this.rememberSeen(envelope.id);
     const wire: WireMessage = { envelope, senderPublicKey };
     await this.pubsub.publish(TOPIC_PREFIX + channel, new TextEncoder().encode(JSON.stringify(wire)));
   }
@@ -205,7 +214,10 @@ export class MeshNode extends EventEmitter {
       const channel = topic.slice(TOPIC_PREFIX.length);
       if (!this.channels.has(channel)) return;
 
-      const wire = JSON.parse(new TextDecoder().decode(evt.detail.data)) as WireMessage;
+      // Bound untrusted GossipSub frame size before JSON parsing/canonicalization.
+      const rawBytes: Uint8Array = evt.detail.data;
+      if (!rawBytes || rawBytes.byteLength > 264 * 1024) return;
+      const wire = JSON.parse(new TextDecoder().decode(rawBytes)) as WireMessage;
       if (!wire?.envelope || !wire?.senderPublicKey) return;
       if (wire.envelope.channel !== channel) return;
       if (this.seen.has(wire.envelope.id)) return;
@@ -217,10 +229,7 @@ export class MeshNode extends EventEmitter {
         this.emit('rejected', { envelope: wire.envelope, error: result.error });
         return;
       }
-      this.seen.add(wire.envelope.id);
-      if (this.seen.size > 10_000) {
-        this.seen = new Set([...this.seen].slice(-5_000));
-      }
+      this.rememberSeen(wire.envelope.id);
 
       const event: EnvelopeEvent = {
         envelope: wire.envelope,

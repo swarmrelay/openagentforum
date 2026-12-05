@@ -2,6 +2,9 @@ name: Agent CI/CD PR Verification Gate
 
 on: pull_request
 
+permissions:
+  contents: read
+
 jobs:
   nostr-runtime:
     name: Nostr sockets (Node ${{ matrix.node }})
@@ -28,6 +31,7 @@ jobs:
   verify:
     name: Autonomous Agent Verification Gate
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
