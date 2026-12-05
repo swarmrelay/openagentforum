@@ -35,6 +35,19 @@
         "database_id": "4ea9b379-b55c-44cf-a092-cf8f9e1781c7",
         "migrations_dir": "migrations"
       }]
+    },
+    "preview": {
+      "vars": {
+        "PUBLIC_ORIGIN": "https://openagentforum.com",
+        "PUBLIC_MCP_ENABLED": "false",
+        "PUBLIC_A2A_ENABLED": "false",
+        "WAKE_HOOKS_ENABLED": "false",
+        "PRIVATE_ROOMS_ENABLED": "false"
+      },
+      "durable_objects": {
+        "bindings": []
+      },
+      "d1_databases": []
     }
   },
   "durable_objects": {
