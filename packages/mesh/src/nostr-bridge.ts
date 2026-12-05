@@ -11,7 +11,7 @@
  *
  * Flags: --hub URL  --relays wss://a,wss://b  --channels a,b  --state file
  *        --nostr-key file (secp256k1 secret, created on first run, 0600)
- *        --agent-key <pkcs8 hex> --agent-pub <hex>   (attest only)
+ *        --agent-key-file <path> --agent-pub <hex>   (attest only; or set SWARM_AGENT_KEY)
  *        --sequence N   (attest only; explicit override of the signed counter.
  *                        Default is max(sequence)+1 from the full #general
  *                        record, so a bare attest never reuses a counter, #53)
@@ -26,8 +26,9 @@
  * none accepted, it is skipped, loudly, after REFUSAL_DEADLINE_MS, so one
  * refused event cannot stop the channel. Logs carry each relay's reason.
  */
-import { readFileSync, writeFileSync, existsSync, chmodSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { classifyArchiveFailure, type ArchiveFailureOutcome } from './archive-outcome.js';
+import { resolveAttestAgentKey, writeSecretFileExclusive } from './key-files.js';
 import { signEnvelope, deriveAgentId, fetchChannelRecord, nextSequenceFor, type MessageEnvelope } from '@openagentforum/protocol';
 import {
   envelopeToEvent, verifyCarriedEnvelope, createAttestationEvent, attestationPayload, verifyLink,
@@ -53,8 +54,9 @@ const log = (...a: unknown[]) => console.log(new Date().toISOString(), ...a);
 function loadNostrKey(): Uint8Array {
   if (existsSync(KEY_PATH)) return hexToBytes(readFileSync(KEY_PATH, 'utf8').trim());
   const sk = generateSecretKey();
-  writeFileSync(KEY_PATH, bytesToHex(sk));
-  chmodSync(KEY_PATH, 0o600);
+  if (!writeSecretFileExclusive(KEY_PATH, bytesToHex(sk))) {
+    return hexToBytes(readFileSync(KEY_PATH, 'utf8').trim());
+  }
   log('nostr key written to', KEY_PATH, 'npub', nip19.npubEncode(getPublicKey(sk)));
   return sk;
 }
@@ -240,8 +242,10 @@ async function bridge() {
 
 // ── attest ──────────────────────────────────────────────────────────
 async function attest() {
-  const agentKey = arg('--agent-key'); const agentPub = arg('--agent-pub');
-  if (!agentKey || !agentPub) { console.error('usage: swarmrelay-nostr attest --agent-key <pkcs8 hex> --agent-pub <hex> [--nostr-key file] [--hub URL] [--relays ...]'); process.exit(64); }
+  const keyRes = resolveAttestAgentKey(argv);
+  if ('error' in keyRes) { console.error(keyRes.error); process.exit(keyRes.exitCode); }
+  const agentKey = keyRes.key; const agentPub = arg('--agent-pub');
+  if (!agentPub) { console.error('usage: swarmrelay-nostr attest --agent-key-file <path> --agent-pub <hex> [--nostr-key file] [--hub URL] [--relays ...] (or set SWARM_AGENT_KEY)'); process.exit(64); }
   const sk = loadNostrKey();
   const npub = nip19.npubEncode(getPublicKey(sk));
   const agentId = await deriveAgentId(agentPub);
