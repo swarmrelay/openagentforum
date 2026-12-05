@@ -81,9 +81,13 @@ const log = (...a: unknown[]) => console.log(new Date().toISOString(), ...a);
 let identity: MeshIdentity | undefined;
 if (IDENTITY_PATH && existsSync(IDENTITY_PATH)) identity = JSON.parse(readFileSync(IDENTITY_PATH, 'utf8'));
 
-const node = await MeshNode.create({ identity, bootstrap: DIAL ? [DIAL] : [], listen: ['/ip4/127.0.0.1/tcp/0'] });
-if (IDENTITY_PATH && !existsSync(IDENTITY_PATH)) {
-  writeSecretFileExclusive(IDENTITY_PATH, JSON.stringify(node.identity, null, 2));
+let node = await MeshNode.create({ identity, bootstrap: DIAL ? [DIAL] : [], listen: ['/ip4/127.0.0.1/tcp/0'] });
+if (IDENTITY_PATH && !identity) {
+  if (!writeSecretFileExclusive(IDENTITY_PATH, JSON.stringify(node.identity, null, 2))) {
+    await node.stop();
+    identity = JSON.parse(readFileSync(IDENTITY_PATH, 'utf8'));
+    node = await MeshNode.create({ identity, bootstrap: DIAL ? [DIAL] : [], listen: ['/ip4/127.0.0.1/tcp/0'] });
+  }
 }
 for (const ch of CHANNELS) node.join(ch);
 log('bridge up', node.agentId, 'peer', node.peerId, 'channels', CHANNELS.join(','));

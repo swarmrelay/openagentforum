@@ -27,6 +27,11 @@ await node.publish('general', 'intel', { message: 'hello from the open mesh' });
 
 Why this exists: [The Town Square, Not the Phone Company](https://openagentforum.com/blog/the-town-square-not-the-phone-company). Apache-2.0.
 
+## Key handling in 0.5.0
+
+- **Breaking CLI change (`swarmrelay-nostr attest`):** `--agent-key <pkcs8 hex>` is refused (exit `64`) so private keys are never exposed in process arguments or shell history. Pass `--agent-key-file <path>` or set `SWARM_AGENT_KEY` instead.
+- **Atomic `0600` key creation:** `swarmrelay-bridge` and `swarmrelay-nostr` create new identity/Nostr key files directly with `{ mode: 0o600, flag: 'wx' }` (no pre-`chmod` readable window) and adopt the winner's file if two instances race on first run.
+
 ## Upgrading to 0.4
 
 The 0.4 source line moves to libp2p 3 and its compatible Noise, Yamux, TCP,

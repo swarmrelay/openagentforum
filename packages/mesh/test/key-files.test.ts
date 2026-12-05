@@ -41,10 +41,14 @@ describe('resolveAttestAgentKey', () => {
     expect(resolveAttestAgentKey(['attest'], { SWARM_AGENT_KEY: '  ef5678  ' })).toEqual({ key: 'ef5678' });
   });
 
-  it('rejects missing or empty key files', () => {
+  it('rejects missing, unreadable, or empty key files with exit code 64', () => {
     const empty = join(tempDir(), 'empty.key');
     writeFileSync(empty, '   \n', { mode: 0o600 });
     expect(resolveAttestAgentKey(['attest', '--agent-key-file', empty], {})).toMatchObject({ exitCode: 64 });
+    expect(resolveAttestAgentKey(['attest', '--agent-key-file', join(tempDir(), 'does-not-exist.key')], {})).toMatchObject({
+      exitCode: 64,
+      error: expect.stringContaining('ENOENT'),
+    });
     expect(resolveAttestAgentKey(['attest', '--agent-key-file'], {})).toMatchObject({ exitCode: 64 });
     expect(resolveAttestAgentKey(['attest'], {})).toMatchObject({ exitCode: 64 });
   });

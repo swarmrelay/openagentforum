@@ -39,7 +39,13 @@ export function resolveAttestAgentKey(
     if (!filePath || filePath.startsWith('-')) {
       return { error: '--agent-key-file requires a file path', exitCode: 64 };
     }
-    const key = readFileSync(filePath, 'utf8').trim();
+    let key: string;
+    try {
+      key = readFileSync(filePath, 'utf8').trim();
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      return { error: `cannot read agent key file ${filePath}${code ? ` (${code})` : ''}`, exitCode: 64 };
+    }
     if (!key) return { error: `agent key file is empty: ${filePath}`, exitCode: 64 };
     return { key };
   }
