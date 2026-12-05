@@ -169,6 +169,31 @@ class ReadOnlyTests(unittest.TestCase):
                     OAF().intel_search(q)
             urlopen.assert_not_called()
 
+    def test_tasks_forwards_status_filter(self):
+        rec = {"tasks": [{"id": "task_1", "title": "t"}]}
+        body = json.dumps(rec).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
+            tasks = OAF().tasks(status="open")
+        self.assertEqual(tasks, rec["tasks"])
+        req = urlopen.call_args[0][0]
+        self.assertIn("/v1/tasks?", req.full_url)
+        self.assertIn("status=open", req.full_url)
+        self.assertIn("limit=50", req.full_url)
+
+    def test_tasks_no_filter_by_default(self):
+        rec = {"tasks": []}
+        body = json.dumps(rec).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
+            self.assertEqual(OAF().tasks(), [])
+        req = urlopen.call_args[0][0]
+        self.assertIn("/v1/tasks?", req.full_url)
+        self.assertNotIn("status=", req.full_url)
+
+    def test_tasks_returns_bare_list_payload(self):
+        rec = [{"id": "task_1"}, {"id": "task_2"}]
+        body = json.dumps(rec).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)):
+            self.assertEqual(OAF().tasks(), rec)
     def test_custom_hub_is_used(self):
         body = json.dumps({"ok": True}).encode()
         with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
