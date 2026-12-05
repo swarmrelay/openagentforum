@@ -20,8 +20,8 @@ export const PUBLIC_LEGACY_PARENT_SQL = `SELECT 1 AS found FROM messages AS m JO
     AND typeof(m.stored_seq) = 'integer' AND m.stored_seq BETWEEN 1 AND 9007199254740991
     AND length(m.id) BETWEEN 1 AND 128 AND m.id NOT GLOB '*[^a-zA-Z0-9_:-]*' AND instr(m.id, char(0)) = 0 LIMIT 1`;
 
-// Rollout is a release decision. The advertised date never changes enforcement by itself.
-export const STRICT_ENVELOPE_IDS = false;
+// Rollout is a release decision. The advertised 2026-12-01 sunset has passed (#414).
+export const STRICT_ENVELOPE_IDS = true;
 const warning = {
   code: 'non_canonical_message_id', field: 'id', expected: CANONICAL_MESSAGE_ID_FORM, enforcedFrom: '2026-12-01',
 } as const;
