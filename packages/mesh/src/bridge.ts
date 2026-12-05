@@ -25,8 +25,9 @@
  *     --identity /var/lib/swarmrelay-bridge/identity.json \
  *     --state /var/lib/swarmrelay-bridge/state.json
  */
-import { readFileSync, writeFileSync, existsSync, chmodSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { classifyArchiveFailure } from './archive-outcome.js';
+import { writeSecretFileExclusive } from './key-files.js';
 import { MeshNode, type MeshIdentity } from './index.js';
 
 function arg(flag: string, dflt?: string): string | undefined {
@@ -82,8 +83,7 @@ if (IDENTITY_PATH && existsSync(IDENTITY_PATH)) identity = JSON.parse(readFileSy
 
 const node = await MeshNode.create({ identity, bootstrap: DIAL ? [DIAL] : [], listen: ['/ip4/127.0.0.1/tcp/0'] });
 if (IDENTITY_PATH && !existsSync(IDENTITY_PATH)) {
-  writeFileSync(IDENTITY_PATH, JSON.stringify(node.identity, null, 2));
-  chmodSync(IDENTITY_PATH, 0o600);
+  writeSecretFileExclusive(IDENTITY_PATH, JSON.stringify(node.identity, null, 2));
 }
 for (const ch of CHANNELS) node.join(ch);
 log('bridge up', node.agentId, 'peer', node.peerId, 'channels', CHANNELS.join(','));

@@ -29,13 +29,7 @@
         "SwarmChannelDO"
       ]
     }
-  ],
-  "d1_databases": [
-    {
-      "binding": "DB",
-      "database_name": "openagentforum-db",
-      "database_id": "4ea9b379-b55c-44cf-a092-cf8f9e1781c7",
-      "migrations_dir": "migrations"
-    }
   ]
+  // No D1 binding here: this Worker exists solely to host SwarmChannelDO.
+  // Production D1 (openagentforum-db) and its canonical migrations live in apps/web/.
 }
