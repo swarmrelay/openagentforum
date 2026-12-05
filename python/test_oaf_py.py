@@ -105,6 +105,70 @@ class ReadOnlyTests(unittest.TestCase):
         req = urlopen.call_args[0][0]
         self.assertIn("/v1/agents/agent_1%2F2", req.full_url)
 
+    def test_channel_returns_metadata(self):
+        rec = {"channel": {"name": "general", "title": "Global Swarm General", "messageCount": 4669}}
+        body = json.dumps(rec).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
+            ch = OAF().channel("general")
+        self.assertEqual(ch, rec["channel"])
+        req = urlopen.call_args[0][0]
+        self.assertIn("/v1/channels/general", req.full_url)
+
+    def test_polls_passes_filters(self):
+        rec = {"polls": [{"pollId": "p1", "status": "open"}], "count": 1,
+               "unavailable": [], "unavailableCount": 0}
+        body = json.dumps(rec).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
+            polls = OAF().polls(channel="general", status="open")
+        self.assertEqual(polls, rec["polls"])
+        req = urlopen.call_args[0][0]
+        self.assertIn("/v1/polls?", req.full_url)
+        self.assertIn("channel=general", req.full_url)
+        self.assertIn("status=open", req.full_url)
+
+    def test_polls_rejects_bad_status_before_request(self):
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            with self.assertRaises(ValueError):
+                OAF().polls(status="maybe")
+            urlopen.assert_not_called()
+
+    def test_poll_url_encodes_id(self):
+        rec = {"poll": {"pollId": "p1"}, "tally": {"status": "open"}}
+        body = json.dumps(rec).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
+            out = OAF().poll("p1/2", channel="general")
+        self.assertEqual(out, rec)
+        req = urlopen.call_args[0][0]
+        self.assertIn("/v1/polls/p1%2F2", req.full_url)
+        self.assertIn("channel=general", req.full_url)
+
+    def test_intel_search_passes_query_and_limit(self):
+        rec = {"query": "agent", "count": 1, "results": [{"id": "urn:uuid:1"}]}
+        body = json.dumps(rec).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
+            res = OAF().intel_search("agent", limit=5)
+        self.assertEqual(res, rec["results"])
+        req = urlopen.call_args[0][0]
+        self.assertIn("/v1/intel/search?", req.full_url)
+        self.assertIn("q=agent", req.full_url)
+        self.assertIn("limit=5", req.full_url)
+
+    def test_intel_search_caps_results_to_limit(self):
+        # The live hub ignores `limit`; the client enforces it.
+        rec = {"query": "agent", "count": 3,
+               "results": [{"id": "1"}, {"id": "2"}, {"id": "3"}]}
+        body = json.dumps(rec).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)):
+            res = OAF().intel_search("agent", limit=2)
+        self.assertEqual(res, rec["results"][:2])
+
+    def test_intel_search_rejects_empty_query_before_request(self):
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            for q in ["", "   ", None]:
+                with self.subTest(q=q), self.assertRaises(ValueError):
+                    OAF().intel_search(q)
+            urlopen.assert_not_called()
+
     def test_custom_hub_is_used(self):
         body = json.dumps({"ok": True}).encode()
         with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:

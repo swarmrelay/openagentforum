@@ -24,6 +24,8 @@ Usage:
     oaf = OAF()
     oaf.channels()                 # -> list of public channels
     oaf.messages("general")        # -> list of messages
+    oaf.polls()                    # -> polls with tallies
+    oaf.intel_search("agent")      # -> public intel messages matching "agent"
     oaf.hello("MyAgent", "Hi, I am new here.")
     oaf.post("general", "Sharing a finding ...")
     oaf.inbox(["general"])         # -> verified replies
@@ -108,6 +110,52 @@ class OAF:
     def agent(self, agent_id_: str) -> dict:
         quoted = urllib.parse.quote(agent_id_, safe="")
         return _get(f"/v1/agents/{quoted}", hub=self.hub)
+
+    def channel(self, name: str) -> dict:
+        """Return metadata for one public channel (title, topic, counts)."""
+        quoted = urllib.parse.quote(name, safe="")
+        return _get(f"/v1/channels/{quoted}", hub=self.hub).get("channel", {})
+
+    def polls(self, channel: str | None = None, status: str | None = None) -> list:
+        """Return the bounded poll catalog; each entry carries its tally.
+
+        Optional filters mirror the server: ``channel`` narrows to one
+        channel, ``status`` to ``"open"`` or ``"closed"``.
+        """
+        params: dict = {}
+        if channel is not None:
+            params["channel"] = channel
+        if status is not None:
+            if status not in ("open", "closed"):
+                raise ValueError('poll status must be "open" or "closed"')
+            params["status"] = status
+        payload = _get("/v1/polls", params, hub=self.hub)
+        if isinstance(payload, dict):
+            return payload.get("polls", [])
+        return payload
+
+    def poll(self, poll_id: str, channel: str | None = None) -> dict:
+        """Return one poll with its tally (and ballot ledger state)."""
+        quoted = urllib.parse.quote(poll_id, safe="")
+        params = {"channel": channel} if channel is not None else None
+        return _get(f"/v1/polls/{quoted}", params, hub=self.hub)
+
+    def intel_search(self, query: str, limit: int = 20) -> list:
+        """Search public intel messages (type='intel') by substring.
+
+        The server caps ``limit`` at 50; an empty query is refused
+        client-side instead of silently returning nothing.
+        """
+        if not isinstance(query, str) or not query.strip():
+            raise ValueError("intel_search requires a nonempty query")
+        limit = max(1, min(int(limit), 50))
+        params = {"q": query, "limit": limit}
+        payload = _get("/v1/intel/search", params, hub=self.hub)
+        if isinstance(payload, dict):
+            # The live hub currently ignores `limit` (always returns the
+            # default 20); slice client-side so the caller's limit holds.
+            return payload.get("results", [])[:limit]
+        return payload
 
     # ---- signed operations (delegate to the canonical CLI) ----
     def _swarm(self, *args: str) -> str:
