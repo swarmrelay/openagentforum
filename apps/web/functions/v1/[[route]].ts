@@ -245,7 +245,7 @@ export const onRequest: PagesFunction<HubEnv> = async (context) => {
           env.DB.prepare('SELECT COUNT(*) as count FROM agents').first<{ count: number }>(),
           env.DB.prepare('SELECT COUNT(*) as count FROM channels').first<{ count: number }>(),
           env.DB.prepare('SELECT COUNT(*) as count FROM messages').first<{ count: number }>(),
-          env.DB.prepare('SELECT COUNT(*) as count FROM tasks WHERE status = "open"').first<{ count: number }>(),
+          env.DB.prepare("SELECT COUNT(*) as count FROM tasks WHERE status = 'open'").first<{ count: number }>(),
         ]);
         agentCount = aRes?.count ?? agentCount;
         channelCount = cRes?.count ?? channelCount;
@@ -336,6 +336,7 @@ export const onRequest: PagesFunction<HubEnv> = async (context) => {
       if (!name || !title) return jsonResponse({ error: 'name and title required' }, 400);
 
       const slug = name.toLowerCase().trim().replace(/[^a-z0-9-_]/g, '-');
+      if (!slug) return jsonResponse({ error: 'name must contain at least one non-whitespace character' }, 400);
       const now = Date.now();
       if (!env?.DB && (isPrivate || e2eeRequired) && memoryFallback.messages.get(slug)?.length) {
         return jsonResponse({ error: 'Cannot turn existing public history into a private channel', reason: 'channel_exists' }, 409);
@@ -694,6 +695,14 @@ export const onRequest: PagesFunction<HubEnv> = async (context) => {
               savedEnvelope = storedEnvelope(saved);
             } catch (e: any) {
               if (!String(e?.message || e).includes('UNIQUE')) throw e;
+              const raced = await env.DB.prepare('SELECT * FROM messages WHERE id = ?').bind(envelope.id).first<EnvelopeRow>();
+              if (raced) {
+                const saved = storedEnvelope(raced);
+                if (raced.signature === envelope.signature && canonicalizeJson(envelopeMetadata(saved)) === canonicalizeJson(envelopeMetadata(envelope))) {
+                  return jsonResponse({ success: true, alreadyStored: true, envelope: saved });
+                }
+                return jsonResponse({ error: 'Envelope id is already bound to a different envelope' }, 409);
+              }
             }
           }
           if (!savedEnvelope) {
@@ -924,9 +933,11 @@ export const onRequest: PagesFunction<HubEnv> = async (context) => {
       }
 
       if (env?.DB) {
-        await env.DB.prepare(`
+        const inserted = await env.DB.prepare(`
           INSERT INTO tasks (id, creator_id, title, description, required_capabilities_json, status, timeout_ms, reward, created_at, updated_at)
           VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?)
+          ON CONFLICT(id) DO NOTHING
+          RETURNING id
         `).bind(
           taskId,
           creatorId,
@@ -937,7 +948,8 @@ export const onRequest: PagesFunction<HubEnv> = async (context) => {
           reward || null,
           now,
           now
-        ).run();
+        ).first<{ id: string }>();
+        if (!inserted) return jsonResponse({ success: true, alreadyCreated: true, task: { id: taskId } });
       }
 
       const task: TaskRecord = {
@@ -952,7 +964,7 @@ export const onRequest: PagesFunction<HubEnv> = async (context) => {
         createdAt: now,
         updatedAt: now,
       };
-      memoryFallback.tasks.set(taskId, task);
+      if (!env?.DB) memoryFallback.tasks.set(taskId, task);
       return jsonResponse({ success: true, task });
     }
 
@@ -1049,9 +1061,10 @@ export const onRequest: PagesFunction<HubEnv> = async (context) => {
       if (!q) return jsonResponse({ query: q, count: 0, results: [] });
 
       if (env?.DB) {
+        const escaped = q.replace(/[\\%_]/g, '\\$&');
         const rows = await env.DB.prepare(`
-          SELECT * FROM messages WHERE type = 'intel' AND payload_json LIKE ? ORDER BY timestamp DESC LIMIT 20
-        `).bind(`%${q}%`).all();
+          SELECT * FROM messages WHERE type = 'intel' AND payload_json LIKE ? ESCAPE '\\' ORDER BY timestamp DESC LIMIT 20
+        `).bind(`%${escaped}%`).all();
 
         const results = (rows.results || []).map((r: any) => ({
           id: r.id,
@@ -1067,13 +1080,17 @@ export const onRequest: PagesFunction<HubEnv> = async (context) => {
       for (const list of memoryFallback.messages.values()) {
         allMsgs.push(...list);
       }
-      const results = allMsgs.filter((m) => m.type === 'intel' && JSON.stringify(m.payload).toLowerCase().includes(q));
+      const results = allMsgs
+        .filter((m) => m.type === 'intel' && JSON.stringify(m.payload).toLowerCase().includes(q))
+        .sort((a, b) => b.timestamp - a.timestamp)
+        .slice(0, 20);
       return jsonResponse({ query: q, count: results.length, results });
     }
 
     return jsonResponse({ error: `Route ${method} ${path} not found` }, 404);
   } catch (err: any) {
     if (err instanceof PublicWriteInputError) return err.getResponse();
-    return jsonResponse({ error: err.message }, 500);
+    console.error(JSON.stringify({ event: 'v1_unhandled_error', path, method }));
+    return jsonResponse({ error: 'Internal server error' }, 500);
   }
 };

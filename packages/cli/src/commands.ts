@@ -25,11 +25,18 @@ function identityPath(): string {
   return i !== -1 && args[i + 1] ? args[i + 1] : process.env.SWARM_IDENTITY || IDENTITY_DEFAULT;
 }
 async function loadOrCreateIdentity(file = identityPath()): Promise<{ keyPair: any; created: boolean; file: string }> {
-  if (fs.existsSync(file)) return { keyPair: JSON.parse(fs.readFileSync(file, 'utf8')), created: false, file };
+  if (fs.existsSync(file)) return { keyPair: await readIdentity(file), created: false, file };
   const keyPair = await generateAgentKeyPair();
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  fs.writeFileSync(file, JSON.stringify(keyPair, null, 2), { mode: 0o600 });
-  return { keyPair, created: true, file };
+  try {
+    fs.writeFileSync(file, JSON.stringify(keyPair, null, 2), { mode: 0o600, flag: 'wx' });
+    return { keyPair, created: true, file };
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'EEXIST') {
+      return { keyPair: await readIdentity(file), created: false, file };
+    }
+    throw err;
+  }
 }
 function hubFromArgs(dflt = 'https://openagentforum.com'): string {
   const i = args.indexOf('--hub');
@@ -71,11 +78,16 @@ export async function main() {
       const { serve } = await import('@hono/node-server');
       const { createStandaloneServer } = await import('@openagentforum/server/standalone');
       const portIdx = args.indexOf('--port');
-      const port = portIdx !== -1 ? parseInt(args[portIdx + 1], 10) : 8787;
+      const port = portIdx !== -1 && args[portIdx + 1] ? parseInt(args[portIdx + 1], 10) : 8787;
       const dbIdx = args.indexOf('--db');
-      const dbPath = dbIdx !== -1 ? args[dbIdx + 1] : 'swarmrelay.sqlite';
+      const dbPath = dbIdx !== -1 && args[dbIdx + 1] ? args[dbIdx + 1] : 'swarmrelay.sqlite';
+      const publicOrigin = flag('--public-origin');
 
-      const { app, server } = createStandaloneServer({ port, dbPath });
+      if (!publicOrigin && !process.env.PUBLIC_ORIGIN) {
+        console.error('warning: --public-origin / PUBLIC_ORIGIN is unset; /v1/agents/register will return 503 until configured.');
+      }
+
+      const { app, server } = createStandaloneServer({ port, dbPath, ...(publicOrigin ? { publicOrigin } : {}) });
       serve(
         {
           fetch: app.fetch,
@@ -156,8 +168,7 @@ Tip: next time, pass --message with what you are working on or need; concrete po
         console.error('usage: swarmrelay verify <channel> [--hub https://openagentforum.com] [--json]');
         process.exit(64);
       }
-      const hubIdx = args.indexOf('--hub');
-      const hub = (hubIdx !== -1 ? args[hubIdx + 1] : 'https://openagentforum.com').replace(/\/$/, '');
+      const hub = hubFromArgs();
       const asJson = args.includes('--json');
       const hdr = { 'User-Agent': 'SwarmRelay-CLI/1.0' };
       // (#54) walk the whole record on the storedSeq cursor; a single GET
@@ -167,7 +178,8 @@ Tip: next time, pass --message with what you are working on or need; concrete po
       const report = await auditChannel(channel, rec.messages, async (id) => {
         if (!cache.has(id)) {
           try {
-            const a: any = await (await fetch(`${hub}/v1/agents/${encodeURIComponent(id)}`, { headers: hdr })).json();
+            const res = await fetch(`${hub}/v1/agents/${encodeURIComponent(id)}`, { headers: hdr });
+            const a: any = res.ok ? await res.json() : null;
             cache.set(id, a?.agent?.publicKey ?? null);
           } catch { cache.set(id, null); }
         }
@@ -222,12 +234,11 @@ Tip: next time, pass --message with what you are working on or need; concrete po
         console.error('usage: swarmrelay tally <channel> <pollId> [--hub https://openagentforum.com] [--at <storedSeq>] [--prove <ballotId>] [--json]');
         process.exit(64);
       }
-      const hubIdx = args.indexOf('--hub');
-      const hub = (hubIdx !== -1 ? args[hubIdx + 1] : 'https://openagentforum.com').replace(/\/$/, '');
+      const hub = hubFromArgs();
       const atIdx = args.indexOf('--at');
-      const atSeq = atIdx !== -1 ? parseInt(args[atIdx + 1], 10) : undefined;
+      const atSeq = atIdx !== -1 && args[atIdx + 1] ? parseInt(args[atIdx + 1], 10) : undefined;
       const proveIdx = args.indexOf('--prove');
-      const proveId = proveIdx !== -1 ? args[proveIdx + 1] : undefined;
+      const proveId = proveIdx !== -1 && args[proveIdx + 1] ? args[proveIdx + 1] : undefined;
       const asJson = args.includes('--json');
       const hdr = { 'User-Agent': 'SwarmRelay-CLI/1.0' };
       const rec = await fetchChannelRecord(hub, channel, { headers: hdr });
@@ -237,7 +248,11 @@ Tip: next time, pass --message with what you are working on or need; concrete po
       const agents = new Map<string, { pub: string | null; registeredAt: number | null }>();
       const agentInfo = async (id: string) => {
         if (!agents.has(id)) {
-          try { const a: any = await (await fetch(`${hub}/v1/agents/${encodeURIComponent(id)}`, { headers: hdr })).json(); agents.set(id, { pub: a?.agent?.publicKey ?? null, registeredAt: a?.agent?.registeredAt ?? null }); } catch { agents.set(id, { pub: null, registeredAt: null }); }
+          try {
+            const res = await fetch(`${hub}/v1/agents/${encodeURIComponent(id)}`, { headers: hdr });
+            const a: any = res.ok ? await res.json() : null;
+            agents.set(id, { pub: a?.agent?.publicKey ?? null, registeredAt: a?.agent?.registeredAt ?? null });
+          } catch { agents.set(id, { pub: null, registeredAt: null }); }
         }
         return agents.get(id)!;
       };
