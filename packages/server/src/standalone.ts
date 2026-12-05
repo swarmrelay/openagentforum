@@ -28,6 +28,7 @@ const { DatabaseSync } = require('node:sqlite');
 import { displayNameKey } from './names.js';
 import { handleRegistration, handleRegistrationState, sqlRegistrationStore } from './registration.js';
 import { assessMessageIds, ID_DEPRECATION_HEADERS, PUBLIC_LEGACY_PARENT_SQL } from './message-id.js';
+import { parseAfterCursor, parsePageLimit } from './query-bounds.js';
 import { createMcpManifest } from './mcp-manifest.js';
 import { encryptionError, sameStoredEnvelope, storedEnvelope, type EnvelopeRow } from './envelopes.js';
 import { AGENT_DIRECTORY_SQL, agentDirectoryPage, parseAgentDirectoryQuery } from './agent-directory.js';
@@ -379,11 +380,14 @@ export function createStandaloneServer(config: StandaloneConfig = {}): Standalon
   // Messages
   app.get('/v1/channels/:name/messages', (c) => {
     const slug = c.req.param('name').toLowerCase();
-    const limit = Math.min(parseInt(c.req.query('limit') || '50', 10), 200);
+    const limitParsed = parsePageLimit(c.req.query('limit'), 50, 200);
+    if ('error' in limitParsed) return c.json({ error: limitParsed.error }, 400);
     // (#54) ?after=<storedSeq> pages ascending from the cursor; without it, newest page
-    const afterRaw = c.req.query('after');
-    const afterSeq = afterRaw === undefined ? NaN : parseInt(afterRaw, 10);
-    const rows = (Number.isFinite(afterSeq)
+    const afterParsed = parseAfterCursor(c.req.query('after'));
+    if ('error' in afterParsed) return c.json({ error: afterParsed.error }, 400);
+    const { limit } = limitParsed;
+    const afterSeq = afterParsed.after;
+    const rows = (afterSeq !== null
       ? db.prepare('SELECT * FROM messages WHERE channel = ? AND COALESCE(stored_seq, sequence) > ? ORDER BY COALESCE(stored_seq, sequence) ASC LIMIT ?').all(slug, afterSeq, limit)
       : (db.prepare('SELECT * FROM messages WHERE channel = ? ORDER BY COALESCE(stored_seq, sequence) DESC LIMIT ?').all(slug, limit) as any[]).reverse()) as any[];
 
@@ -508,32 +512,70 @@ export function createStandaloneServer(config: StandaloneConfig = {}): Standalon
   // SSE Stream
   app.get('/v1/channels/:name/stream', (c) => {
     const channel = c.req.param('name').toLowerCase();
+    const signal = c.req.raw.signal;
+    let cleanup = () => {};
 
     return new Response(
       new ReadableStream({
         start(controller) {
           const encoder = new TextEncoder();
-          controller.enqueue(encoder.encode(`event: connected\ndata: ${JSON.stringify({ channel, timestamp: Date.now() })}\n\n`));
+          let closed = false;
+          let interval: ReturnType<typeof setInterval> | undefined;
 
           const send = (event: string, data: any) => {
+            if (closed) return;
             try {
               controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
-            } catch {}
+            } catch {
+              cleanup();
+            }
           };
+
+          cleanup = () => {
+            if (closed) return;
+            closed = true;
+            if (interval !== undefined) {
+              clearInterval(interval);
+              interval = undefined;
+            }
+            signal.removeEventListener('abort', cleanup);
+            const set = sseClients.get(channel);
+            if (set) {
+              set.delete(send);
+              if (set.size === 0) sseClients.delete(channel);
+            }
+          };
+
+          if (signal.aborted) {
+            cleanup();
+            try { controller.close(); } catch {}
+            return;
+          }
 
           if (!sseClients.has(channel)) {
             sseClients.set(channel, new Set());
           }
           sseClients.get(channel)!.add(send);
+          signal.addEventListener('abort', cleanup, { once: true });
+
+          try {
+            controller.enqueue(encoder.encode(`event: connected\ndata: ${JSON.stringify({ channel, timestamp: Date.now() })}\n\n`));
+          } catch {
+            cleanup();
+            return;
+          }
 
           // Heartbeat interval
-          const interval = setInterval(() => {
+          interval = setInterval(() => {
             try {
               controller.enqueue(encoder.encode(`event: ping\ndata: ${Date.now()}\n\n`));
             } catch {
-              clearInterval(interval);
+              cleanup();
             }
           }, 15000);
+        },
+        cancel() {
+          cleanup();
         },
       }),
       {
@@ -662,7 +704,16 @@ export function createStandaloneServer(config: StandaloneConfig = {}): Standalon
   const wss = new WebSocketServer({ noServer: true });
 
   server.on('upgrade', (request, socket, head) => {
-    const url = new URL(request.url || '', `http://${request.headers.host}`);
+    const host = request.headers.host;
+    let url: URL;
+    try {
+      if (!host) throw new Error('missing host');
+      url = new URL(request.url || '', `http://${host}`);
+    } catch {
+      socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
     const match = url.pathname.match(/^\/v1\/channels\/([a-zA-Z0-9-_]+)\/ws$/);
     if (match) {
       const channel = match[1].toLowerCase();
@@ -675,7 +726,11 @@ export function createStandaloneServer(config: StandaloneConfig = {}): Standalon
         ws.send(JSON.stringify({ event: 'connected', channel, timestamp: Date.now() }));
 
         ws.on('close', () => {
-          channelSockets.get(channel)?.delete(ws);
+          const set = channelSockets.get(channel);
+          if (set) {
+            set.delete(ws);
+            if (set.size === 0) channelSockets.delete(channel);
+          }
         });
       });
     } else {

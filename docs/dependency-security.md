@@ -346,6 +346,39 @@ last exact Undici 7.29.0 parent, so that now-unused override is removed. These
 combined dependencies require fresh CI; the September 29 results alone do not
 validate the refreshed branch.
 
+## Advisory refresh — 2026-12-02
+
+`pnpm audit --audit-level low` on main `56b4445` reported one critical finding
+and one high advisory on two installed versions. No other severities were
+reported. The gate runs that audit with no allowlist, so both are resolved in
+this checkout.
+
+| Advisory | Installed | Path | Resolution |
+| --- | --- | --- | --- |
+| [GHSA-ghv9-86vm-4v8m](https://github.com/advisories/GHSA-ghv9-86vm-4v8m) (critical): `cross-spawn` command injection when spawning Windows batch files, `>=7.0.0 <7.1.0` | 7.0.6 | `packages/mcp` → `@modelcontextprotocol/sdk@1.32.1` (`cross-spawn@^7.0.5`). The same snapshot is also selected by the private test client `@modelcontextprotocol/client@2.3.1`. | 7.1.2, the newest 7.x release, inside the existing range. SDK 1.32.2 still depends on `^7.0.5`, so a parent bump does not select the fix. No MCP manifest or discovery change. |
+| [GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr) (high): `ws` memory exhaustion from unbounded automatic pong responses, `>=8.0.0 <8.23.0` | 8.21.3 | `packages/mesh` exact pin. `packages/server` declares `^8.18.0` and the lockfile resolved the same snapshot; the audit named the mesh path. | Mesh 0.4.9 depends on `ws@^8.23.0`. The lockfile resolves 8.23.1 for mesh and, inside the unchanged `^8.18.0`, for the server. |
+| same | 8.21.0 | `miniflare@5.20260926.1-alpha` pins `ws` exactly. `apps/web`, Wrangler 4.144.0 and the local D1 fixtures all use that pin. Every Miniflare release through `5.20261129.0-beta` still pins 8.21.0. | Scoped override `miniflare@5.20260926.1-alpha>ws` → 8.23.1, the same shape as the existing Undici override. Remove it when Miniflare requires a fixed `ws`. |
+
+`cross-spawn` is the MCP SDK's process launcher. The advisory is a Windows
+batch-file injection; this repository's CI and production hosts are Linux. The
+package is still moved because the audit gate does not accept an exception.
+`ws` 8.23.0 adds `maxPendingAutoPongs` and stops the automatic-pong buffer from
+growing without a limit; 8.23.1 is the later patch on that line. Mesh's Nostr
+sockets already set handshake, close, payload, fragment and chunk bounds, and
+those bounds stay in place. Miniflare's `ws` is the local workerd test client,
+not the deployed Pages runtime. The standalone server's published range already
+admitted 8.23.1; only this lockfile was still on 8.21.3. #479 also suggested
+range overrides for every vulnerable `cross-spawn` and `ws`. The copies whose
+parents already admit a patched release do not need one: the SDK range selects
+`cross-spawn` 7.1.2, and mesh plus the server select `ws` 8.23.1. Miniflare
+still pins 8.21.0, so only that parent is overridden.
+
+Published `@openagentforum/mesh@0.4.8` still depends on `ws@8.21.3` exactly, so
+npm consumers stay on the vulnerable pin until **0.4.9** is published. Nothing
+else in the release set changes its runtime dependencies. Server 1.11.1 already
+declares `ws@^8.18.0`. The published MCP package does not pin `cross-spawn`, and
+`^7.0.5` already admits 7.1.2. This change does not publish to npm.
+
 ## Upstream references
 
 The separate [Node SQLite runtime assessment](sqlite-runtime-safety.md), #312,

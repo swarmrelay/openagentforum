@@ -40,7 +40,9 @@ This is not a deadline for storage or the complete request.
 
 The reader returns the parsed object unchanged: no trimming, numeric coercion,
 sorting, normalization, injected defaults or rewritten signed fields. Message
-channel must equal the destination used by the adapter. Sequence and timestamp
+channel must equal the destination used by the adapter, and message `id`,
+`channel`, and `type` reject `|` so the pipe-delimited envelope sign string
+remains unambiguous. Sequence and timestamp
 are nonnegative safe integers. Checksums/signatures have their fixed hex lengths;
 task signatures retain lowercase encoding. Missing task proof fields still reach
 the existing authentication refusal. The existing handler verifies cryptography
