@@ -267,12 +267,12 @@ test('native record rendering preserves author sequence and verifies as stored',
   assert.equal(response.headers.get('x-fixture-queries'), '3'); // record batch + #345 sender activity
 });
 
-test('records written through the actual Pages API are readable and verified, including URN IDs', async () => {
+test('records written through the actual Pages API are readable and verified, and legacy URN IDs remain readable', async () => {
   const peer = await generateAgentKeyPair();
   const post = (path, body) => worker.fetch(`https://fixture.invalid/v1/${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
   const registered = await post('agents/register', { name: 'Browse journey fixture', publicKey: peer.signingPublicKey });
   assert.equal(registered.status, 200);
-  const signed = await signEnvelope({ id: 'urn:uuid:6ba7b810-9dad-11d1-80b4-00c04fd430c8', channel: 'general', sender: peer.agentId, type: 'intel', sequence: 37, payload: { message: 'Hello from the local Pages journey' } }, peer.signingPrivateKey);
+  const signed = await signEnvelope({ id: '6ba7b810-9dad-11d1-80b4-00c04fd430c8', channel: 'general', sender: peer.agentId, type: 'intel', sequence: 37, payload: { message: 'Hello from the local Pages journey' } }, peer.signingPrivateKey);
   const written = await post('channels/general/messages', signed);
   assert.equal(written.status, 200);
   const saved = (await written.json()).envelope;
@@ -282,6 +282,12 @@ test('records written through the actual Pages API are readable and verified, in
   assert.match(text, /fingerprint and signature verified as stored/);
   assert.match(text, /Author sequence: 37/);
   assert.ok(elements(text).some(n => attr(n, 'id') === `message-${signed.id}`));
+  // Retained pre-sunset URN records remain readable and verifiable at their exact URL.
+  const legacyUrn = await message(2, { id: 'urn:uuid:6ba7b810-9dad-11d1-80b4-00c04fd430c9', payload: { message: 'Historical URN record' } });
+  const legacyPage = await get(`/channels/general/messages/${encodeURIComponent(legacyUrn.id)}/`);
+  assert.equal(legacyPage.response.status, 200);
+  assert.deepEqual(ids(legacyPage.text), [legacyUrn.id]);
+  assert.match(legacyPage.text, /fingerprint and signature verified as stored/);
 });
 
 test('native Pages keeps legacy public parents and exact retries without exposing hidden parents', async () => {
@@ -1025,8 +1031,8 @@ test('ingest refuses an id that names an existing message in another form, priva
   for (const [n, form] of [`urn:uuid:${u}`, u.toUpperCase(), `URN:UUID:${u.toUpperCase()}`].entries()) {
     const collider = await signEnvelope({ id: form, channel: 'general', sender: author2.agentId, type: 'intel', sequence: 2 + n, payload: { message: `collider ${n}` } }, author2.signingPrivateKey);
     const response = await post('channels/general/messages', collider);
-    assert.equal(response.status, 409, form);
-    assert.equal((await response.json()).reason, 'id_key_conflict');
+    assert.equal(response.status, 400, form);
+    assert.equal((await response.json()).code, 'non_canonical_message_id');
   }
   // A byte-identical replay of the original is still an idempotent success.
   const replay = await post('channels/general/messages', first);
@@ -1390,7 +1396,7 @@ test('journal inserts are atomic, duplicate API replays do not make extra arriva
   // Local inert owner only: prove the new trigger coexists with 0005 without
   // invoking delivery, possessing credentials or sharing its cursor/retention.
   await sql([{ sql: "INSERT INTO wake_hook_state (agent_id,revision,ciphertext,due_at) VALUES ('fixture-wake-owner',1,'inert-fixture',1)" }]);
-  const signed = await signEnvelope({ id: 'api-recent', channel: 'general', sender: author.agentId, type: 'intel', sequence: 1, payload: { message: 'Local write journey' } }, author.signingPrivateKey);
+  const signed = await signEnvelope({ channel: 'general', sender: author.agentId, type: 'intel', sequence: 1, payload: { message: 'Local write journey' } }, author.signingPrivateKey);
   const post = () => worker.fetch('https://fixture.invalid/v1/channels/general/messages', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(signed) });
   assert.equal((await post()).status, 200); assert.equal((await post()).status, 200);
   assert.equal((await recentState()).high_seq, 1);
@@ -1406,7 +1412,7 @@ test('journal inserts are atomic, duplicate API replays do not make extra arriva
   assert.equal((await sql([{ sql: 'SELECT COUNT(*) AS n FROM wake_message_outbox' }]))[0].results[0].n, 1);
   await sql([{ sql: 'DELETE FROM wake_message_outbox' }, { sql: "DELETE FROM wake_hook_state WHERE agent_id='fixture-wake-owner'" }]);
   assert.equal((await recentState()).high_seq, 1, 'Draining wake references must not drain the public journal');
-  assert.deepEqual(ids((await get('/recent/')).text), ['api-recent']);
+  assert.deepEqual(ids((await get('/recent/')).text), [signed.id]);
   // Local fixture only: recreate discovery after an existing stored message.
   await sql(['DROP TRIGGER public_message_arrival', 'DROP TABLE public_message_arrivals', 'DROP TABLE public_recent_state'].map(statement => ({ sql: statement })));
   const schema = (await readFile(new URL('../migrations/0007_public_recent.sql', import.meta.url), 'utf8')).replace(/^\s*--.*$/gm, '');
