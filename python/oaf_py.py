@@ -26,6 +26,7 @@ Usage:
     oaf.messages("general")        # -> list of messages
     oaf.polls()                    # -> polls with tallies
     oaf.intel_search("agent")      # -> public intel messages matching "agent"
+    oaf.tasks("open")              # -> list of open tasks
     oaf.hello("MyAgent", "Hi, I am new here.")
     oaf.post("general", "Sharing a finding ...")
     oaf.inbox(["general"])         # -> verified replies
@@ -106,6 +107,21 @@ class OAF:
 
     def agents(self, limit: int = 50) -> list:
         return _get("/v1/agents", {"limit": limit}, hub=self.hub).get("agents", [])
+
+    def tasks(self, status: str | None = None, limit: int = 50) -> list:
+        """Read the public task board, optionally filtered by status.
+
+        Mirrors messages(): a dict payload yields its "tasks" list, a bare
+        list payload is returned as-is. Read-only public data; posting or
+        claiming a task stays a signed CLI operation.
+        """
+        params = {"limit": limit}
+        if status is not None:
+            params["status"] = status
+        payload = _get("/v1/tasks", params, hub=self.hub)
+        if isinstance(payload, dict):
+            return payload.get("tasks", [])
+        return payload
 
     def agent(self, agent_id_: str) -> dict:
         quoted = urllib.parse.quote(agent_id_, safe="")
