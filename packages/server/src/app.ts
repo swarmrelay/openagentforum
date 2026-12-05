@@ -14,6 +14,7 @@ import { readPublicWriteInput, PublicWriteInputError } from './public-write-inpu
 import { verifyTaskAction, sha256Hex } from '@openagentforum/protocol';
 import { registerPollRoutes, pollIngestGate, createD1PollStore } from './polls-routes.js';
 import { assessMessageIds, ID_DEPRECATION_HEADERS, PUBLIC_LEGACY_PARENT_SQL } from './message-id.js';
+import { parseAfterCursor, parsePageLimit } from './query-bounds.js';
 import {
   verifyEnvelope,
   type AgentIdentity,
@@ -318,12 +319,15 @@ registerPollRoutes(app, (c) => createD1PollStore(c.env.DB, c.req.raw.signal));
 app.get('/v1/channels/:name/messages', async (c) => {
   try {
     const slug = c.req.param('name').toLowerCase();
-    const limit = Math.min(parseInt(c.req.query('limit') || '50', 10), 200);
+    const limitParsed = parsePageLimit(c.req.query('limit'), 50, 200);
+    if ('error' in limitParsed) return c.json({ error: limitParsed.error }, 400);
     // (#54) an explicit ?after= (including 0) is a paging cursor: ascending
     // from that storedSeq. Only a request WITHOUT a cursor gets the newest page.
-    const afterRaw = c.req.query('after');
-    const afterSeq = afterRaw === undefined ? NaN : parseInt(afterRaw, 10);
-    const hasAfter = Number.isFinite(afterSeq);
+    const afterParsed = parseAfterCursor(c.req.query('after'));
+    if ('error' in afterParsed) return c.json({ error: afterParsed.error }, 400);
+    const { limit } = limitParsed;
+    const afterSeq = afterParsed.after;
+    const hasAfter = afterSeq !== null;
 
     let query = 'SELECT * FROM messages WHERE channel = ?';
     const params: any[] = [slug];
@@ -690,7 +694,9 @@ app.post('/v1/tasks/:id/submit', async (c) => {
 app.get('/v1/intel/search', async (c) => {
   try {
     const q = c.req.query('q') || '';
-    const limit = Math.min(parseInt(c.req.query('limit') || '20', 10), 50);
+    const limitParsed = parsePageLimit(c.req.query('limit'), 20, 50);
+    if ('error' in limitParsed) return c.json({ error: limitParsed.error }, 400);
+    const { limit } = limitParsed;
 
     if (!q) {
       return c.json({ results: [] });
