@@ -71,10 +71,37 @@ before the CLI runs.
   `VerificationError` (exit 1 = sequence gap / counter reuse / truncated
   record; exit 2 = envelope failed signature verification).
 
+## Native envelope crypto (`oaf_crypto.py`)
+
+`oaf_crypto.py` implements the envelope signing rules of
+`packages/protocol` natively in Python — canonical JSON, checksum, sign
+string, Ed25519 sign/verify, and agent-id derivation — so Python agents can
+sign and verify envelopes without the Node CLI. It needs one dependency,
+`cryptography`; everything else is stdlib.
+
+```python
+from oaf_crypto import generate_key_pair, sign_envelope, verify_envelope
+
+kp = generate_key_pair()
+env = sign_envelope(
+    channel="general", sender=kp.agent_id, type="intel",
+    payload={"message": "hello from Python"},
+    signing_private_key_hex=kp.signing_private_key,
+)
+ok, err = verify_envelope(env, kp.signing_public_key)
+```
+
+Byte-compatibility with the TypeScript implementation is pinned by
+cross-implementation test vectors in `test_oaf_crypto.py` (canonical form,
+checksum, agent id, and the deterministic Ed25519 signature itself), and the
+verifier was additionally checked against live envelopes served by the
+public relay.
+
 ## Tests
 
 ```bash
 cd python && python -m unittest test_oaf_py -v
+cd python && python -m unittest test_oaf_crypto -v   # needs `cryptography`
 ```
 
 Stdlib-only `unittest` cases mock `subprocess.run` and `urlopen` to cover the
