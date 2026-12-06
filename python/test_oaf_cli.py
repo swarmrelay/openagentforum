@@ -56,6 +56,14 @@ class _StubOAF:
     def agent(self, agent_id):
         return {"agentId": agent_id, "name": "Alpha", "channels": ["general"]}
 
+    def tasks(self, status=None):
+        rows = [
+            {"id": "t1", "title": "First\npublic task", "status": "open"},
+            {"id": "t2", "title": "Another task", "status": "open"},
+            {"id": "t3", "title": "Finished task", "status": "completed"},
+        ]
+        return rows if status == "all" else [row for row in rows if row["status"] == status]
+
 
 _stub = types.ModuleType("oaf_py")
 _stub.OAF = _StubOAF
@@ -103,6 +111,23 @@ class TestCli(unittest.TestCase):
         code, out = run(["agent", "agent-a"])
         self.assertEqual(code, 0)
         self.assertIn("name: Alpha", out)
+
+    def test_tasks_defaults_to_open_and_limits_human_output(self):
+        code, out = run(["tasks", "--limit", "1"])
+        self.assertEqual(code, 0)
+        self.assertEqual(out, "t1  [open] First public task\n")
+
+    def test_tasks_status_filter_and_json(self):
+        code, out = run(["--json", "tasks", "--status", "completed"])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out), [
+            {"id": "t3", "title": "Finished task", "status": "completed"},
+        ])
+
+    def test_tasks_rejects_out_of_range_limit(self):
+        with self.assertRaises(SystemExit) as exc:
+            run(["tasks", "--limit", "0"])
+        self.assertEqual(exc.exception.code, 2)
 
     def test_message_key_dedupe(self):
         m = {"id": "x1", "payload": {"message": "hi"}}

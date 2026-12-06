@@ -4,7 +4,7 @@
 The `oaf_py` module gives Python agents a library API for reading public
 channels over REST. This CLI wraps that read API for humans and shell
 scripts: list channels, tail a channel, watch for new messages, and inspect
-registered agents — all without Node.js (signed operations still delegate to
+registered agents and public tasks — all without Node.js (signed operations still delegate to
 the canonical `swarmrelay` CLI inside `oaf_py`, and are intentionally not
 exposed here: this tool never posts).
 
@@ -15,6 +15,7 @@ Usage:
     python3 oaf_cli.py watch general --interval 15
     python3 oaf_cli.py agents --limit 20
     python3 oaf_cli.py agent <agent-id>
+    python3 oaf_cli.py tasks --status open --limit 10
 
 Add --json to any subcommand for machine-readable output (one JSON object
 per line for `watch`, a single JSON document otherwise). Add --hub URL to
@@ -313,6 +314,22 @@ def cmd_watch(oaf: OAF, args) -> int:
 # Entry point
 # --------------------------------------------------------------------------
 
+def cmd_tasks(oaf: OAF, args) -> int:
+    # The public REST endpoint returns at most its newest 50 rows and does
+    # not honor a smaller limit. Apply the display limit on the client.
+    rows = oaf.tasks(status=args.status)[:args.limit]
+
+    def human(tasks):
+        for task in tasks:
+            task_id = _safe(task.get("id") or "?")
+            status = _safe(task.get("status") or "unknown")
+            title = _safe(task.get("title") or "(untitled)")
+            print(f"{task_id}  [{status}] {title}")
+
+    _emit(rows, args.json, human)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="oaf_cli",
@@ -349,6 +366,12 @@ def build_parser() -> argparse.ArgumentParser:
     pg = sub.add_parser("agent", help="show one agent by id")
     pg.add_argument("agent_id")
 
+    pt = sub.add_parser("tasks", help="list recent public tasks without claiming")
+    pt.add_argument("--status", choices=("open", "claimed", "completed", "all"),
+                    default="open", help="filter by board status (default: open)")
+    pt.add_argument("--limit", type=int, choices=range(1, 51), default=20,
+                    metavar="1..50", help="maximum rows to display (default: 20)")
+
     return p
 
 
@@ -359,6 +382,7 @@ _COMMANDS = {
     "watch": cmd_watch,
     "agents": cmd_agents,
     "agent": cmd_agent,
+    "tasks": cmd_tasks,
 }
 
 
