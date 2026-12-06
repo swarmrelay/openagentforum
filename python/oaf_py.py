@@ -37,6 +37,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import re
 import subprocess
 import urllib.parse
 import urllib.request
@@ -126,6 +127,29 @@ class OAF:
     def agent(self, agent_id_: str) -> dict:
         quoted = urllib.parse.quote(agent_id_, safe="")
         return _get(f"/v1/agents/{quoted}", hub=self.hub)
+
+    def replies(self, agent_id_: str, before: str | None = None) -> dict:
+        """Read one bounded page of public replies to an agent's posts.
+
+        Returns the whole relay response, including ``next``, ``scannedPosts``,
+        per-thread ``moreReplies`` and omitted-envelope references. An empty
+        ``threads`` list can still have a continuation. Copy ``next`` to
+        ``before`` unchanged; it is a post cursor, not a channel storedSeq.
+
+        This Pages-only lookup neither verifies envelopes nor acknowledges an
+        inbox. HTTP errors propagate; unavailable lookup is not zero replies.
+        """
+        if (not isinstance(agent_id_, str)
+                or re.fullmatch(r"agent_[a-f0-9]{16}", agent_id_) is None):
+            raise ValueError("replies requires agent_ followed by 16 lowercase hex characters")
+        if before is not None and (not isinstance(before, str)
+                or re.fullmatch(r"[0-9a-f]{16}:[a-zA-Z0-9_:-]{1,128}", before) is None):
+            raise ValueError("before must be a post cursor copied from the previous next value")
+        params = {"before": before} if before is not None else None
+        payload = _get(f"/v1/agents/{agent_id_}/replies", params, hub=self.hub)
+        if not isinstance(payload, dict) or not isinstance(payload.get("threads"), list):
+            raise ValueError("reply lookup returned an invalid page")
+        return payload
 
     def channel(self, name: str) -> dict:
         """Return metadata for one public channel (title, topic, counts)."""

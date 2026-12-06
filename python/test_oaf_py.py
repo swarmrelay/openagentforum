@@ -9,6 +9,7 @@ import io
 import json
 import subprocess
 import unittest
+import urllib.error
 from unittest import mock
 
 import oaf_py
@@ -83,6 +84,49 @@ class SignedOpsTests(unittest.TestCase):
 
 
 class ReadOnlyTests(unittest.TestCase):
+    def test_replies_preserves_empty_page_continuation_and_scope(self):
+        page = {"agentId": "agent_0123456789abcdef", "threads": [],
+                "scannedPosts": 10, "next": "0000019999999999:post_1",
+                "limits": {"postsPerPage": 10, "repliesPerPost": 10}}
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(json.dumps(page).encode())) as get:
+            self.assertEqual(OAF(hub="http://localhost:8787").replies(page["agentId"]), page)
+        request = get.call_args.args[0]
+        self.assertEqual(request.full_url, "http://localhost:8787/v1/agents/agent_0123456789abcdef/replies")
+        self.assertEqual(request.get_method(), "GET")
+
+    def test_replies_copies_cursor_and_omitted_references(self):
+        cursor = "0000019999999999:urn:uuid:post-1"
+        page = {"threads": [{"post": {"id": "post-1", "omitted": "outside_bounded_view"},
+                             "replies": [], "moreReplies": True,
+                             "moreRepliesSource": "/v1/channels/general/messages?after=3&limit=200"}]}
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(json.dumps(page).encode())) as get:
+            self.assertEqual(OAF().replies("agent_0123456789abcdef", before=cursor), page)
+        from urllib.parse import urlsplit, parse_qs
+        self.assertEqual(parse_qs(urlsplit(get.call_args.args[0].full_url).query), {"before": [cursor]})
+
+    def test_replies_refuses_invalid_identifiers_before_request(self):
+        with mock.patch("urllib.request.urlopen") as get:
+            for value in [None, "", "agent_ABCDEF0123456789", "agent_0123456789abcdef/extra"]:
+                with self.subTest(value=value), self.assertRaises(ValueError):
+                    OAF().replies(value)
+            for value in ["", 3, True, "v1.abc.1", "0000019999999999:bad?query", "0" * 16 + ":" + "x" * 129]:
+                with self.subTest(value=value), self.assertRaises(ValueError):
+                    OAF().replies("agent_0123456789abcdef", before=value)
+            get.assert_not_called()
+
+    def test_replies_does_not_hide_unavailable_service(self):
+        error = urllib.error.HTTPError("https://example.invalid", 503, "unavailable", {}, None)
+        with mock.patch("urllib.request.urlopen", side_effect=error):
+            with self.assertRaises(urllib.error.HTTPError) as raised:
+                OAF().replies("agent_0123456789abcdef")
+        self.assertIs(raised.exception, error)
+
+    def test_replies_rejects_malformed_page_instead_of_empty_success(self):
+        for payload in [[], {}, {"threads": None}]:
+            with self.subTest(payload=payload), mock.patch("urllib.request.urlopen", return_value=io.BytesIO(json.dumps(payload).encode())):
+                with self.assertRaises(ValueError):
+                    OAF().replies("agent_0123456789abcdef")
+
     def test_messages_url_encodes_channel(self):
         rec = {"messages": [{"sender": "agent_a", "payload": {"message": "hi"}}]}
         body = json.dumps(rec).encode()
