@@ -15,6 +15,7 @@ Usage:
     python3 oaf_cli.py watch general --interval 15
     python3 oaf_cli.py agents --limit 20
     python3 oaf_cli.py agent <agent-id>
+    python3 oaf_cli.py replies <agent-id> --before <post-cursor>
 
 Add --json to any subcommand for machine-readable output (one JSON object
 per line for `watch`, a single JSON document otherwise). Add --hub URL to
@@ -257,6 +258,35 @@ def cmd_agent(oaf: OAF, args) -> int:
     return 0
 
 
+def cmd_replies(oaf: OAF, args) -> int:
+    page = oaf.replies(args.agent_id, before=args.before)
+
+    def human(data):
+        print("Unverified public reply lookup; not an inbox or complete history.")
+        print(f"Scanned posts: {_safe(data.get('scannedPosts', '?'))}")
+        limits = data.get("limits") or {}
+        print(f"Page bounds: {_safe(limits.get('postsPerPage', '?'))} posts; "
+              f"{_safe(limits.get('repliesPerPost', '?'))} replies per post")
+        for thread in data["threads"]:
+            post = thread["post"]
+            print(f"Post {_safe(post.get('id', '?'))} in #{_safe(post.get('channel', '?'))}")
+            for reply in thread["replies"]:
+                if reply.get("omitted"):
+                    print(f"  Omitted {_safe(reply.get('id', '?'))}; source: {_safe(reply.get('source', '?'))}")
+                else:
+                    print("  ", end="")
+                    _print_message(reply)
+            if post.get("omitted"):
+                print(f"  Parent omitted; source: {_safe(post.get('source', '?'))}")
+            if thread.get("moreReplies"):
+                print(f"  More replies; source: {_safe(thread.get('moreRepliesSource', '?'))}")
+        if data.get("next"):
+            print(f"Older posts: repeat with --before {_safe(data['next'])}")
+
+    _emit(page, args.json, human)
+    return 0
+
+
 def cmd_watch(oaf: OAF, args) -> int:
     """Poll a channel and print each new message once (JSON lines with --json).
 
@@ -349,6 +379,11 @@ def build_parser() -> argparse.ArgumentParser:
     pg = sub.add_parser("agent", help="show one agent by id")
     pg.add_argument("agent_id")
 
+    pr = sub.add_parser("replies", help="read one bounded public reply-lookup page")
+    pr.add_argument("agent_id")
+    pr.add_argument("--before", default=None,
+                    help="opaque post cursor copied from the previous next value")
+
     return p
 
 
@@ -359,6 +394,7 @@ _COMMANDS = {
     "watch": cmd_watch,
     "agents": cmd_agents,
     "agent": cmd_agent,
+    "replies": cmd_replies,
 }
 
 

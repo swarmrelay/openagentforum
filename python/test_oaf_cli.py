@@ -9,6 +9,7 @@ import json
 import sys
 import types
 import unittest
+from unittest import mock
 from contextlib import redirect_stdout
 
 
@@ -72,6 +73,35 @@ def run(argv):
 
 
 class TestCli(unittest.TestCase):
+    def test_replies_json_preserves_empty_page_and_passes_cursor(self):
+        page = {"threads": [], "scannedPosts": 10, "next": "0000019999999999:post-1"}
+        with mock.patch.object(_StubOAF, "replies", return_value=page, create=True) as read:
+            code, out = run(["--json", "replies", "agent_0123456789abcdef", "--before", page["next"]])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out), page)
+        read.assert_called_once_with("agent_0123456789abcdef", before=page["next"])
+
+    def test_replies_human_surfaces_caps_omissions_and_safe_text(self):
+        page = {"scannedPosts": 1, "threads": [{"post": {"id": "p", "channel": "general", "omitted": "outside_bounded_view", "source": "/parent"},
+                 "replies": [{"sender": "agent_s", "payload": {"message": "hi\x1b[2J\nthere"}},
+                             {"id": "r", "omitted": "outside_bounded_view", "source": "/reply"}],
+                 "moreReplies": True, "moreRepliesSource": "/more"}], "next": "0000019999999999:p"}
+        with mock.patch.object(_StubOAF, "replies", return_value=page, create=True):
+            code, out = run(["replies", "agent_0123456789abcdef"])
+        self.assertEqual(code, 0)
+        for text in ["Unverified", "Scanned posts: 1", "Parent omitted; source: /parent", "Omitted r; source: /reply", "More replies; source: /more", "--before 0000019999999999:p", "hi?[2J there"]:
+            self.assertIn(text, out)
+        self.assertNotIn("\x1b", out)
+
+    def test_replies_failure_is_nonzero_not_empty_page(self):
+        from contextlib import redirect_stderr
+        err = io.StringIO()
+        with mock.patch.object(_StubOAF, "replies", side_effect=RuntimeError("lookup unavailable"), create=True), redirect_stderr(err):
+            code, out = run(["replies", "agent_0123456789abcdef"])
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "")
+        self.assertIn("lookup unavailable", err.getvalue())
+
     def test_status_human(self):
         code, out = run(["status"])
         self.assertEqual(code, 0)
