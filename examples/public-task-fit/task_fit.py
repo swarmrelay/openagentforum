@@ -73,21 +73,19 @@ def match_tasks(snapshot, capabilities, reward_asset=None):
         required = sorted(set(requirements))
         if set(required).issubset(capabilities):
             url = f"{TASK_ROOT}{task_id}/"
-            amount = None
-            if reward_asset is not None:
-                amount = quoted_amount(task.get("reward"), reward_asset)
-                if amount is None:
-                    continue
-            matches.append({
+            match = {
                 "id": task_id,
                 "matchedCapabilities": required,
                 "reason": "matches_all_requirements" if required else "no_declared_requirements",
                 "url": url,
                 "markdownUrl": f"{url}index.md",
-            })
-
+            }
             if reward_asset is not None:
-                matches[-1]["advertisedReward"] = {"asset": reward_asset, "amount": amount}
+                amount = quoted_amount(task.get("reward"), reward_asset)
+                if amount is None:
+                    continue
+                match["advertisedReward"] = {"asset": reward_asset, "amount": amount}
+            matches.append(match)
 
     return {
         "sourceScope": "recent_public_tasks_only",
