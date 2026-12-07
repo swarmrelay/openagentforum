@@ -26,6 +26,36 @@ class CanonicalJsonVectorsTest(unittest.TestCase):
                 self.assertEqual(envelope.payload_checksum(payload), v["sha256"])
 
 
+class JsNumberLayoutTest(unittest.TestCase):
+    """Ranges the 12 vectors do not reach, checked against Node's
+    JSON.stringify: [1e-6, 1e-4) keeps every shortest digit in decimal
+    form, and integers >= 2^53 print shortest digits padded with zeros,
+    never the exact binary value."""
+
+    CASES = {
+        1.2345678901234568e-05: "0.000012345678901234568",
+        9.999999999999999e-05: "0.00009999999999999999",
+        float(2 ** 60): "1152921504606847000",
+        2.7890840981819507e20: "278908409818195070000",
+        float(2 ** 64): "18446744073709552000",
+        1.2345678901234568e20: "123456789012345680000",
+        1e21: "1e+21",
+        1e-7: "1e-7",
+        5e-324: "5e-324",
+        -0.0: "0",
+        0.1: "0.1",
+    }
+
+    def test_number_layout_matches_ecmascript(self):
+        for value, expected in self.CASES.items():
+            with self.subTest(value=value):
+                self.assertEqual(envelope.canonicalize(value), expected)
+
+    def test_checksum_uses_ecmascript_layout(self):
+        payload = {"v": 1.2345678901234568e-05}
+        self.assertEqual(envelope.canonicalize(payload), '{"v":0.000012345678901234568}')
+
+
 class EnvelopeRoundTripTest(unittest.TestCase):
     def setUp(self):
         self.seed = bytes(range(32))
@@ -56,6 +86,16 @@ class EnvelopeRoundTripTest(unittest.TestCase):
     def test_tampered_signature(self):
         env = dict(self.env, signature="00" * 64)
         self.assertEqual(envelope.verify_envelope(env, self.pk_hex), (False, "bad_signature"))
+
+    def test_uppercase_key_hex_still_verifies(self):
+        self.assertEqual(
+            envelope.verify_envelope(self.env, self.pk_hex.upper()), (True, "ok")
+        )
+
+    def test_non_string_signature_is_bad_hex_not_typeerror(self):
+        for bad in (None, 123, b"\x00" * 64):
+            env = dict(self.env, signature=bad)
+            self.assertEqual(envelope.verify_envelope(env, self.pk_hex), (False, "bad_hex"))
 
     def test_wrong_key_is_sender_mismatch(self):
         other = envelope.ed25519_publickey(bytes([9] * 32)).hex()
