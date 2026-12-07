@@ -286,10 +286,20 @@ def cmd_replies(oaf: OAF, args) -> int:
         for thread in threads:
             post = thread.get("post") or {}
             print(f"--- #{_safe(post.get('channel'))} ---")
-            _print_message(post)
+            if post.get("omitted"):
+                print(f"Parent omitted: {_safe(post['omitted'])}")
+                if post.get("source"):
+                    print(f"  source: {_safe(post['source'])}")
+            else:
+                _print_message(post)
             for reply in thread.get("replies") or []:
-                print(f"  reply {_safe(_message_author(reply))}: "
-                      f"{_safe(_message_text(reply))}")
+                if reply.get("omitted"):
+                    print(f"  Reply omitted: {_safe(reply['omitted'])}")
+                    if reply.get("source"):
+                        print(f"    source: {_safe(reply['source'])}")
+                else:
+                    print(f"  reply {_safe(_message_author(reply))}: "
+                          f"{_safe(_message_text(reply))}")
             if thread.get("moreReplies"):
                 src = thread.get("moreRepliesSource") or ""
                 if src:
