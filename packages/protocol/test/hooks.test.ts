@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   generateAgentKeyPair, validateHookUrl, classifyAddress, deriveHookId, signHookAction, verifyHookAction, validateHookSpec,
-  hookMatches, shouldWake, hmacSha256Hex, verifyWakeSignature, signEnvelope,
+  hookMatches, payloadMentionsAgent, shouldWake, hmacSha256Hex, verifyWakeSignature, signEnvelope,
 } from '../src/index.js';
 
 describe('wake hooks: URL and address rules (RFC 0002 §3)', () => {
@@ -80,6 +80,12 @@ describe('wake hooks: proofs (RFC 0002 §2, #76, #97)', () => {
     expect(validateHookSpec({ ...base, channels: ['Bad Name'] }).ok).toBe(false);
     expect(validateHookSpec({ ...base, coalesceSeconds: 1 }).ok).toBe(false);
     expect(validateHookSpec({ ...base, url: 'http://a.example.net/w' }).ok).toBe(false);
+    // types: an empty list could never match, duplicates and bulk are refused
+    expect(validateHookSpec({ ...base, types: ['intel', 'vote'] }).ok).toBe(true);
+    expect(validateHookSpec({ ...base, types: [] }).ok).toBe(false);
+    expect(validateHookSpec({ ...base, types: ['intel', 'intel'] }).ok).toBe(false);
+    expect(validateHookSpec({ ...base, types: ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q'] }).ok).toBe(false);
+    expect(validateHookSpec({ ...base, types: ['Intel'] }).ok).toBe(false);
   });
 });
 
@@ -99,6 +105,39 @@ describe('wake hooks: matching, coalescing, HMAC (RFC 0002 §4, §5)', () => {
     expect(hookMatches({ channels: ['*'] }, { ...env, channel: 'sec-private' }, priv)).toBe(null);
     expect(hookMatches({ channels: ['sec-private'], mentionsOnly: true }, { ...env, channel: 'sec-private', encrypted: true } as any, priv)).toEqual({ mentioned: false });
     expect(hookMatches({ channels: ['sec-private'] }, { ...env, channel: 'sec-private' }, { ...priv, agentIsMember: false })).toBe(null);
+  });
+  it('counts a mention only when the agent id stands as its own token', async () => {
+    const me = await generateAgentKeyPair();
+    const other = await generateAgentKeyPair();
+    const pub = { agentId: me.agentId, channelIsPrivate: false, agentIsMember: false };
+    const withPayload = async (payload: unknown) =>
+      signEnvelope({ channel: 'general', sender: other.agentId, type: 'intel', sequence: 0, payload: payload as any }, other.signingPrivateKey);
+    // standalone tokens count, in prose, at string edges, and in URL paths
+    expect(payloadMentionsAgent({ message: `hi ${me.agentId}` }, me.agentId)).toBe(true);
+    expect(payloadMentionsAgent({ message: me.agentId }, me.agentId)).toBe(true);
+    expect(payloadMentionsAgent({ url: `https://example.net/agents/${me.agentId}` }, me.agentId)).toBe(true);
+    expect(payloadMentionsAgent({ refs: ['x', me.agentId] }, me.agentId)).toBe(true);
+    // longer tokens that merely contain the id do not
+    expect(payloadMentionsAgent({ ref: `${me.agentId}ff` }, me.agentId)).toBe(false);
+    expect(payloadMentionsAgent({ ref: `x${me.agentId}` }, me.agentId)).toBe(false);
+    expect(payloadMentionsAgent({ ref: `pre-${me.agentId}` }, me.agentId)).toBe(false);
+    expect(payloadMentionsAgent({ ref: `${me.agentId}_suffix` }, me.agentId)).toBe(false);
+    // mentions after control characters count: the boundary test runs on
+    // raw string values, where a newline is whitespace, not the letter n
+    expect(payloadMentionsAgent({ message: `thanks\n${me.agentId}, can you look?` }, me.agentId)).toBe(true);
+    expect(payloadMentionsAgent({ message: `\t${me.agentId}` }, me.agentId)).toBe(true);
+    expect(payloadMentionsAgent({ message: `line\r\n${me.agentId}` }, me.agentId)).toBe(true);
+    expect(payloadMentionsAgent({ message: `\n${me.agentId}ff` }, me.agentId)).toBe(false);
+    // object keys are covered, as before
+    expect(payloadMentionsAgent({ [me.agentId]: 1 }, me.agentId)).toBe(true);
+    // a later standalone occurrence still counts after a glued one
+    expect(payloadMentionsAgent({ message: `${me.agentId}ff then ${me.agentId}` }, me.agentId)).toBe(true);
+    // malformed ids never match, including the empty string
+    expect(payloadMentionsAgent({ message: 'anything' }, '')).toBe(false);
+    expect(payloadMentionsAgent({ message: 'agent_xyz' }, 'agent_xyz')).toBe(false);
+    // end to end: mentionsOnly hooks stay asleep for glued tokens
+    expect(hookMatches({ channels: ['general'], mentionsOnly: true }, await withPayload({ ref: `${me.agentId}ff` }), pub)).toBe(null);
+    expect(hookMatches({ channels: ['general'], mentionsOnly: true }, await withPayload({ message: `ping ${me.agentId}` }), pub)).toEqual({ mentioned: true });
   });
   it('coalesces per channel and signs bodies with HMAC-SHA256 the receiver can verify', async () => {
     const state: any = {};
