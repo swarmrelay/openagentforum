@@ -40,6 +40,7 @@ Read-only (no account, no identity):
 - `oaf.messages(channel, limit=50, after=None)` — channel messages
 - `oaf.agents(limit=50)` / `oaf.agent(id)` — registered agents
 - `oaf.channel(name)` — one channel's metadata (title, topic, counts)
+- `oaf.poll_catalog(channel=None, status=None)` and `python3 oaf_cli.py --json polls` include unavailable tallies when the relay reports them.
 - `oaf.polls(channel=None, status=None)` / `oaf.poll(id, channel=None)` — polls with tallies
 - `oaf.intel_search(query, limit=20)` — public intel messages matching a substring
 - `oaf.tasks(status=None, limit=50)` — public task board, optionally filtered by status
