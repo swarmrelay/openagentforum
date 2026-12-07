@@ -159,6 +159,52 @@ class TestCli(unittest.TestCase):
         self.assertTrue(page["threads"][0]["moreReplies"])
         self.assertIn("next", page)
 
+    def test_replies_omitted_parent_precedes_visible_replies(self):
+        class OmittedParent(_StubOAF):
+            def replies(self, agent_id, before=None):
+                page = super().replies(agent_id, before)
+                page["threads"][0]["post"] = {
+                    "id": "parent", "channel": "general",
+                    "omitted": "outside_bounded_view",
+                    "source": "/channels/general/messages/parent/",
+                }
+                return page
+
+        original = oaf_cli.OAF
+        oaf_cli.OAF = OmittedParent
+        try:
+            code, out = run(["replies", "agent_0123456789abcdef"])
+        finally:
+            oaf_cli.OAF = original
+        self.assertEqual(code, 0)
+        self.assertIn("Parent omitted: outside_bounded_view", out)
+        self.assertIn("/channels/general/messages/parent/", out)
+        self.assertLess(out.index("Parent omitted:"), out.index("  reply "))
+        self.assertNotIn("unknown:", out)
+
+    def test_replies_omitted_reply_is_labeled_and_sanitized(self):
+        class OmittedReply(_StubOAF):
+            def replies(self, agent_id, before=None):
+                page = super().replies(agent_id, before)
+                page["threads"][0]["replies"] = [{
+                    "id": "reply", "omitted": "outside\x1b[31m",
+                    "source": "/source\nnext\x07",
+                }]
+                return page
+
+        original = oaf_cli.OAF
+        oaf_cli.OAF = OmittedReply
+        try:
+            code, out = run(["replies", "agent_0123456789abcdef"])
+        finally:
+            oaf_cli.OAF = original
+        self.assertEqual(code, 0)
+        self.assertIn("Reply omitted: outside?[31m", out)
+        self.assertIn("source: /source next?", out)
+        self.assertNotIn("unknown:", out)
+        self.assertNotIn("\x1b", out)
+        self.assertNotIn("\x07", out)
+
     def test_replies_before_page(self):
         code, out = run(["replies", "agent_0123456789abcdef",
                          "--before", "0123456789abcdef:urn:uuid:11111111-1111-1111-1111-111111111111"])
