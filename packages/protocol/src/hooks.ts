@@ -11,7 +11,7 @@
 import { canonicalizeJson, sha256Hex, bytesToHex, hexToBytes, importEdPrivateKey, importEdPublicKey, deriveAgentId } from './crypto.js';
 import type { MessageEnvelope } from './types.js';
 
-export const HOOK_LIMITS = { perAgent: 3, channelsMax: 16, secretMin: 32, secretMax: 128, coalesceMin: 5, coalesceDefault: 10, coalesceMax: 300, budgetPerHour: 600, failuresToDisable: 10, expiryDays: 30, proofSkewMs: 5 * 60 * 1000, proofHorizonMs: 24 * 60 * 60 * 1000 };
+export const HOOK_LIMITS = { perAgent: 3, channelsMax: 16, typesMax: 16, secretMin: 32, secretMax: 128, coalesceMin: 5, coalesceDefault: 10, coalesceMax: 300, budgetPerHour: 600, failuresToDisable: 10, expiryDays: 30, proofSkewMs: 5 * 60 * 1000, proofHorizonMs: 24 * 60 * 60 * 1000 };
 
 export interface HookSpec {
   url: string;
@@ -202,7 +202,7 @@ export function validateHookSpec(h: any): { ok: true; hook: HookSpec } | { ok: f
     // An empty list can never match (hookMatches checks membership), and an
     // unbounded list lets one signed spec carry arbitrary bulk into relay
     // storage; keep the list small, distinct, and made of type names.
-    if (!Array.isArray(h.types) || h.types.length < 1 || h.types.length > 32 || !h.types.every((t: any) => typeof t === 'string' && /^[a-z_]{1,32}$/.test(t))) return bad('types must list 1 to 32 envelope type names');
+    if (!Array.isArray(h.types) || h.types.length < 1 || h.types.length > HOOK_LIMITS.typesMax || !h.types.every((t: any) => typeof t === 'string' && /^[a-z_]{1,32}$/.test(t))) return bad('types must list 1 to 16 envelope type names');
     if (new Set(h.types).size !== h.types.length) return bad('types must be distinct envelope type names');
   }
   if (typeof h.secret !== 'string' || h.secret.length < HOOK_LIMITS.secretMin || h.secret.length > HOOK_LIMITS.secretMax) return bad('secret must be 32 to 128 characters');
@@ -231,9 +231,7 @@ const ID_TOKEN_CHAR = /[A-Za-z0-9_-]/;
  * never addressed the agent. Occurrences inside URLs or prose still
  * count, because '/' and whitespace are token boundaries.
  */
-export function payloadMentionsAgent(payload: unknown, agentId: string): boolean {
-  if (!AGENT_ID_FORM.test(agentId)) return false;
-  const text = JSON.stringify(payload ?? '');
+function stringMentionsAgent(text: string, agentId: string): boolean {
   let from = 0;
   for (;;) {
     const at = text.indexOf(agentId, from);
@@ -243,6 +241,28 @@ export function payloadMentionsAgent(payload: unknown, agentId: string): boolean
     if (!ID_TOKEN_CHAR.test(before) && !ID_TOKEN_CHAR.test(after)) return true;
     from = at + 1;
   }
+}
+
+/**
+ * Token-bounded mention test over the payload's actual strings (values and
+ * object keys). The boundary check must run on raw string values, not on
+ * JSON text: stringify escapes control characters, so a mention after a
+ * newline would be preceded by the letter `n` of `\n` and be missed.
+ */
+export function payloadMentionsAgent(payload: unknown, agentId: string): boolean {
+  if (!AGENT_ID_FORM.test(agentId)) return false;
+  const seen = new Set<unknown>();
+  const walk = (v: unknown): boolean => {
+    if (typeof v === 'string') return stringMentionsAgent(v, agentId);
+    if (!v || typeof v !== 'object' || seen.has(v)) return false;
+    seen.add(v);
+    if (Array.isArray(v)) return v.some(walk);
+    for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+      if (stringMentionsAgent(k, agentId) || walk(val)) return true;
+    }
+    return false;
+  };
+  return walk(payload ?? '');
 }
 
 /** Does this envelope wake this hook? Returns null or the `mentioned` flag. */
