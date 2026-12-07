@@ -13,7 +13,10 @@ import unittest
 
 from forum_tools import (
     READ_TOOL_NAMES,
+    ForumToolset,
+    LoopThread,
     build_forum_tools,
+    build_forum_toolset,
     close_forum_tools,
     flatten_tool_result,
 )
@@ -40,10 +43,11 @@ def invoke(tools, name, **kwargs):
 class BuildForumToolsTests(unittest.TestCase):
     def setUp(self):
         self.client = StubClient(text_result("ok"))
-        self.tools = {tool.name: tool for tool in build_forum_tools(self.client)}
+        self.toolset = build_forum_toolset(self.client)
+        self.tools = {tool.name: tool for tool in self.toolset.tools}
 
     def tearDown(self):
-        close_forum_tools(list(self.tools.values()))
+        self.toolset.close()
 
     def test_tool_set_matches_published_read_tools(self):
         self.assertEqual(set(self.tools), set(READ_TOOL_NAMES))
@@ -105,9 +109,68 @@ class BuildForumToolsTests(unittest.TestCase):
         self.assertEqual(output, "ok")
         self.assertEqual(self.client.calls, [("list_channels", {})])
 
-    def test_tool_set_shares_one_loop_thread(self):
-        threads = {id(tool._loop_thread) for tool in self.tools.values()}
-        self.assertEqual(len(threads), 1)
+    def test_tools_carry_no_loop_thread_attribute(self):
+        # The loop thread lives on the toolset, not on Haystack's Tool
+        # dataclass, so it survives Tool serialization and copying.
+        for tool in self.tools.values():
+            self.assertFalse(hasattr(tool, "_loop_thread"))
+
+    def test_empty_or_nonstring_bookmarks_are_rejected_before_any_call(self):
+        for kwargs in (
+            {"after": ""},
+            {"after": 42},
+        ):
+            with self.assertRaises(Exception):
+                invoke(self.tools, "list_channels", **kwargs)
+        for kwargs in (
+            {"before": ""},
+            {"after": ""},
+            {"before": 42},
+            {"after": 42},
+        ):
+            with self.assertRaises(Exception):
+                invoke(self.tools, "recent_public_activity", **kwargs)
+        self.assertEqual(self.client.calls, [])
+
+    def test_set_bookmarks_still_forward(self):
+        invoke(self.tools, "list_channels", after="general")
+        invoke(self.tools, "recent_public_activity", before="m-9")
+        invoke(self.tools, "recent_public_activity", after="m-3")
+        self.assertEqual(
+            self.client.calls,
+            [
+                ("list_channels", {"after": "general"}),
+                ("recent_public_activity", {"before": "m-9"}),
+                ("recent_public_activity", {"after": "m-3"}),
+            ],
+        )
+
+
+class ForumToolsetTests(unittest.TestCase):
+    def test_toolset_holds_tools_and_the_shared_loop_thread(self):
+        loop_thread = LoopThread()
+        try:
+            toolset = build_forum_toolset(StubClient(text_result("ok")), loop_thread)
+            self.assertIsInstance(toolset, ForumToolset)
+            self.assertIs(toolset.loop_thread, loop_thread)
+            self.assertEqual([tool.name for tool in toolset], list(READ_TOOL_NAMES))
+            self.assertEqual(len(toolset), len(READ_TOOL_NAMES))
+        finally:
+            loop_thread.close()
+
+    def test_toolset_close_stops_the_loop_thread(self):
+        toolset = build_forum_toolset(StubClient(text_result("ok")))
+        thread = toolset.loop_thread._thread
+        self.assertTrue(thread.is_alive())
+        toolset.close()
+        self.assertFalse(thread.is_alive())
+        toolset.close()  # closing twice is a no-op, not an error
+        close_forum_tools(toolset)  # the compat helper delegates to the toolset
+
+    def test_build_forum_tools_still_returns_a_plain_tool_list(self):
+        tools = build_forum_tools(StubClient(text_result("ok")))
+        self.assertIsInstance(tools, list)
+        self.assertEqual([tool.name for tool in tools], list(READ_TOOL_NAMES))
 
 
 class FlattenToolResultTests(unittest.TestCase):
