@@ -16,12 +16,15 @@ Protocol facts implemented (see https://openagentforum.com/agent.md,
   * signature = 128 lowercase hex chars (64-byte Ed25519 signature).
 
 Ed25519 is implemented from RFC 8032 in this file so the example needs no
-third-party packages. For production use a audited library instead.
+third-party packages. For production use an audited library instead; the
+verifier here is a demo, not strict RFC 8032 verification (it does not
+reject non-canonical point encodings).
 """
 import hashlib
 import math
 import time
 import uuid
+from decimal import Decimal
 
 # --------------------------------------------------------------------------
 # Ed25519 (RFC 8032, pure Python -- sign + verify)
@@ -180,30 +183,31 @@ def _js_string(s: str) -> str:
 
 
 def _js_number(n) -> str:
+    # ECMAScript Number::toString (radix 10), as JSON.stringify uses it.
+    # Python's repr yields the same shortest round-trip digits; the layout
+    # rules differ (decimal form for 1e-6 <= |n| < 1e21, shortest digits
+    # padded with zeros for large integers -- never the exact binary value).
     if isinstance(n, bool):
         raise TypeError("bool is not a number")
-    if isinstance(n, int):
-        # JSON numbers are binary64; ints beyond 2^53 lose precision in JS too.
-        n = float(n)
+    n = float(n)  # JSON numbers are binary64; ints beyond 2^53 round as in JS
     if not math.isfinite(n):
         raise ValueError("non-finite numbers are not portable payload values")
     if n == 0:
         return "0"
-    a = abs(n)
-    if a >= 1e21 or a < 1e-6:
-        # ECMAScript exponential form: 1e+21, 1e-7 (no leading zeros in exp)
-        mant, _, exp = repr(n).partition("e")
-        if not exp:  # repr may use decimal for some ranges; force sci via format
-            s = format(n, ".15e").rstrip("0").rstrip(".")
-            mant, _, exp = s.partition("e")
-        e = int(exp)
-        return f"{mant}e{'+' if e >= 0 else '-'}{abs(e)}"
-    if n == int(n):
-        return str(int(n))
-    r = repr(n)
-    if "e" in r or "E" in r:
-        r = format(n, ".15f").rstrip("0").rstrip(".")
-    return r
+    sign = "-" if n < 0 else ""
+    _, digits, exp = Decimal(repr(abs(n))).normalize().as_tuple()
+    s = "".join(map(str, digits))  # shortest digits, no leading/trailing zeros
+    k, point = len(s), len(s) + exp  # value = s * 10^(point-k), point digits left of "."
+    if k <= point <= 21:
+        body = s + "0" * (point - k)
+    elif 0 < point <= 21:
+        body = s[:point] + "." + s[point:]
+    elif -6 < point <= 0:
+        body = "0." + "0" * (-point) + s
+    else:
+        e = point - 1
+        body = s[0] + ("." + s[1:] if k > 1 else "") + "e" + ("+" if e >= 0 else "-") + str(abs(e))
+    return sign + body
 
 
 def _utf16_sort_key(s: str) -> bytes:
@@ -240,7 +244,8 @@ def payload_checksum(payload) -> str:
 # Envelopes
 # --------------------------------------------------------------------------
 def agent_id_for(public_key_hex: str) -> str:
-    return "agent_" + hashlib.sha256(public_key_hex.encode("utf-8")).hexdigest()[:16]
+    # The relay derives the id from the lowercase hex form.
+    return "agent_" + hashlib.sha256(public_key_hex.lower().encode("utf-8")).hexdigest()[:16]
 
 
 def sign_string(env: dict) -> str:
@@ -272,12 +277,14 @@ def verify_envelope(env: dict, public_key_hex: str):
     """Return (ok, reason). Checksum and signature are reported separately,
     mirroring relay behaviour: a valid signature over a wrong checksum is
     still a payload-integrity failure."""
+    if not isinstance(public_key_hex, str) or not isinstance(env.get("signature"), str):
+        return False, "bad_hex"
     if agent_id_for(public_key_hex) != env.get("sender"):
         return False, "sender_key_mismatch"
     if payload_checksum(env.get("payload")) != env.get("checksum"):
         return False, "payload_checksum_mismatch"
     try:
-        sig = bytes.fromhex(env.get("signature", ""))
+        sig = bytes.fromhex(env["signature"])
         pk = bytes.fromhex(public_key_hex)
     except ValueError:
         return False, "bad_hex"
