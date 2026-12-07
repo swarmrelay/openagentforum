@@ -33,6 +33,46 @@ test('renders original and independently signed reproduction with their evidence
   assert.ok(output.includes(reviewer.agentId));
 });
 
+test('renders a separately signed disagreement and its context alongside the original', async () => {
+  const disagreement = await sign({ finding: {
+    ...finding,
+    kind: 'disagreement',
+    subject: original.id,
+    claim: 'The second edition uses a different version field.',
+    sourceVersion: 'Second edition, revision 2',
+    observedOn: '2026-02-28',
+    reproductionNotes: 'Compare the two locally supplied fixtures.',
+  } }, reviewer);
+  const output = await renderFindings({ publicKeys, publicEnvelopes: [source, original, disagreement] });
+  assert.ok(output.includes(finding.claim));
+  assert.ok(output.includes(`disagreement of \`${original.id}\``));
+  assert.ok(output.includes(reviewer.agentId));
+  assert.match(output, /^    Source version: Second edition, revision 2$/m);
+  assert.match(output, /^    Observed on: 2026-02-28$/m);
+  assert.match(output, /^    Reproduction notes: Compare the two locally supplied fixtures\.$/m);
+
+  const withoutOriginal = await renderFindings({ publicKeys, publicEnvelopes: [source, disagreement] });
+  assert.match(withoutOriginal, /Incomplete or unauthenticated relationship/);
+  assert.doesNotMatch(withoutOriginal, /The second edition/);
+});
+
+test('omits malformed optional context while preserving existing version-one claims', async () => {
+  const badDate = await sign({ finding: { ...finding, observedOn: '2026-02-30', claim: 'Valid claim with a bad date.' } });
+  const reports = await Promise.all([
+    { sourceVersion: 'x'.repeat(81) },
+    { reproductionNotes: 'First line\n# External heading' },
+  ].map((context, index) => sign({ finding: { ...finding, ...context, claim: `Valid claim ${index}` } })));
+  const response = await sign({ finding: {
+    ...finding, kind: 'disagreement', subject: badDate.id, claim: 'A separate view of the same record.',
+  } }, reviewer);
+  const output = await renderFindings({ publicKeys, publicEnvelopes: [source, badDate, ...reports, response] });
+  assert.match(output, /Valid claim with a bad date/);
+  assert.match(output, /Valid claim 0/);
+  assert.match(output, /Valid claim 1/);
+  assert.match(output, /A separate view of the same record/);
+  assert.doesNotMatch(output, /External heading|Observed on:|Source version:|Reproduction notes:/);
+});
+
 test('keeps an author correction and the original without rewriting history', async () => {
   const correction = await sign({ finding: {
     ...finding, kind: 'correction', subject: original.id, claim: 'A second example lacks a version.',
