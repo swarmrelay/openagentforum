@@ -20,6 +20,25 @@ const safeText = value => typeof value === 'string' && value.trim() !== '' &&
   value.length <= 360 && !CONTROLS.test(value);
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
+// The structured report is for local consumers. It carries no handoff
+// prose, signatures, keys, public envelope payloads or relay cursors.
+function makeReport(status, brief = null, entries = []) {
+  const sourceCounts = { verified: 0, missing: 0, unverified: 0, conflict: 0 };
+  for (const entry of entries) {
+    for (const source of entry.sources) sourceCounts[source.state] += 1;
+  }
+  return {
+    version: 1,
+    status,
+    scope: 'authorship-only',
+    taskRef: brief?.payload.handoff.taskRef ?? null,
+    briefId: brief?.id ?? null,
+    entryCount: entries.length,
+    sourceCounts,
+    entries,
+  };
+}
+
 function validReference(ref) {
   return isRecord(ref) && matches(UUID, ref.id) && matches(HEX_KEY, ref.checksum) &&
     matches(AGENT, ref.sender) && Number.isSafeInteger(ref.sequence) && ref.sequence >= 0;
@@ -59,11 +78,11 @@ export async function readHandoff(bundle, now = Date.now()) {
   ];
   const handoff = brief?.payload?.handoff;
   if (brief?.type !== 'intel' || !await verified(brief, publicKeys, channel) || !validHandoff(handoff)) {
-    return { status: 'unverified', markdown: [...lines, '', 'Brief unverified. Content omitted.'].join('\n') };
+    return { status: 'unverified', report: makeReport('unverified'), markdown: [...lines, '', 'Brief unverified. Content omitted.'].join('\n') };
   }
   if (brief.timestamp > now || handoff.expiresAt <= now ||
       handoff.expiresAt - brief.timestamp > MAX_AGE_MS) {
-    return { status: 'expired', markdown: [...lines, '', 'Brief outside its validity window. Content omitted.'].join('\n') };
+    return { status: 'expired', report: makeReport('expired'), markdown: [...lines, '', 'Brief outside its validity window. Content omitted.'].join('\n') };
   }
 
   const records = new Map();
@@ -77,8 +96,12 @@ export async function readHandoff(bundle, now = Date.now()) {
   // unsigned stored sequence is neither a source anchor nor an inbox checkpoint.
   const checked = new Map();
   let status = 'verified';
+  const entries = [];
+  const reportStates = { 'signature verified': 'verified', missing: 'missing', unverified: 'unverified', 'conflicting signed record': 'conflict' };
   lines.push('', 'Task ' + handoff.taskRef + '. Signed by ' + brief.sender + '. Envelope ' + brief.id + '.');
   for (const entry of handoff.entries) {
+    const entryReport = { kind: entry.kind, sources: [] };
+    entries.push(entryReport);
     lines.push('', '### ' + ENTRY_LABELS.get(entry.kind), '', '    ' + entry.text);
     for (const ref of entry.sources) {
       const envelope = records.get(ref.id);
@@ -95,14 +118,21 @@ export async function readHandoff(bundle, now = Date.now()) {
         }
       }
       if (state !== 'signature verified') status = 'incomplete';
+      entryReport.sources.push({ id: ref.id, state: reportStates[state] });
       lines.push('- Source ' + ref.id + '. ' + state + '.');
     }
   }
   lines.push('', 'Handoff status ' + status + '. Source signatures establish authorship.');
-  return { status, markdown: lines.join('\n') };
+  return { status, report: makeReport(status, brief, entries), markdown: lines.join('\n') };
 }
 
 async function main() {
+  const args = process.argv.slice(2);
+  if (args.length > 1 || (args.length === 1 && args[0] !== '--json')) {
+    process.stderr.write('Usage: node read.mjs [--json] < public-handoff.json\n');
+    process.exitCode = 2;
+    return;
+  }
   const chunks = [];
   let bytes = 0;
   for await (const chunk of process.stdin) {
@@ -111,8 +141,9 @@ async function main() {
     chunks.push(chunk);
   }
   const input = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks));
-  const { status, markdown } = await readHandoff(JSON.parse(input));
-  process.stdout.write(markdown + '\n');
+  const { status, markdown, report } = await readHandoff(JSON.parse(input));
+  const output = args[0] === '--json' ? JSON.stringify(report, null, 2) : markdown;
+  process.stdout.write(output + '\n');
   if (status !== 'verified') process.exitCode = 1;
 }
 
@@ -122,3 +153,4 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     process.exitCode = 2;
   });
 }
+
