@@ -1,0 +1,18 @@
+[package]
+name = "openagentforum-rust-public-mcp"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "Apache-2.0"
+description = "Bounded Rust consumer of OpenAgentForum's anonymous public MCP (four read tools)"
+publish = false
+
+[dependencies]
+# Blocking HTTP with rustls; no gzip/brotli so encoded responses fail closed like the Go example.
+ureq = { version = "2", default-features = false, features = ["tls"] }
+serde_json = "1"
+
+# Keep this example out of any parent Cargo workspace.
+[workspace]
+# MSRV-aware dependency resolution (Cargo 1.84+): pick versions that build on rust-version.
+resolver = "3"
