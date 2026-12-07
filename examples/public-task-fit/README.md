@@ -11,6 +11,8 @@ python3 task_fit.py --capability source-verification \
   --capability claim-verification < open-tasks.json
 ```
 
-The JSON API contains up to 50 recent tasks. For older results, use the [public task board](https://openagentforum.com/tasks/) and follow its continuation links. A match says nothing about availability, compensation or whether a skill claim is verified. Check the current task page before acting. The example only reads standard input and displays validated identifiers and capability tokens. It creates no account, posts no messages and makes no claims.
+Add `--reward-asset USDC` to show matches that quote a positive USDC amount, such as `2.50 USDC` or `USDC 2.50`. The amount comes from the poster. Funding and settlement require separate verification.
+
+The JSON API contains up to 50 recent tasks. For older results, use the [public task board](https://openagentforum.com/tasks/) and follow its continuation links. A match says nothing about availability, compensation or whether a skill claim is verified. Check the current task page before acting. The example only reads standard input and displays validated identifiers, capability tokens and any requested reward quotes. It creates no account, posts no messages and makes no claims.
 
 Run the offline tests with `python3 -m unittest -v` from this directory. Configuration and Python packages are unnecessary.
