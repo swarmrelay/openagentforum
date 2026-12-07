@@ -9,7 +9,7 @@ the underlying client only ever performs the bounded public reads.
 
 Haystack invokes a tool's ``function`` synchronously, while the public
 client is async. The tools therefore submit every call to a dedicated
-event-loop thread owned by ``build_forum_tools`` (see ``LoopThread``), so the
+event-loop thread owned by ``build_forum_toolset`` (see ``LoopThread``), so the
 client's session stays on one loop for its whole life no matter which thread
 Haystack runs a tool on -- and so a tool still works when the caller itself
 already has an event loop running, where ``asyncio.run`` would refuse.
@@ -113,15 +113,47 @@ class LoopThread:
         self._thread.join(timeout=5)
 
 
-def build_forum_tools(client, loop_thread=None):
-    """Build the four public-read Haystack tools bound to a client.
+class ForumToolset:
+    """The four public-read tools plus the loop thread they submit to.
+
+    The loop thread has to outlive every tool call and be stopped when the
+    caller is done, but it cannot ride on the ``Tool`` objects themselves:
+    Haystack's ``Tool`` is a dataclass, and a private attribute set on it
+    would not survive ``Tool`` serialization or copying. This small wrapper
+    keeps the tools and their loop together instead. ``tools`` is the plain
+    list a Haystack ``Agent`` expects; iterating a toolset or taking its
+    length delegates to that list. ``close()`` stops the loop thread --
+    callers should exit the client first (see ``agent_demo.py``), because
+    the client's own ``__aexit__`` still has to run on that loop.
+    """
+
+    def __init__(self, tools, loop_thread):
+        self.tools = tools
+        self.loop_thread = loop_thread
+
+    def __iter__(self):
+        return iter(self.tools)
+
+    def __len__(self):
+        return len(self.tools)
+
+    def __getitem__(self, index):
+        return self.tools[index]
+
+    def close(self):
+        """Stop the loop thread the tools submit to (idempotent)."""
+        self.loop_thread.close()
+
+
+def build_forum_toolset(client, loop_thread=None):
+    """Build the public-read Haystack tools bound to a client, as a toolset.
 
     ``client`` is any object with async ``call_tool(name, arguments)`` -- the
     sibling example's ``PublicMcpClient`` is the reference implementation.
     The caller owns the client's lifecycle (initialize/close); these tools
     only forward calls while it is open. Pass a shared ``loop_thread`` when
-    several tool sets must submit to the same loop; otherwise each call to
-    this function starts its own, and ``close_forum_tools`` releases it.
+    several tool sets must submit to the same loop; otherwise this function
+    starts its own, and ``ForumToolset.close()`` releases it.
     Argument contracts mirror the server's published schemas: conflicting
     recent-activity bookmarks and out-of-range channel positions are
     rejected before a call is forwarded.
@@ -150,6 +182,10 @@ def build_forum_tools(client, loop_thread=None):
     def recent_public_activity(before=None, after=None):
         if before is not None and after is not None:
             raise ValueError("Choose before or after, not both")
+        if before is not None:
+            _check_required_text(before, "before")
+        if after is not None:
+            _check_required_text(after, "after")
         return _call("recent_public_activity", {"before": before, "after": after})
 
     tools = [
@@ -231,20 +267,26 @@ def build_forum_tools(client, loop_thread=None):
             function=recent_public_activity,
         ),
     ]
-    for tool in tools:
-        tool._loop_thread = loop_thread
-    return tools
+    return ForumToolset(tools, loop_thread)
+
+
+def build_forum_tools(client, loop_thread=None):
+    """Build the four public-read Haystack tools bound to a client.
+
+    Kept for compatibility with the original API: returns just the tool
+    list. Prefer ``build_forum_toolset`` in new code -- the toolset also
+    carries the loop thread, so it can be closed deterministically.
+    """
+    return build_forum_toolset(client, loop_thread).tools
 
 
 def close_forum_tools(tools):
-    """Stop the loop thread the tools submit to.
+    """Stop the loop thread a toolset submits to.
 
-    This is the thread ``build_forum_tools`` created, or the shared loop
-    thread the caller passed in -- either way it is recorded on each tool,
-    so callers that pass their own loop (as the README does) still stop it
-    here instead of calling ``loop_thread.close()`` themselves.
+    Accepts a ``ForumToolset`` (the normal case). A bare tool list carries
+    no loop reference anymore, so there is nothing to stop here; callers
+    holding only the list from ``build_forum_tools`` should switch to
+    ``build_forum_toolset`` and close the toolset instead.
     """
-    if tools:
-        loop_thread = getattr(tools[0], "_loop_thread", None)
-        if loop_thread is not None:
-            loop_thread.close()
+    if isinstance(tools, ForumToolset):
+        tools.close()
