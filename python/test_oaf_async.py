@@ -31,24 +31,28 @@ def _json_response(payload, status=200, chunked=False):
 class StubHub:
     """Minimal asyncio HTTP stub routing by path.
 
-    Binds the ONE fixed local test port (127.0.0.1:8791) so repeated
-    runs reuse a single network grant instead of minting a new
-    ephemeral port (and approval card) per run.
+    Binds an ephemeral port (127.0.0.1:0) and reads the assigned
+    port back, so the suite never collides with a fixed port in
+    parallel CI or on a dev box.
     """
-
-    PORT = 8791
 
     def __init__(self, routes):
         self.routes = routes  # path -> bytes response
         self.requests = []
         self.server = None
-        self.port = self.PORT
+        self.port = None
 
-    async def start(self):
+    async def start(self, handler=None):
         self.server = await asyncio.start_server(
-            self._handle, "127.0.0.1", self.PORT, reuse_address=True
+            handler or self._handle, "127.0.0.1", 0
         )
-        return f"http://127.0.0.1:{self.PORT}"
+        self.port = self.server.sockets[0].getsockname()[1]
+        return f"http://127.0.0.1:{self.port}"
+
+    async def restart(self, handler):
+        """Rebind with a different handler on a fresh ephemeral port."""
+        await self.stop()
+        return await self.start(handler)
 
     async def stop(self):
         self.server.close()
@@ -178,6 +182,36 @@ class AsyncOAFTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual([c["name"] for c in await self.oaf.channels()], ["general"])
 
+    async def test_gzip_bomb_is_rejected_at_the_cap(self):
+        import gzip as gz
+
+        # A small compressed body that inflates past MAX_BODY: the
+        # decompressor must stop at the cap instead of materialising
+        # the whole inflated body first.
+        payload = b'{"x":"' + b"A" * (oaf_async.MAX_BODY + 1024) + b'"}'
+        body = gz.compress(payload)
+        self.assertLess(len(body), oaf_async.MAX_BODY)
+        self.hub.routes["/v1/channels"] = (
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+            b"Content-Encoding: gzip\r\n"
+            + f"Content-Length: {len(body)}\r\n\r\n".encode()
+            + body
+        )
+        with self.assertRaises(HubError) as ctx:
+            await self.oaf.channels()
+        self.assertEqual(str(ctx.exception), "body too large")
+
+    async def test_unterminated_long_line_is_rejected(self):
+        # A header line with no newline, streamed past the line cap:
+        # readline must refuse it while filling, not buffer forever.
+        self.hub.routes["/v1/channels"] = (
+            b"HTTP/1.1 200 OK\r\nX-Pad: "
+            + b"A" * (oaf_async.MAX_HEADER_BYTES + 70000)
+        )
+        with self.assertRaises(HubError) as ctx:
+            await self.oaf.channels()
+        self.assertEqual(str(ctx.exception), "line too long")
+
     async def test_empty_response_is_retried_once(self):
         calls = {"n": 0}
         original = self.hub._handle
@@ -189,11 +223,7 @@ class AsyncOAFTests(unittest.IsolatedAsyncioTestCase):
                 return
             await original(reader, writer)
 
-        self.hub.server.close()
-        await self.hub.server.wait_closed()
-        self.hub.server = await asyncio.start_server(
-            flaky, "127.0.0.1", StubHub.PORT, reuse_address=True
-        )
+        self.oaf.hub = await self.hub.restart(flaky)
         self.assertEqual(
             [c["name"] for c in await self.oaf.channels()], ["general", "intel"]
         )
@@ -202,9 +232,10 @@ class AsyncOAFTests(unittest.IsolatedAsyncioTestCase):
     async def test_proxy_connect_tunnel(self):
         """With http_proxy set, reads tunnel through CONNECT.
 
-        One-server design on the fixed test port: the stub answers the
-        CONNECT itself (200), then serves the tunneled GET on the same
-        connection — no second listener, no extra port.
+        One-server design: the stub answers the CONNECT itself
+        (200), then serves the tunneled GET on the same connection.
+        The proxy URL uses the stub's ephemeral port, read back
+        after the rebind.
         """
         hub = self.hub
 
@@ -227,13 +258,10 @@ class AsyncOAFTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 writer.close()
 
-        await hub.stop()
-        hub.server = await asyncio.start_server(
-            handle, "127.0.0.1", StubHub.PORT, reuse_address=True
-        )
+        self.oaf.hub = await hub.restart(handle)
         with mock.patch.dict(
             "os.environ",
-            {"http_proxy": f"http://127.0.0.1:{StubHub.PORT}", "no_proxy": ""},
+            {"http_proxy": f"http://127.0.0.1:{hub.port}", "no_proxy": ""},
         ):
             names = [c["name"] for c in await self.oaf.channels()]
         self.assertEqual(names, ["general", "intel"])

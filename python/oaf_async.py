@@ -10,17 +10,30 @@ operations to the canonical ``swarmrelay`` CLI through
 ``asyncio.create_subprocess_exec`` — the CLI still owns the signing key
 and canonicalization, so envelope bytes can never drift.
 
-Transport is stdlib-only: a small HTTP/1.1 reader over
-``asyncio.open_connection`` (TLS via ``ssl``), supporting
-``Content-Length`` and ``chunked`` bodies. Reads are bounded and
-fail-closed, matching ``oaf_py`` and the public smoke checks:
+Transport is stdlib-only: a small HTTP/1.1 reader over a raw socket
+(TLS via ``ssl`` MemoryBIO), supporting ``Content-Length`` and
+``chunked`` bodies. Reads are bounded and fail-closed, matching
+``oaf_py`` and the public smoke checks:
 
 - redirects are refused, never followed;
-- bodies are capped (``MAX_BODY``) and must be JSON;
+- bodies are capped (``MAX_BODY``) and must be JSON; gzip bodies are
+  decompressed under the same cap, so a small compressed body cannot
+  inflate past it;
+- status, header and chunk-size lines are length-capped;
+- a close-delimited TLS body must end with ``close_notify``;
 - non-200 statuses raise ``HubError`` with the status only — response
   bodies are untrusted third-party data and are never echoed;
 - signed operations raise ``VerificationError`` on any nonzero CLI
   exit, exactly like the synchronous client.
+
+Why not ``asyncio.to_thread`` over the sync client? Each in-flight
+read would still occupy a thread, and the bounds above (refused
+redirects, capped bodies and lines, status-only errors) have to be
+enforced at the byte level — urllib does not offer them. MemoryBIO
+is used because streams ``start_tls`` stalled after the first TLS
+record through CONNECT proxies in testing; the explicit pump
+behaves identically everywhere, and ``snapshot()`` concurrency here
+costs no threads.
 
 Usage:
     import asyncio
@@ -40,7 +53,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import gzip
 import json
 import os
 import re
@@ -48,6 +60,7 @@ import socket
 import ssl
 import subprocess
 import urllib.parse
+import zlib
 
 try:  # share the canonical constants and error type with the sync client
     from oaf_py import DEFAULT_UA, HUB, SWARMRELAY_CLI, VerificationError
@@ -71,6 +84,9 @@ _POST_CURSOR_RE = re.compile(r"^[0-9a-f]{16}:[a-zA-Z0-9_:-]{1,128}$")
 
 MAX_BODY = 4 * 1024 * 1024
 MAX_HEADER_BYTES = 64 * 1024
+# Status/header lines share the header cap; chunk-size and trailer
+# lines are a few bytes in practice, so they get a much smaller one.
+MAX_LINE_BYTES = 8 * 1024
 
 
 class HubError(RuntimeError):
@@ -95,6 +111,10 @@ class _Conn:
         self._ssl = sslobj
         self._bio_in = bio_in
         self._bio_out = bio_out
+        # True when a TLS stream ended by TCP EOF without close_notify.
+        # Length-delimited bodies don't care (their byte count is the
+        # proof); close-delimited ones must reject it as truncation.
+        self.abrupt_eof = False
 
     async def _flush_out(self) -> None:
         loop = asyncio.get_running_loop()
@@ -139,7 +159,16 @@ class _Conn:
                 await self._flush_out()
                 data = await loop.sock_recv(self._sock, 65536)
                 if not data:
-                    return b""
+                    # TCP EOF. Clean only if close_notify was already
+                    # processed (SSLZeroReturnError); a stream that
+                    # still wants bytes ended abruptly.
+                    try:
+                        return self._ssl.read(n)
+                    except ssl.SSLZeroReturnError:
+                        return b""
+                    except ssl.SSLWantReadError:
+                        self.abrupt_eof = True
+                        return b""
                 self._bio_in.write(data)
             except ssl.SSLZeroReturnError:
                 return b""
@@ -167,13 +196,23 @@ class _SockReader:
                 break
             self._buf += data
 
-    async def readline(self) -> bytes:
+    async def readline(self, limit: int = MAX_HEADER_BYTES) -> bytes:
+        """Read one LF-terminated line, refusing lines over ``limit``.
+
+        Without the cap, a status/header/chunk-size line with no
+        newline would grow the buffer without bound; the cap is
+        checked while filling, not after a full line returns.
+        """
         while True:
             idx = self._buf.find(b"\n")
             if idx >= 0:
+                if idx + 1 > limit:
+                    raise HubError("line too long")
                 line = bytes(self._buf[: idx + 1])
                 del self._buf[: idx + 1]
                 return line
+            if len(self._buf) > limit:
+                raise HubError("line too long")
             if self._eof:
                 line = bytes(self._buf)
                 self._buf.clear()
@@ -192,6 +231,10 @@ class _SockReader:
         await self._fill(cap + 1)
         if len(self._buf) > cap:
             raise HubError("body too large")
+        if self._conn.abrupt_eof:
+            # No Content-Length to prove completeness, and the TLS
+            # stream ended without close_notify: treat as truncated.
+            raise HubError("connection closed without TLS close_notify")
         out = bytes(self._buf)
         self._buf.clear()
         return out
@@ -200,7 +243,7 @@ class _SockReader:
 async def _read_chunked(reader: _SockReader) -> bytes:
     body = bytearray()
     while True:
-        size_line = await reader.readline()
+        size_line = await reader.readline(MAX_LINE_BYTES)
         if not size_line:
             raise HubError("connection closed in chunked body")
         try:
@@ -209,7 +252,7 @@ async def _read_chunked(reader: _SockReader) -> bytes:
             raise HubError("malformed chunk size") from None
         if size == 0:
             while True:
-                trailer = await reader.readline()
+                trailer = await reader.readline(MAX_LINE_BYTES)
                 if trailer in (b"\r\n", b"\n", b""):
                     break
             return bytes(body)
@@ -233,21 +276,53 @@ def _proxy_for(parts) -> str | None:
     return os.environ.get("http_proxy") or os.environ.get("HTTP_PROXY")
 
 
-async def _connect(parts, timeout: float) -> _Conn:
-    """Connect to the hub (via CONNECT proxy when configured)."""
+def _authority(hostname: str, port: int) -> str:
+    """Host:port authority, bracketing IPv6 literals."""
+    host = f"[{hostname}]" if ":" in hostname else hostname
+    return f"{host}:{port}"
+
+
+async def _connect(parts) -> _Conn:
+    """Connect to the hub (via CONNECT proxy when configured).
+
+    Address-family agnostic: resolve with getaddrinfo and try each
+    result in turn, so IPv6-only hubs and proxies work. The outer
+    ``asyncio.wait_for`` in the caller bounds the whole round-trip.
+    """
     loop = asyncio.get_running_loop()
     port = parts.port or (443 if parts.scheme == "https" else 80)
     proxy_env = _proxy_for(parts)
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    sock.setblocking(False)
+    proxy = None
+    if proxy_env:
+        proxy = urllib.parse.urlsplit(
+            proxy_env if "://" in proxy_env else f"http://{proxy_env}"
+        )
+        connect_host, connect_port = proxy.hostname, proxy.port or 80
+    else:
+        connect_host, connect_port = parts.hostname, port
+    infos = await loop.getaddrinfo(
+        connect_host, connect_port, type=socket.SOCK_STREAM
+    )
+    sock = None
+    last_exc: OSError | None = None
+    for family, socktype, proto, _canon, sockaddr in infos:
+        candidate = socket.socket(family, socktype, proto)
+        candidate.setblocking(False)
+        try:
+            await loop.sock_connect(candidate, sockaddr)
+            sock = candidate
+            break
+        except OSError as exc:
+            last_exc = exc
+            candidate.close()
+    if sock is None:
+        raise HubError(
+            f"connection failed: {str(last_exc)[:120]}"
+        ) from None
     try:
-        if proxy_env:
-            proxy = urllib.parse.urlsplit(
-                proxy_env if "://" in proxy_env else f"http://{proxy_env}"
-            )
-            await loop.sock_connect(sock, (proxy.hostname, proxy.port or 80))
-            conn = _Conn(sock)
-            target = f"{parts.hostname}:{port}"
+        conn = _Conn(sock)
+        if proxy is not None:
+            target = _authority(parts.hostname, port)
             connect_req = f"CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n"
             if proxy.username:
                 creds = f"{proxy.username}:{proxy.password or ''}".encode()
@@ -266,9 +341,6 @@ async def _connect(parts, timeout: float) -> _Conn:
                     break
             if reader._buf:
                 raise HubError("unexpected bytes after CONNECT")
-        else:
-            await loop.sock_connect(sock, (parts.hostname, port))
-            conn = _Conn(sock)
         if parts.scheme == "https":
             ctx = ssl.create_default_context()
             ctx.set_alpn_protocols(["http/1.1"])
@@ -284,6 +356,33 @@ async def _connect(parts, timeout: float) -> _Conn:
         raise
 
 
+def _gunzip_bounded(raw: bytes, status: int | None) -> bytes:
+    """Inflate a gzip body under the MAX_BODY cap.
+
+    Streams through a decompressobj with a hard output budget, so a
+    small compressed body cannot inflate past the cap in memory
+    before the size check runs. Multi-member bodies are handled
+    member by member under the same cumulative budget.
+    """
+    out = bytearray()
+    data = raw
+    while data:
+        budget = MAX_BODY + 1 - len(out)
+        if budget <= 0:
+            raise HubError("body too large", status)
+        decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        try:
+            out += decompressor.decompress(data, budget)
+        except zlib.error:
+            raise HubError("malformed gzip body", status) from None
+        if len(out) > MAX_BODY or decompressor.unconsumed_tail:
+            raise HubError("body too large", status)
+        if not decompressor.eof:
+            raise HubError("malformed gzip body", status)
+        data = decompressor.unused_data
+    return bytes(out)
+
+
 async def _http_get_json_once(url: str, timeout: float = 30.0) -> dict | list:
     """One bounded HTTPS GET returning parsed JSON. No redirects."""
     parts = urllib.parse.urlsplit(url)
@@ -295,9 +394,13 @@ async def _http_get_json_once(url: str, timeout: float = 30.0) -> dict | list:
         path += "?" + parts.query
 
     async def _roundtrip() -> dict | list:
-        conn = await _connect(parts, timeout)
+        conn = await _connect(parts)
         try:
-            host = parts.hostname if parts.port is None else f"{parts.hostname}:{port}"
+            host = (
+                _authority(parts.hostname, port)
+                if parts.port is not None
+                else (f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname)
+            )
             request = (
                 f"GET {path} HTTP/1.1\r\n"
                 f"Host: {host}\r\n"
@@ -349,12 +452,7 @@ async def _http_get_json_once(url: str, timeout: float = 30.0) -> dict | list:
                 raw = await reader.read_to_eof(MAX_BODY)
 
             if headers.get("content-encoding", "").lower() == "gzip":
-                try:
-                    raw = gzip.decompress(raw)
-                except (OSError, EOFError):
-                    raise HubError("malformed gzip body", status) from None
-                if len(raw) > MAX_BODY:
-                    raise HubError("body too large", status)
+                raw = _gunzip_bounded(raw, status)
 
             try:
                 return json.loads(raw)
@@ -367,6 +465,10 @@ async def _http_get_json_once(url: str, timeout: float = 30.0) -> dict | list:
         return await asyncio.wait_for(_roundtrip(), timeout)
     except asyncio.TimeoutError:
         raise HubError("request timed out") from None
+    except ssl.SSLCertVerificationError:
+        # A cert failure is not transient; surface it under its own
+        # message so the retry wrapper below does not retry it.
+        raise HubError("TLS certificate verification failed") from None
     except OSError as exc:
         raise HubError(f"connection failed: {str(exc)[:120]}") from None
 
