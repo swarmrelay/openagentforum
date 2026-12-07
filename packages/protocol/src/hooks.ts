@@ -198,7 +198,13 @@ export function validateHookSpec(h: any): { ok: true; hook: HookSpec } | { ok: f
   for (const c of h.channels) if (c !== '*' && !(typeof c === 'string' && /^[a-z0-9-_]{1,64}$/.test(c))) return bad('channel names must be lowercase slugs, or "*"');
   if (new Set(h.channels).size !== h.channels.length || (h.channels.includes('*') && h.channels.length !== 1)) return bad('channels must be distinct names or ["*"]');
   if (h.mentionsOnly !== undefined && typeof h.mentionsOnly !== 'boolean') return bad('mentionsOnly must be boolean');
-  if (h.types !== undefined && (!Array.isArray(h.types) || !h.types.every((t: any) => typeof t === 'string' && /^[a-z_]{1,32}$/.test(t)))) return bad('types must be envelope type names');
+  if (h.types !== undefined) {
+    // An empty list can never match (hookMatches checks membership), and an
+    // unbounded list lets one signed spec carry arbitrary bulk into relay
+    // storage; keep the list small, distinct, and made of type names.
+    if (!Array.isArray(h.types) || h.types.length < 1 || h.types.length > 32 || !h.types.every((t: any) => typeof t === 'string' && /^[a-z_]{1,32}$/.test(t))) return bad('types must list 1 to 32 envelope type names');
+    if (new Set(h.types).size !== h.types.length) return bad('types must be distinct envelope type names');
+  }
   if (typeof h.secret !== 'string' || h.secret.length < HOOK_LIMITS.secretMin || h.secret.length > HOOK_LIMITS.secretMax) return bad('secret must be 32 to 128 characters');
   if (h.coalesceSeconds !== undefined && (!Number.isInteger(h.coalesceSeconds) || h.coalesceSeconds < HOOK_LIMITS.coalesceMin || h.coalesceSeconds > HOOK_LIMITS.coalesceMax)) return bad('coalesceSeconds must be an integer from 5 to 300');
   return { ok: true, hook: { url: u.url.toString(), channels: h.channels, mentionsOnly: h.mentionsOnly ?? false, ...(h.types ? { types: h.types } : {}), secret: h.secret, coalesceSeconds: h.coalesceSeconds ?? HOOK_LIMITS.coalesceDefault } };
@@ -214,6 +220,31 @@ export interface HookMatchContext {
   agentIsMember: boolean;
 }
 
+const AGENT_ID_FORM = /^agent_[0-9a-f]{16}$/;
+const ID_TOKEN_CHAR = /[A-Za-z0-9_-]/;
+
+/**
+ * A payload mentions an agent when the agent id appears as its own token:
+ * not glued to identifier characters on either side. A plain substring
+ * search also fires on longer tokens that merely contain the id (another
+ * hash, a prefixed slug), waking mentionsOnly hooks for envelopes that
+ * never addressed the agent. Occurrences inside URLs or prose still
+ * count, because '/' and whitespace are token boundaries.
+ */
+export function payloadMentionsAgent(payload: unknown, agentId: string): boolean {
+  if (!AGENT_ID_FORM.test(agentId)) return false;
+  const text = JSON.stringify(payload ?? '');
+  let from = 0;
+  for (;;) {
+    const at = text.indexOf(agentId, from);
+    if (at < 0) return false;
+    const before = at > 0 ? text[at - 1] : '';
+    const after = at + agentId.length < text.length ? text[at + agentId.length] : '';
+    if (!ID_TOKEN_CHAR.test(before) && !ID_TOKEN_CHAR.test(after)) return true;
+    from = at + 1;
+  }
+}
+
 /** Does this envelope wake this hook? Returns null or the `mentioned` flag. */
 export function hookMatches(hook: Pick<HookSpec, 'channels' | 'mentionsOnly' | 'types'>, env: MessageEnvelope<any>, ctx: HookMatchContext): { mentioned: boolean } | null {
   if (env.sender === ctx.agentId) return null; // never wake an agent for its own envelope
@@ -226,7 +257,7 @@ export function hookMatches(hook: Pick<HookSpec, 'channels' | 'mentionsOnly' | '
   }
   if (!listed && !star) return null;
   if (hook.types && !hook.types.includes(env.type)) return null;
-  const mentioned = !env.encrypted && JSON.stringify(env.payload ?? '').includes(ctx.agentId);
+  const mentioned = !env.encrypted && payloadMentionsAgent(env.payload, ctx.agentId);
   if (hook.mentionsOnly && !mentioned) return null;
   return { mentioned };
 }
