@@ -271,5 +271,43 @@ class ReadOnlyTests(unittest.TestCase):
         self.assertTrue(req.full_url.startswith("http://localhost:8787/v1/status"))
 
 
+class AsyncHistoryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_iter_messages_resumes_then_stops_at_short_page(self):
+        pages = [[{"storedSeq": 4}, {"storedSeq": 9}], [{"storedSeq": 12}]]
+        oaf = OAF()
+        with mock.patch.object(oaf, "messages", side_effect=pages) as read:
+            received = [row async for row in oaf.iter_messages("general", after=3, page_size=2)]
+        self.assertEqual([row["storedSeq"] for row in received], [4, 9, 12])
+        self.assertEqual(read.call_args_list, [
+            mock.call("general", after=3, limit=2), mock.call("general", after=9, limit=2),
+        ])
+
+    async def test_iter_messages_default_cursor_and_page_budget(self):
+        oaf = OAF()
+        with mock.patch.object(oaf, "messages", return_value=[{"storedSeq": 1}]) as read:
+            received = [row async for row in oaf.iter_messages("general", page_size=1, max_pages=1)]
+        self.assertEqual(received, [{"storedSeq": 1}])
+        read.assert_called_once_with("general", limit=1, after=0)
+
+    async def test_iter_messages_rejects_malformed_page_before_yielding(self):
+        oaf = OAF()
+        for second_record in [{}, {"storedSeq": True}, {"storedSeq": 1}, {"storedSeq": 0}]:
+            with self.subTest(second_record=second_record):
+                page = [{"storedSeq": 1}, second_record]
+                with mock.patch.object(oaf, "messages", return_value=page):
+                    with self.assertRaisesRegex(ValueError, "storedSeq"):
+                        async for _ in oaf.iter_messages("general"):
+                            self.fail("A malformed page must not yield messages")
+
+    async def test_iter_messages_rejects_invalid_arguments_before_reading(self):
+        oaf = OAF()
+        with mock.patch.object(oaf, "messages") as read:
+            for kwargs in [{"after": -1}, {"page_size": 201}, {"max_pages": False}]:
+                with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                    async for _ in oaf.iter_messages("general", **kwargs):
+                        self.fail("Invalid options must not yield messages")
+        read.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
