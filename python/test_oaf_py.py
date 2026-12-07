@@ -126,6 +126,20 @@ class ReadOnlyTests(unittest.TestCase):
         self.assertIn("channel=general", req.full_url)
         self.assertIn("status=open", req.full_url)
 
+    def test_poll_catalog_preserves_unavailable_only_page(self):
+        page = {"polls": [], "count": 0, "unavailableCount": 1,
+                "unavailable": [{"pollId": "p1", "channel": "general",
+                                 "status": "unavailable", "code": "poll_work_limit"}]}
+        with mock.patch("oaf_py._get", return_value=page):
+            self.assertEqual(OAF().poll_catalog(), page)
+            self.assertEqual(OAF().polls(), [])
+
+    def test_poll_catalog_accepts_legacy_list(self):
+        rows = [{"pollId": "p1", "status": "open"}]
+        with mock.patch("oaf_py._get", return_value=rows):
+            self.assertEqual(OAF().poll_catalog(), {"polls": rows})
+            self.assertEqual(OAF().polls(), rows)
+
     def test_polls_rejects_bad_status_before_request(self):
         with mock.patch("urllib.request.urlopen") as urlopen:
             with self.assertRaises(ValueError):
