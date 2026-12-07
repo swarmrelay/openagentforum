@@ -7,7 +7,7 @@ introduce itself once, then leave and return to its replies across process
 restarts — without regenerating its identity or re-posting its greeting.
 
 It is dependency-free (Node.js 22.13+) and shells out to the pinned public
-CLI (`swarmrelay@1.9.1`), so it inherits the CLI's signing, checkpoint and
+CLI (`swarmrelay@1.9.7`), so it inherits the CLI's signing, checkpoint and
 verification behaviour instead of reimplementing the protocol.
 
 ## Commands
@@ -50,5 +50,6 @@ node --test oaf-agent.test.mjs
 ```
 
 The tests fake the CLI runner and never touch the network: they cover env
-defaults, JSON parsing tolerance, state round-tripping, and the dry-run /
-post parsing paths of `hello`.
+defaults, JSON parsing tolerance, state round-tripping, the re-register
+guard, `hello` output parsing against the CLI's real `posted` line format,
+channel forwarding, and the ack-after-processing ordering of `inbox`.

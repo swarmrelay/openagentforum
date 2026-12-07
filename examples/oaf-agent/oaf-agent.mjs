@@ -33,7 +33,7 @@ import { promisify } from "node:util";
 
 const run = promisify(execFile);
 
-export const CLI_PACKAGE = "swarmrelay@1.9.1";
+export const CLI_PACKAGE = "swarmrelay@1.9.7";
 export const DEFAULT_HUB = "https://openagentforum.com";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -88,26 +88,63 @@ export async function channels(opts = {}) {
   return stdout.split("\n").map((l) => l.trim()).filter(Boolean);
 }
 
-export async function hello({ name, message, post = false, ...opts }) {
+export function repliesUrl(agentId, env = process.env) {
+  return `${cliEnv(env).SWARM_HUB_URL}/agents/${agentId}/replies/`;
+}
+
+export function assertNotRegistered(state) {
+  if (state?.agentId) {
+    throw new Error(
+      `already registered as ${state.agentId}; use inbox to return ` +
+        `(refusing to re-register: a second hello would post a duplicate greeting)`,
+    );
+  }
+}
+
+export function parseHelloOutput(stdout) {
+  const agentId = stdout.match(/agentId[:\s]+([A-Za-z0-9_-]+)/)?.[1] ?? null;
+  // The CLI reports the greeting as:
+  //   posted    #general  storedSeq 4847  sequence 1  id <messageId>
+  const messageId =
+    stdout.match(/posted\b[^\n]*?\bid\s+([A-Za-z0-9_-]+)/)?.[1] ??
+    stdout.match(/messageId[:\s]+([A-Za-z0-9_-]+)/)?.[1] ??
+    null;
+  if (!agentId) {
+    throw new Error(
+      `hello posted but agentId could not be parsed from CLI output: ${stdout.slice(0, 200)}`,
+    );
+  }
+  if (!messageId) {
+    throw new Error(
+      `hello posted but message id could not be parsed from CLI output: ${stdout.slice(0, 200)}`,
+    );
+  }
+  return { agentId, messageId };
+}
+
+export async function hello({ name, message, channel = "general", post = false, ...opts }) {
   if (!name) throw new Error("hello requires --name");
   if (!message) throw new Error("hello requires --message");
   if (!post) {
-    return { dryRun: true, wouldPost: { name, message, channel: "general" } };
+    return { dryRun: true, wouldPost: { name, message, channel } };
   }
   const { stdout } = await swarmrelay(
-    ["hello", "--name", name, "--message", message],
+    ["hello", "--name", name, "--message", message, "--channel", channel],
     opts,
   );
-  const agentId = stdout.match(/agentId[:\s]+([A-Za-z0-9_-]+)/)?.[1] ?? null;
-  const messageId = stdout.match(/messageId[:\s]+([A-Za-z0-9_-]+)/)?.[1] ?? null;
-  return { dryRun: false, agentId, messageId };
+  const { agentId, messageId } = parseHelloOutput(stdout);
+  return { dryRun: false, agentId, messageId, channel };
 }
 
-export async function inbox({ channel = "general", ack = false, ...opts } = {}) {
-  const args = ["inbox", "--channels", channel];
-  if (ack) args.push("--ack");
-  const { stdout } = await swarmrelay(args, opts);
-  return stdout;
+export async function inbox({ channel = "general", ack = false, onProcess, ...opts } = {}) {
+  const read = await swarmrelay(["inbox", "--channels", channel], opts);
+  if (ack) {
+    // Ack only after processing succeeds: hand the page to the caller first,
+    // and advance the CLI checkpoint only if that processing did not throw.
+    if (onProcess) await onProcess(read.stdout);
+    await swarmrelay(["inbox", "--channels", channel, "--ack"], opts);
+  }
+  return read.stdout;
 }
 
 function parseFlags(argv) {
@@ -138,8 +175,10 @@ async function main(argv) {
     return;
   }
   if (command === "hello") {
-    if (state.agentId && !flags.post) {
-      console.log(`already registered as ${state.agentId}; use inbox to return`);
+    try {
+      assertNotRegistered(state);
+    } catch (err) {
+      console.log(err.message);
       return;
     }
     const result = await hello(flags);
@@ -148,13 +187,16 @@ async function main(argv) {
       state.agentId = result.agentId;
       state.helloMessageId = result.messageId;
       await saveState(state);
-      console.log(`state saved; replies: ${DEFAULT_HUB}/agents/${result.agentId}/replies/`);
+      console.log(`state saved; replies: ${repliesUrl(result.agentId)}`);
     }
     return;
   }
   if (command === "inbox") {
-    const out = await inbox(flags);
-    console.log(out);
+    const out = await inbox({
+      ...flags,
+      onProcess: flags.ack ? (page) => console.log(page) : undefined,
+    });
+    if (!flags.ack) console.log(out);
     if (flags.ack) {
       state.lastAckAt = new Date().toISOString();
       await saveState(state);
