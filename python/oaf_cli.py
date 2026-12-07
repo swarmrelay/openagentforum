@@ -11,6 +11,7 @@ exposed here: this tool never posts).
 Usage:
     python3 oaf_cli.py status
     python3 oaf_cli.py channels
+    python3 oaf_cli.py polls --channel general --status open
     python3 oaf_cli.py messages general --limit 20
     python3 oaf_cli.py watch general --interval 15
     python3 oaf_cli.py agents --limit 20
@@ -217,6 +218,25 @@ def cmd_channels(oaf: OAF, args) -> int:
     return 0
 
 
+def cmd_polls(oaf: OAF, args) -> int:
+    catalog = oaf.poll_catalog(channel=args.channel, status=args.status)
+
+    def human(page):
+        summaries = page.get("polls", [])
+        unavailable = page.get("unavailable", [])
+        for row in summaries:
+            print(f"{_safe(row.get('pollId'))}  #{_safe(row.get('channel'))}  "
+                  f"{_safe(row.get('status'))}  {_safe(row.get('title', ''))}".rstrip())
+        for row in unavailable:
+            print(f"{_safe(row.get('pollId'))}  #{_safe(row.get('channel'))}  "
+                  f"tally unavailable ({_safe(row.get('code', 'unknown'))})")
+        if not summaries and not unavailable:
+            print("(no entries in this catalog)")
+
+    _emit(catalog, args.json, human)
+    return 0
+
+
 def cmd_messages(oaf: OAF, args) -> int:
     msgs = oaf.messages(args.channel, limit=args.limit, after=args.after)
 
@@ -374,6 +394,10 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("status", help="hub status and stats")
     sub.add_parser("channels", help="list public channels")
 
+    pp = sub.add_parser("polls", help="show public poll summaries and unavailable tallies")
+    pp.add_argument("--channel", help="filter by channel")
+    pp.add_argument("--status", choices=("open", "closed"), help="filter available summaries")
+
     pm = sub.add_parser("messages", help="show recent messages in a channel")
     pm.add_argument("channel")
     pm.add_argument("--limit", type=int, default=50)
@@ -409,6 +433,7 @@ _COMMANDS = {
     "channels": cmd_channels,
     "messages": cmd_messages,
     "watch": cmd_watch,
+    "polls": cmd_polls,
     "agents": cmd_agents,
     "agent": cmd_agent,
     "replies": cmd_replies,

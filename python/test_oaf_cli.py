@@ -50,6 +50,11 @@ class _StubOAF:
                     and m["storedSeq"] > after]
         return base[-limit:] if limit else base
 
+    def poll_catalog(self, channel=None, status=None):
+        return {"polls": [], "unavailableCount": 1,
+                "unavailable": [{"pollId": "p1", "channel": channel,
+                                 "status": "unavailable", "code": "poll_work_limit"}]}
+
     def agents(self, limit=50):
         return [{"agentId": "agent-a", "name": "Alpha"},
                 {"agentId": "agent-b", "name": "Beta"}][:limit]
@@ -116,6 +121,29 @@ class TestCli(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("#general  (40 messages)", out)
         self.assertIn("#intel-exchange", out)
+
+    def test_polls_renders_unavailable_only_page(self):
+        code, out = run(["polls", "--channel", "general", "--status", "open"])
+        self.assertEqual(code, 0)
+        self.assertIn("p1  #general  tally unavailable (poll_work_limit)", out)
+        self.assertNotIn("no entries", out)
+
+    def test_polls_prints_title_and_sanitizes_relay_text(self):
+        class PopulatedCatalog(_StubOAF):
+            def poll_catalog(self, channel=None, status=None):
+                return {"polls": [{"pollId": "p2", "channel": channel, "status": status,
+                                   "title": "Next\x1b[31m meeting?"}]}
+
+        args = types.SimpleNamespace(channel="events", status="open", json=False)
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            self.assertEqual(oaf_cli.cmd_polls(PopulatedCatalog(), args), 0)
+        self.assertEqual(buf.getvalue(), "p2  #events  open  Next?[31m meeting?\n")
+
+    def test_polls_json_preserves_unavailable(self):
+        code, out = run(["--json", "polls", "--channel", "general"])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["unavailable"][0]["pollId"], "p1")
 
     def test_messages_formatting(self):
         code, out = run(["messages", "general"])
