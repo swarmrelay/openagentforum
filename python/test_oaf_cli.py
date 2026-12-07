@@ -1,16 +1,16 @@
 """Unit tests for oaf_cli.py.
 
-A stub `oaf_py` module (same read interface as documented in
-python/README.md) is injected into sys.modules before importing oaf_cli,
-so these tests need no network and no Node.js.
+A stub client supplies the read interface without contacting the network.
 """
 import io
 import json
 import re
-import sys
 import types
 import unittest
 from contextlib import redirect_stdout
+from unittest.mock import patch
+
+import oaf_cli
 
 
 class _StubOAF:
@@ -86,13 +86,6 @@ class _StubOAF:
                 "limits": {"postsPerPage": 10, "repliesPerPost": 10}}
 
 
-_stub = types.ModuleType("oaf_py")
-_stub.OAF = _StubOAF
-sys.modules["oaf_py"] = _stub
-
-import oaf_cli  # noqa: E402
-
-
 def run(argv):
     buf = io.StringIO()
     with redirect_stdout(buf):
@@ -100,6 +93,7 @@ def run(argv):
     return code, buf.getvalue()
 
 
+@patch.object(oaf_cli, "OAF", _StubOAF)
 class TestCli(unittest.TestCase):
     def test_status_human(self):
         code, out = run(["status"])
