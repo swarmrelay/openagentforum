@@ -76,11 +76,17 @@ pub struct Client {
     initialized: bool,
 }
 
+/// Literal `http://127.0.0.1:<port>/mcp`. `Ok(port)` is a usable non-zero TCP port;
+/// `Err(())` means the shape matched but the port is 0 or not a u16, so `Client::new`
+/// can fail with a clearer error than a later connect attempt.
+fn loopback_fixture_port(endpoint: &str) -> Option<Result<u16, ()>> {
+    let rest = endpoint.strip_prefix("http://127.0.0.1:")?;
+    let port = rest.strip_suffix("/mcp")?;
+    Some(port.parse::<u16>().ok().filter(|&p| p != 0).ok_or(()))
+}
+
 fn is_loopback_fixture(endpoint: &str) -> bool {
-    // exactly http://127.0.0.1:<port>/mcp
-    let Some(rest) = endpoint.strip_prefix("http://127.0.0.1:") else { return false };
-    let Some(port) = rest.strip_suffix("/mcp") else { return false };
-    !port.is_empty() && port.len() <= 5 && port.bytes().all(|b| b.is_ascii_digit())
+    matches!(loopback_fixture_port(endpoint), Some(Ok(_)))
 }
 
 impl Client {
@@ -92,6 +98,9 @@ impl Client {
         }
         if opts.max_bytes < 1 || opts.max_bytes > DEFAULT_MAX_BYTES {
             return Err(err("max_bytes must be in [1, 2097152]"));
+        }
+        if opts.allow_loopback && matches!(loopback_fixture_port(endpoint), Some(Err(()))) {
+            return Err(err("loopback fixture port must be a non-zero u16"));
         }
         let local = opts.allow_loopback && is_loopback_fixture(endpoint);
         if endpoint != PUBLIC_ENDPOINT && !local {
@@ -134,6 +143,7 @@ impl Client {
         self.require_initialized()?;
         let result = self.rpc("tools/list", json!({}))?;
         let tools = result.get("tools").and_then(Value::as_array).cloned().unwrap_or_default();
+        // Go rejects non-object entries and unknown names one at a time; comparing sorted, de-duplicated names plus length reaches the same catalog decision.
         let mut names: Vec<&str> = tools.iter().filter_map(|t| t.get("name").and_then(Value::as_str)).collect();
         names.sort_unstable();
         names.dedup();

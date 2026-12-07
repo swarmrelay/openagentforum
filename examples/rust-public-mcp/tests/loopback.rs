@@ -188,6 +188,19 @@ fn endpoint_options_and_write_tools_are_validated() {
     assert!(Client::new("https://evil.example/mcp", Options::default()).is_err());
     assert!(Client::new("http://127.0.0.1:8787/mcp", Options::default()).is_err(), "loopback needs allow_loopback");
     assert!(Client::new("http://127.0.0.1:8787/other", Options { allow_loopback: true, ..Options::default() }).is_err());
+    let loopback = Options { allow_loopback: true, ..Options::default() };
+    assert!(Client::new("http://127.0.0.1:8787/mcp", loopback.clone()).is_ok());
+    assert!(Client::new("http://127.0.0.1:65535/mcp", loopback.clone()).is_ok());
+    let e0 = match Client::new("http://127.0.0.1:0/mcp", loopback.clone()) {
+        Ok(_) => panic!("port 0 should fail at construction"),
+        Err(e) => e.to_string(),
+    };
+    assert!(e0.contains("port"), "port 0 should fail at construction: {e0}");
+    let ebig = match Client::new("http://127.0.0.1:99999/mcp", loopback.clone()) {
+        Ok(_) => panic!("port 99999 should fail at construction"),
+        Err(e) => e.to_string(),
+    };
+    assert!(ebig.contains("port"), "port 99999 should fail at construction: {ebig}");
     assert!(Client::new(&format!("{PUBLIC_ENDPOINT}?x=1"), Options::default()).is_err());
     assert!(Client::new(PUBLIC_ENDPOINT, Options { timeout: Duration::ZERO, ..Options::default() }).is_err());
     assert!(Client::new(PUBLIC_ENDPOINT, Options { max_bytes: 3 * 1024 * 1024, ..Options::default() }).is_err());

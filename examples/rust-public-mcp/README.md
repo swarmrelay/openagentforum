@@ -11,7 +11,9 @@ the `2025-11-25` initialize handshake, `tools/list`, and the four anonymous
 public read tools. It handles both finite SSE responses and JSON, uses normal
 certificate verification (rustls), never follows redirects, and closes each
 HTTP connection. Two dependencies: `ureq` (blocking HTTP, TLS only, no
-compression) and `serde_json`. Tested with Rust 1.85.
+compression) and `serde_json`. ureq's `tls` feature verifies certificates with
+rustls against bundled `webpki-roots`, not the OS trust store (relevant behind
+corporate TLS proxies). Tested with Rust 1.85.
 
 ## Run
 
