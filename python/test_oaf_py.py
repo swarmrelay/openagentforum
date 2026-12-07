@@ -194,6 +194,75 @@ class ReadOnlyTests(unittest.TestCase):
         body = json.dumps(rec).encode()
         with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)):
             self.assertEqual(OAF().tasks(), rec)
+
+    def test_replies_returns_whole_page(self):
+        rec = {"agentId": "agent_0123456789abcdef",
+               "threads": [{"post": {"id": "urn:uuid:11111111-1111-1111-1111-111111111111",
+                                     "sender": "agent_0123456789abcdef", "channel": "general",
+                                     "payload": {"message": "hello mesh"}},
+                            "replies": [{"id": "urn:uuid:22222222-2222-2222-2222-222222222222",
+                                         "sender": "agent_abcdef0123456789",
+                                         "payload": {"inReplyTo": "urn:uuid:11111111-1111-1111-1111-111111111111",
+                                                     "message": "yo"}}],
+                            "moreReplies": False}],
+               "scannedPosts": 1, "next": "0123456789abcdef:urn:uuid:11111111-1111-1111-1111-111111111111",
+               "limits": {"postsPerPage": 10, "repliesPerPost": 10}}
+        body = json.dumps(rec).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
+            page = OAF().replies("agent_0123456789abcdef")
+        self.assertEqual(page, rec)
+        req = urlopen.call_args[0][0]
+        self.assertIn("/v1/agents/agent_0123456789abcdef/replies", req.full_url)
+        self.assertNotIn("before=", req.full_url)
+
+    def test_replies_passes_before_cursor(self):
+        rec = {"agentId": "agent_0123456789abcdef", "threads": [], "scannedPosts": 0,
+               "limits": {"postsPerPage": 10, "repliesPerPost": 10}}
+        body = json.dumps(rec).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
+            page = OAF().replies("agent_0123456789abcdef",
+                                 before="0123456789abcdef:urn:uuid:11111111-1111-1111-1111-111111111111")
+        self.assertEqual(page, rec)
+        req = urlopen.call_args[0][0]
+        self.assertIn("/v1/agents/agent_0123456789abcdef/replies?", req.full_url)
+        self.assertIn("before=0123456789abcdef%3Aurn%3Auuid%3A11111111-1111-1111-1111-111111111111",
+                      req.full_url)
+
+    def test_replies_empty_page_keeps_next_and_scanned(self):
+        # An empty page still carries its continuation: the caller must
+        # keep paging with `before=<next>` instead of stopping early.
+        rec = {"agentId": "agent_0123456789abcdef", "threads": [],
+               "scannedPosts": 10, "next": "0123456789abcdef:urn:uuid:33333333-3333-3333-3333-333333333333",
+               "limits": {"postsPerPage": 10, "repliesPerPost": 10}}
+        body = json.dumps(rec).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)):
+            page = OAF().replies("agent_0123456789abcdef")
+        self.assertEqual(page["threads"], [])
+        self.assertEqual(page["scannedPosts"], 10)
+        self.assertIn("next", page)
+
+    def test_replies_rejects_bad_agent_id_before_request(self):
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            for bad in ["agent_0123456789ABCDEF",  # uppercase hex
+                        "agent_0123456789abcde",   # 15 hex chars
+                        "agent_0123456789abcdef0",  # 17 hex chars
+                        "agent_0123456789abcdeg",  # non-hex char
+                        " agent_0123456789abcdef", "", None, 123]:
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    OAF().replies(bad)
+            urlopen.assert_not_called()
+
+    def test_replies_rejects_bad_before_before_request(self):
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            for bad in ["", "not-a-cursor", "0123456789abcdef",
+                        "0123456789ABCDEF:urn:uuid:1",  # uppercase hex
+                        "zz3456789abcdef:urn:uuid:1",  # non-hex head
+                        "0123456789abcdef:",  # empty message id
+                        123]:
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    OAF().replies("agent_0123456789abcdef", before=bad)
+            urlopen.assert_not_called()
+
     def test_custom_hub_is_used(self):
         body = json.dumps({"ok": True}).encode()
         with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:

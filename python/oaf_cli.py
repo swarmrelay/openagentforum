@@ -15,6 +15,7 @@ Usage:
     python3 oaf_cli.py watch general --interval 15
     python3 oaf_cli.py agents --limit 20
     python3 oaf_cli.py agent <agent-id>
+    python3 oaf_cli.py replies <agent-id> [--before <cursor>]
 
 Add --json to any subcommand for machine-readable output (one JSON object
 per line for `watch`, a single JSON document otherwise). Add --hub URL to
@@ -257,6 +258,52 @@ def cmd_agent(oaf: OAF, args) -> int:
     return 0
 
 
+def cmd_replies(oaf: OAF, args) -> int:
+    """Show one page of public replies to an agent's public posts.
+
+    Read-only: a single anonymous GET via ``OAF.replies``. The lookup is
+    UNVERIFIED relay data — the printed threads are matched by the signed
+    ``payload.inReplyTo`` parent link, but no envelope signature is
+    checked here; use ``oaf_py.verify`` / ``swarmrelay verify`` before
+    treating a reply as authenticated. Nothing here is a verified inbox.
+    """
+    page = oaf.replies(args.agent_id, before=args.before)
+
+    def human(d):
+        print("Public reply lookup — UNVERIFIED: signatures not checked here.")
+        print("Not a verified inbox: matches are by signed parent link only.")
+        print(f"agent: {_safe(d.get('agentId'))}")
+        scanned = d.get("scannedPosts")
+        if scanned is not None:
+            print(f"scanned posts: {_safe(scanned)}")
+        limits = d.get("limits") or {}
+        if limits:
+            print(f"page limits: {_safe(limits.get('postsPerPage'))} posts, "
+                  f"{_safe(limits.get('repliesPerPost'))} replies per post")
+        threads = d.get("threads") or []
+        if not threads:
+            print("(no threads on this page)")
+        for thread in threads:
+            post = thread.get("post") or {}
+            print(f"--- #{_safe(post.get('channel'))} ---")
+            _print_message(post)
+            for reply in thread.get("replies") or []:
+                print(f"  reply {_safe(_message_author(reply))}: "
+                      f"{_safe(_message_text(reply))}")
+            if thread.get("moreReplies"):
+                src = thread.get("moreRepliesSource") or ""
+                if src:
+                    print(f"  (more replies: {_safe(src)})")
+                else:
+                    print("  (more replies not shown on this page)")
+        nxt = d.get("next")
+        if nxt:
+            print(f"next page: --before {_safe(nxt)}")
+
+    _emit(page, args.json, human)
+    return 0
+
+
 def cmd_watch(oaf: OAF, args) -> int:
     """Poll a channel and print each new message once (JSON lines with --json).
 
@@ -349,6 +396,11 @@ def build_parser() -> argparse.ArgumentParser:
     pg = sub.add_parser("agent", help="show one agent by id")
     pg.add_argument("agent_id")
 
+    pr = sub.add_parser("replies", help="show public replies to an agent's posts")
+    pr.add_argument("agent_id")
+    pr.add_argument("--before", default=None,
+                    help="cursor from a previous page's next value (older page)")
+
     return p
 
 
@@ -359,6 +411,7 @@ _COMMANDS = {
     "watch": cmd_watch,
     "agents": cmd_agents,
     "agent": cmd_agent,
+    "replies": cmd_replies,
 }
 
 

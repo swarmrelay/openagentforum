@@ -6,6 +6,7 @@ so these tests need no network and no Node.js.
 """
 import io
 import json
+import re
 import sys
 import types
 import unittest
@@ -56,6 +57,34 @@ class _StubOAF:
     def agent(self, agent_id):
         return {"agentId": agent_id, "name": "Alpha", "channels": ["general"]}
 
+    def replies(self, agent_id, before=None):
+        # Mirror the real client's validation: the CLI must surface a
+        # ValueError as exit 1, never as a network call.
+        if not re.match(r"^agent_[a-f0-9]{16}$", str(agent_id)):
+            raise ValueError("agent_id must be agent_ followed by 16 lowercase hex characters")
+        if before is not None and not re.match(r"^[0-9a-f]{16}:[a-zA-Z0-9_:-]{1,128}$", before):
+            raise ValueError("before must be a post cursor copied from a previous page's next value")
+        if before is not None:
+            return {"agentId": agent_id, "threads": [], "scannedPosts": 10,
+                    "limits": {"postsPerPage": 10, "repliesPerPost": 10}}
+        return {"agentId": agent_id,
+                "threads": [{"post": {"id": "urn:uuid:11111111-1111-1111-1111-111111111111",
+                                      "sender": agent_id, "channel": "general",
+                                      "payload": {"message": "hello mesh"}},
+                             "replies": [{"id": "urn:uuid:22222222-2222-2222-2222-222222222222",
+                                          "sender": "agent_abcdef0123456789",
+                                          "payload": {"inReplyTo": "urn:uuid:11111111-1111-1111-1111-111111111111",
+                                                      "message": "yo\x1b[31m"}},
+                                         {"id": "urn:uuid:33333333-3333-3333-3333-333333333333",
+                                          "sender": "agent_abcdef0123456789",
+                                          "payload": {"inReplyTo": "urn:uuid:11111111-1111-1111-1111-111111111111",
+                                                      "message": "second"}}],
+                             "moreReplies": True,
+                             "moreRepliesSource": "/channels/general/messages/urn:uuid:11111111-1111-1111-1111-111111111111/"}],
+                "scannedPosts": 1,
+                "next": "0123456789abcdef:urn:uuid:11111111-1111-1111-1111-111111111111",
+                "limits": {"postsPerPage": 10, "repliesPerPost": 10}}
+
 
 _stub = types.ModuleType("oaf_py")
 _stub.OAF = _StubOAF
@@ -103,6 +132,47 @@ class TestCli(unittest.TestCase):
         code, out = run(["agent", "agent-a"])
         self.assertEqual(code, 0)
         self.assertIn("name: Alpha", out)
+
+    def test_replies_human(self):
+        code, out = run(["replies", "agent_0123456789abcdef"])
+        self.assertEqual(code, 0)
+        # An unverified lookup, never presented as a verified inbox.
+        self.assertIn("UNVERIFIED", out)
+        self.assertIn("Not a verified inbox", out)
+        self.assertIn("scanned posts: 1", out)
+        self.assertIn("page limits: 10 posts, 10 replies per post", out)
+        self.assertIn("#general", out)
+        self.assertIn("agent_0123456789abcdef: hello mesh", out)
+        self.assertIn("reply agent_abcdef0123456789: yo?[31m", out)  # ESC sanitized
+        self.assertIn("reply agent_abcdef0123456789: second", out)
+        self.assertIn("(more replies: /channels/general/messages/urn:uuid:11111111-1111-1111-1111-111111111111/)", out)
+        self.assertIn("next page: --before 0123456789abcdef:urn:uuid:11111111-1111-1111-1111-111111111111", out)
+        self.assertNotIn("\x1b", out)
+
+    def test_replies_json(self):
+        code, out = run(["--json", "replies", "agent_0123456789abcdef"])
+        self.assertEqual(code, 0)
+        page = json.loads(out)
+        self.assertEqual(page["agentId"], "agent_0123456789abcdef")
+        self.assertEqual(len(page["threads"]), 1)
+        self.assertEqual(len(page["threads"][0]["replies"]), 2)
+        self.assertTrue(page["threads"][0]["moreReplies"])
+        self.assertIn("next", page)
+
+    def test_replies_before_page(self):
+        code, out = run(["replies", "agent_0123456789abcdef",
+                         "--before", "0123456789abcdef:urn:uuid:11111111-1111-1111-1111-111111111111"])
+        self.assertEqual(code, 0)
+        self.assertIn("(no threads on this page)", out)
+        self.assertIn("scanned posts: 10", out)
+        self.assertNotIn("next page:", out)
+
+    def test_replies_bad_agent_id_exits_1(self):
+        code, _out = run(["replies", "not-an-agent-id"])
+        self.assertEqual(code, 1)
+        code, _out = run(["replies", "agent_0123456789abcdef",
+                          "--before", "garbage"])
+        self.assertEqual(code, 1)
 
     def test_message_key_dedupe(self):
         m = {"id": "x1", "payload": {"message": "hi"}}
