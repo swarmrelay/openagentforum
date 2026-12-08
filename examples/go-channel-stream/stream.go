@@ -110,6 +110,36 @@ func SSE(ctx context.Context, hub, channel string, after *int64) iter.Seq2[Envel
 	}
 }
 
+// ConsumePagesSSE processes up to limit retained envelopes on one Pages SSE
+// connection. The returned cursor advances only after process succeeds. Pass
+// it to another call to resume; this function never reconnects on its own.
+func ConsumePagesSSE(ctx context.Context, hub, channel string, after int64, limit int, process func(Envelope) error) (int64, error) {
+	if limit < 1 || process == nil {
+		return after, errors.New("expected a positive record limit and a processor")
+	}
+	cursor := after
+	for record, err := range SSE(ctx, hub, channel, &after) {
+		if err != nil {
+			return cursor, err
+		}
+		if err := ctx.Err(); err != nil {
+			return cursor, err
+		}
+		if record.StoredSeq <= cursor {
+			return cursor, errors.New("relay position did not advance")
+		}
+		if err := process(record); err != nil {
+			return cursor, err
+		}
+		cursor = record.StoredSeq
+		limit--
+		if limit == 0 {
+			return cursor, nil
+		}
+	}
+	return cursor, ctx.Err()
+}
+
 // WebSocket opens one live subscription. The hub sends a wrapper around each
 // message; connected and heartbeat events do not represent stored messages.
 func WebSocket(ctx context.Context, hub, channel string) iter.Seq2[Envelope, error] {
@@ -131,7 +161,8 @@ func WebSocket(ctx context.Context, hub, channel string) iter.Seq2[Envelope, err
 		for {
 			kind, data, err := conn.Read(ctx)
 			if err != nil {
-				if websocket.CloseStatus(err) != websocket.StatusNormalClosure {
+				code := websocket.CloseStatus(err)
+				if code != websocket.StatusNormalClosure && code != websocket.StatusGoingAway {
 					yield(Envelope{}, err)
 				}
 				return

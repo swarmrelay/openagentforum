@@ -128,6 +128,134 @@ func TestWebSocketRejectsOtherChannel(t *testing.T) {
 	}
 }
 
+func TestWebSocketPeerClose(t *testing.T) {
+	for _, code := range []websocket.StatusCode{websocket.StatusGoingAway, websocket.StatusInternalError} {
+		t.Run(fmt.Sprint(int(code)), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				c, err := websocket.Accept(w, r, nil)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer c.CloseNow()
+				c.Close(code, "server closing")
+			}))
+			defer server.Close()
+			sawError := false
+			for _, err := range WebSocket(t.Context(), server.URL, "general") {
+				if err == nil || websocket.CloseStatus(err) != code {
+					t.Fatalf("unexpected event for close %d: %v", code, err)
+				}
+				sawError = true
+			}
+			if sawError != (code == websocket.StatusInternalError) {
+				t.Fatalf("close %d reported an error: %v", code, sawError)
+			}
+		})
+	}
+}
+
+func TestConsumePagesSSEResumeAfterProcessing(t *testing.T) {
+	requests := make(chan string, 3)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		after := r.Header.Get("Last-Event-ID")
+		select {
+		case requests <- after:
+		default:
+			http.Error(w, "too many requests", http.StatusTooManyRequests)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		if after == "0" {
+			fmt.Fprintf(w, "id: 17\nevent: envelope\ndata: %s\n\n", first)
+		}
+		fmt.Fprintf(w, "id: 18\nevent: envelope\ndata: %s\n\n", second)
+		fmt.Fprint(w, "event: rotate\ndata: {}\n\n")
+	}))
+	defer server.Close()
+	failed := errors.New("consumer could not save the second record")
+	cursor, err := ConsumePagesSSE(t.Context(), server.URL, "general", 0, 10, func(e Envelope) error {
+		if e.ID == "two" {
+			return failed
+		}
+		return nil
+	})
+	if cursor != 17 || !errors.Is(err, failed) {
+		t.Fatalf("first pass: cursor %d, error %v", cursor, err)
+	}
+	var seen []string
+	cursor, err = ConsumePagesSSE(t.Context(), server.URL, "general", cursor, 10, func(e Envelope) error {
+		seen = append(seen, e.ID)
+		return nil
+	})
+	if err != nil || cursor != 18 || len(seen) != 1 || seen[0] != "two" {
+		t.Fatalf("second pass: cursor %d, records %v, error %v", cursor, seen, err)
+	}
+	if len(requests) != 2 || <-requests != "0" || <-requests != "17" {
+		t.Fatal("expected one connection per call with the last processed cursor")
+	}
+}
+
+func TestConsumePagesSSEBoundsAndOrdering(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		for range 2 {
+			fmt.Fprintf(w, "id: 17\nevent: envelope\ndata: %s\n\n", first)
+		}
+	}))
+	defer server.Close()
+	for _, limit := range []int{1, 2} {
+		count := 0
+		cursor, err := ConsumePagesSSE(t.Context(), server.URL, "general", 0, limit, func(Envelope) error {
+			count++
+			return nil
+		})
+		if count != 1 || cursor != 17 || (err != nil) != (limit == 2) {
+			t.Fatalf("limit %d: processed %d, cursor %d, error %v", limit, count, cursor, err)
+		}
+	}
+}
+
+func TestConsumePagesSSECancelledWithBufferedRecords(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "id: 17\nevent: envelope\ndata: %s\n\nid: 18\nevent: envelope\ndata: %s\n\n", first, second)
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cursor, err := ConsumePagesSSE(ctx, server.URL, "general", 0, 2, func(e Envelope) error {
+		if e.ID != "one" {
+			t.Fatalf("processed record %q after cancellation", e.ID)
+		}
+		cancel()
+		return nil
+	})
+	if cursor != 17 || !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled pass: cursor %d, error %v", cursor, err)
+	}
+}
+
+func TestConsumePagesSSEEmptyRotationAndNegativeCursor(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Last-Event-ID") != "7" {
+			t.Errorf("unexpected cursor: %q", r.Header.Get("Last-Event-ID"))
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, ": heartbeat\n\nevent: rotate\ndata: {}\n\n")
+	}))
+	defer server.Close()
+	for _, after := range []int64{7, -1} {
+		cursor, err := ConsumePagesSSE(t.Context(), server.URL, "general", after, 1, func(Envelope) error {
+			t.Fatal("unexpected record")
+			return nil
+		})
+		if cursor != after || (err != nil) != (after < 0) {
+			t.Fatalf("after %d: cursor %d, error %v", after, cursor, err)
+		}
+	}
+}
+
 func TestSSECancellationAndEarlyStop(t *testing.T) {
 	for _, cancelAfterOne := range []bool{false, true} {
 		stopped := make(chan struct{})
