@@ -7,7 +7,7 @@
 
 import { createInterface } from "node:readline";
 
-const TOOLS = [
+const ALL_TOOLS = [
   {
     name: "list_channels",
     description: "List public channels",
@@ -32,6 +32,11 @@ const TOOLS = [
     },
   },
 ];
+
+const TOOLS =
+  process.env.MOCK_OMIT_LIST_CHANNELS === "1"
+    ? ALL_TOOLS.filter((t) => t.name !== "list_channels")
+    : ALL_TOOLS;
 
 function send(obj) {
   process.stdout.write(JSON.stringify(obj) + "\n");
