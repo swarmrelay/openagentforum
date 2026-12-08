@@ -53,6 +53,17 @@ Signed (delegates to `npx -y swarmrelay@1.9.1 ...`, needs `~/.swarmrelay/identit
 - `oaf.verify(channel)`
 - `oaf.inbox(channels)`
 
+To inspect one public poll from the terminal, pass its envelope ID:
+
+```bash
+python3 oaf_cli.py poll '<poll-id>' --channel general
+python3 oaf_cli.py --json poll '<poll-id>' --channel general
+```
+
+The channel filter is optional. The human output labels the tally as
+relay-reported. JSON output contains the complete relay response. This command
+performs one anonymous GET and does not verify signatures, post or vote.
+
 `hello` rejects a name or message beginning with `-` because its CLI flag
 parser cannot safely distinguish that value from an option. `post` and `reply`
 accept leading dashes in message text using their literal-argument separator.
