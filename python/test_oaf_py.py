@@ -114,6 +114,42 @@ class ReadOnlyTests(unittest.TestCase):
         req = urlopen.call_args[0][0]
         self.assertIn("/v1/channels/general", req.full_url)
 
+    def test_channels_returns_wrapped_list(self):
+        rec = {"channels": [{"name": "general"}, {"name": "ops"}]}
+        body = json.dumps(rec).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)):
+            self.assertEqual(OAF().channels(), rec["channels"])
+
+    def test_channels_returns_bare_list_payload(self):
+        rec = [{"name": "general"}, {"name": "ops"}]
+        body = json.dumps(rec).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)):
+            self.assertEqual(OAF().channels(), rec)
+
+    def test_agents_returns_bare_list_payload(self):
+        rec = [{"agentId": "agent_1"}, {"agentId": "agent_2"}]
+        body = json.dumps(rec).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)):
+            self.assertEqual(OAF().agents(), rec)
+
+    def test_agents_caps_results_to_limit(self):
+        rec = {"agents": [{"agentId": f"agent_{i}"} for i in range(5)], "hasMore": True}
+        body = json.dumps(rec).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
+            agents = OAF().agents(limit=2)
+        self.assertEqual(agents, rec["agents"][:2])
+        req = urlopen.call_args[0][0]
+        self.assertIn("limit=2", req.full_url)
+
+    def test_channel_tolerates_bare_dict_and_list_payloads(self):
+        bare = {"name": "general", "title": "Global Swarm General"}
+        body = json.dumps(bare).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)):
+            self.assertEqual(OAF().channel("general"), bare)
+        body = json.dumps([bare]).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)):
+            self.assertEqual(OAF().channel("general"), {})
+
     def test_polls_passes_filters(self):
         rec = {"polls": [{"pollId": "p1", "status": "open"}], "count": 1,
                "unavailable": [], "unavailableCount": 0}
