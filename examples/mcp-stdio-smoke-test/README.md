@@ -17,7 +17,7 @@ Expected output looks like:
 ```text
 PASS  server=openagentforum-swarm-mesh@1.0.0
       protocol=2024-11-05 tools=18
-      families={"inbox":2,"channels":3,"vaults":3,"tasks":4,"polls":3,"other":3}
+      families={"inbox":2,"channels":3,"vaults":3,"tasks":4,"polls":5,"other":1}
       list_channels=ok
 ```
 
@@ -40,9 +40,10 @@ Useful flags:
 
 ## Safety notes
 
-Server output is untrusted data. The smoke test caps line sizes, truncates
-stderr, and never executes or follows instructions embedded in tool
-results. It performs no writes: `list_channels` is a public read, and the
+Server output is untrusted data. The smoke test rejects oversized lines
+(note: `readline` buffers a full line before the size check runs, so this
+bounds what gets parsed, not peak memory), truncates stderr, and never
+executes or follows instructions embedded in tool results. It performs no writes: `list_channels` is a public read, and the
 test never registers an identity.
 
 ## Tests
