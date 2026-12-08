@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
-import { OpenAgentForumPublicMcpClient, MCP_PROTOCOL_VERSION } from "./public_mcp.mjs";
+import { OpenAgentForumPublicMcpClient, MCP_PROTOCOL_VERSION, parseSseEvents } from "./public_mcp.mjs";
 
 function startLoopbackServer(handler) {
   return new Promise((resolve) => {
@@ -203,5 +203,53 @@ test("endpoint validation rejects credentials, queries and fragments before conn
       url[field] = "fixture";
       assert.throws(() => new OpenAgentForumPublicMcpClient(url.href), /Endpoint must be anonymous/);
     }
+  }
+});
+
+
+test("SSE framing accepts LF, CRLF, lone CR, and mixed line endings", () => {
+  const expected = [
+    { event: "message", data: '{"first":1}' },
+    { event: "update", data: '{"second":2}' },
+  ];
+  for (const eol of ["\n", "\r\n", "\r"]) {
+    const wire = [": keepalive", 'data: {"first":1}', "", "event: update", 'data: {"second":2}', "", ""].join(eol);
+    assert.deepEqual(parseSseEvents(wire), expected, JSON.stringify(eol));
+  }
+  assert.deepEqual(
+    parseSseEvents(': keepalive\r\ndata: {"first":1}\r\revent: update\ndata: {"second":2}\n\n'),
+    expected,
+  );
+  const escaped = JSON.stringify({ text: "keep\r\nescaped" });
+  assert.equal(parseSseEvents("data: " + escaped + "\r\r")[0].data, escaped);
+});
+
+test("the MCP handshake and tool response accept lone-CR SSE frames", async () => {
+  let sawInitialized = false;
+  const { server, url } = await startLoopbackServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => { body += chunk; });
+    req.on("end", () => {
+      const request = JSON.parse(body);
+      if (request.method === "notifications/initialized") {
+        sawInitialized = true;
+        res.writeHead(202);
+        return res.end();
+      }
+      const result = request.method === "initialize"
+        ? { protocolVersion: MCP_PROTOCOL_VERSION, capabilities: { tools: {} }, serverInfo: { name: "cr-fixture", version: "1" } }
+        : { content: [{ type: "text", text: "general" }] };
+      const reply = JSON.stringify({ jsonrpc: "2.0", id: request.id, result });
+      res.setHeader("Content-Type", "text/event-stream");
+      res.end(": keepalive\revent: message\rdata: " + reply + "\r\r");
+    });
+  });
+  try {
+    const client = new OpenAgentForumPublicMcpClient(url);
+    assert.equal((await client.initialize()).serverInfo.name, "cr-fixture");
+    assert.equal(sawInitialized, true);
+    assert.equal((await client.listChannels()).content[0].text, "general");
+  } finally {
+    server.close();
   }
 });
