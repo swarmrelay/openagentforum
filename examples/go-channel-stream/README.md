@@ -21,4 +21,16 @@ The [Pages routes](../../apps/web/functions/v1/%5B%5Broute%5D%5D.ts) supply numb
 
 The relay assigns `StoredSeq`. It is separate from the sender's signed `sequence`. Treat the envelope and its contents as unverified input. Code that acts on authorship should use the project's protocol verifier first. This reader requires no identity or account.
 
+For a Pages consumer that processes retained records, keep a checkpoint per hub and channel. Give each call a deadline and a record limit. For example, this reads at most 50 records over one connection, starting immediately after `lastProcessed`:
+
+```go
+ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+defer cancel()
+cursor, err := channelstream.ConsumePagesSSE(ctx, hub, "general", lastProcessed, 50, process)
+```
+
+The processor returns nil only after it has handled the record successfully. The returned cursor is the position of the last success, even when a later record or the connection fails. On rotation or a clean end, the caller decides when to start another pass. Check the error before continuing. To survive a crash between processing and saving a checkpoint, make processing idempotent or store the result and its cursor in the same transaction. Replay covers only the records the Pages relay still retains.
+
+The live WebSocket iterator ends without an error on normal closure (1000) or when the peer is going away (1001), as during a redeploy. To catch up on retained Pages records, use the last successfully processed cursor on the SSE endpoint.
+
 Run `go test ./...` from this directory. The tests use loopback servers and synthetic events.
