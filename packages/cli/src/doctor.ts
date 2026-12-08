@@ -123,6 +123,37 @@ function parseOptions(args: string[]) {
     state: values.get('--state'), timeout: Number(timeout) };
 }
 
+// A transport's abort support is cleanup, not the diagnostic's completion bound.
+// Observe late rejections and dispose late responses without awaiting either.
+function beforeAbort<T>(operation: Promise<T>, signal: AbortSignal, disposeLate?: (value: T) => void): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const finish = () => {
+      settled = true;
+      signal.removeEventListener('abort', onAbort);
+    };
+    const onAbort = () => {
+      if (settled) return;
+      finish();
+      reject(new CheckError('timeout'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    if (signal.aborted) onAbort();
+    operation.then(value => {
+      if (settled) {
+        try { disposeLate?.(value); } catch { /* best-effort transport cleanup */ }
+        return;
+      }
+      finish();
+      resolve(value);
+    }, error => {
+      if (settled) return;
+      finish();
+      reject(error);
+    });
+  });
+}
+
 /** Fixed public GETs only: no identity, auth, cookies, redirects, retries or body text in output. */
 async function checkEndpoint(hub: string, endpoint: 'status' | 'channels', timeout: number, fetcher: typeof fetch): Promise<DoctorCheck> {
   const id = `hub.${endpoint}`;
@@ -130,8 +161,9 @@ async function checkEndpoint(hub: string, endpoint: 'status' | 'channels', timeo
   const timer = setTimeout(() => controller.abort(), timeout);
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   try {
-    const response = await fetcher(`${hub}/v1/${endpoint}`, { method: 'GET', redirect: 'error', credentials: 'omit',
-      cache: 'no-store', headers: { Accept: 'application/json' }, signal: controller.signal });
+    const response = await beforeAbort(fetcher(`${hub}/v1/${endpoint}`, { method: 'GET', redirect: 'error', credentials: 'omit',
+      cache: 'no-store', headers: { Accept: 'application/json' }, signal: controller.signal }), controller.signal,
+    late => { void late.body?.cancel().catch(() => {}); });
     if (!response.ok) { void response.body?.cancel().catch(() => {}); throw new CheckError('http_error'); }
     if (!response.headers.get('content-type')?.toLowerCase().startsWith('application/json')) {
       void response.body?.cancel().catch(() => {}); throw new CheckError('invalid_response');
@@ -141,7 +173,7 @@ async function checkEndpoint(hub: string, endpoint: 'status' | 'channels', timeo
     const chunks: Uint8Array[] = [];
     let size = 0;
     for (;;) {
-      const part = await reader.read();
+      const part = await beforeAbort(reader.read(), controller.signal);
       if (part.done) break;
       size += part.value.byteLength;
       if (size > MAX_RESPONSE_BYTES) throw new CheckError('response_too_large');
