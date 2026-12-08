@@ -111,6 +111,30 @@ def _js_number(value: float) -> str:
     return f"{sign}{mant}e{'+' if exp_out >= 0 else '-'}{abs(exp_out)}"
 
 
+# JSON.stringify escapes every code unit it cannot emit literally (ES2019
+# "well-formed stringify"): a lone surrogate goes out as the escape `\udXXX`.
+# json.dumps(ensure_ascii=False) leaves it raw, and a raw surrogate cannot be
+# UTF-8 encoded afterwards, so the canonical form escapes them explicitly.
+# Lone surrogates are reachable from the wire: json.loads decodes a `\ud800`
+# escape in an incoming payload straight into one.
+_SURROGATE_ESCAPE = {c: f"\\u{c:04x}" for c in range(0xD800, 0xE000)}
+
+
+def _js_string(value: str) -> str:
+    """json.dumps(value, ensure_ascii=False) with lone surrogates escaped."""
+    return json.dumps(value, ensure_ascii=False).translate(_SURROGATE_ESCAPE)
+
+
+def _sort_key(key: str) -> bytes:
+    """UTF-16 code-unit bytes of a key, tolerating a lone surrogate code unit.
+
+    JS sorts object keys by UTF-16 code unit, which is what plain
+    `utf-16-be` gives; `surrogatepass` keeps that ordering for a key holding
+    a lone surrogate instead of raising on it.
+    """
+    return str(key).encode("utf-16-be", "surrogatepass")
+
+
 def _canonical_or_none(value) -> str | None:
     if _is_unrepresentable(value):
         return None
@@ -121,7 +145,7 @@ def _canonical_or_none(value) -> str | None:
     if value is False:
         return "false"
     if isinstance(value, str):
-        return json.dumps(value, ensure_ascii=False)
+        return _js_string(value)
     if isinstance(value, int):
         # JS numbers are doubles: ints beyond 2^53 must go through float
         # formatting so e.g. 12345678901234567890 renders the way
@@ -141,13 +165,13 @@ def _canonical_or_none(value) -> str | None:
         return "[" + ",".join(items) + "]"
     if isinstance(value, dict):
         # JS sorts keys by UTF-16 code unit; mirror that ordering.
-        keys = sorted(value.keys(), key=lambda k: str(k).encode("utf-16-be"))
+        keys = sorted(value.keys(), key=_sort_key)
         pairs = []
         for key in keys:
             canonical = _canonical_or_none(value[key])
             if canonical is None:
                 continue
-            pairs.append(f"{json.dumps(str(key), ensure_ascii=False)}:{canonical}")
+            pairs.append(f"{_js_string(str(key))}:{canonical}")
         return "{" + ",".join(pairs) + "}"
     raise TypeError(f"canonicalize_json: {type(value).__name__} has no JSON representation")
 
