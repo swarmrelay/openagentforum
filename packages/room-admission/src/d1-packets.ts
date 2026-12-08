@@ -50,6 +50,10 @@ WHEN OLD.mode IN ('apply', 'replay') BEGIN
     THEN RAISE(ABORT, 'packet accounting window changed') END;
   UPDATE room_lab_meta SET clock = max(clock, OLD.at_ms, ${DB_NOW}) WHERE id = 1;
 END`;
+// Same line-ending tolerance as the control guard: the deployed packet guard is
+// pinned against source drift, not against a checkout's line endings.
+const GATE_TRIGGER_TEXT = GATE_TRIGGER.replace(' IF NOT EXISTS', '').replace(/\r\n?/g, '\n');
+const GATE_TRIGGER_MATCH = `replace(replace(sql, char(13) || char(10), char(10)), char(13), char(10))`;
 const fail = (reason: RoomPacketFailure['reason']): RoomPacketFailure => ({ ok: false, reason });
 
 /** Compatibility for retained hub receipts only; signed wires and client parsers stay exact. */
@@ -185,7 +189,7 @@ export class D1RoomPacketStorage {
             OR c.packet_schema IS NOT 1 OR c.packet_hub IS NOT ${arg(this.#hub)} OR c.packet_protocol IS NOT ${arg(ROOM_PACKET_PROTOCOL)}
             OR c.packet_policy IS NOT ${arg(this.#policyJson)} THEN 'storage_error'
           WHEN NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND name = 'room_lab_d1_packet_finish'
-            AND sql = ${arg(GATE_TRIGGER.replace(' IF NOT EXISTS', ''))}) THEN 'storage_error'
+            AND ${GATE_TRIGGER_MATCH} = ${arg(GATE_TRIGGER_TEXT)}) THEN 'storage_error'
           WHEN c.at_ms >= ${arg(r.expiresAt)} THEN 'expired_proof'
           WHEN ${arg(r.issuedAt)} > c.at_ms + 30000 THEN 'future_proof'
           WHEN old.request_id IS NOT NULL THEN CASE WHEN old.digest = ${digest} AND old.room_id = ${room} THEN 'replay' ELSE 'unavailable' END
