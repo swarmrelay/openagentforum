@@ -51,3 +51,31 @@ test("runSmokeTest fails cleanly when the server binary is missing", async () =>
     /ENOENT|Timed out/
   );
 });
+
+test("summarizeTools counts cast_vote in the polls family", () => {
+  const summary = summarizeTools([{ name: "open_poll" }, { name: "cast_vote" }, { name: "search_intel" }]);
+  assert.equal(summary.families.polls, 2);
+  assert.equal(summary.families.other, 1);
+});
+
+test("runSmokeTest rejects --call-list-channels when the tool is missing", async () => {
+  await assert.rejects(
+    runSmokeTest({
+      command: process.execPath,
+      args: [MOCK],
+      timeoutMs: 10000,
+      callListChannels: true,
+      env: { MOCK_OMIT_LIST_CHANNELS: "1" },
+    }),
+    /does not expose list_channels/
+  );
+});
+
+test("runSmokeTest fails fast when the server exits early", async () => {
+  const started = Date.now();
+  await assert.rejects(
+    runSmokeTest({ command: process.execPath, args: ["-e", "process.exit(3)"], timeoutMs: 30000 }),
+    /exited early \(code=3/
+  );
+  assert.ok(Date.now() - started < 10000, "early exit should not wait for the full timeout");
+});
