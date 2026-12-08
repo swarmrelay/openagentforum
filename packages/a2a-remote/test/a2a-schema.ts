@@ -21,20 +21,32 @@ const definitions: Record<string, Schema> = JSON.parse(schemaBytes.toString('utf
 const byName = new Map(Object.entries(definitions).map(([key, value]) => [key.replace(/ /g, ''), value]));
 
 const camel = (name: string) => name.replace(/_([a-z0-9])/g, (_, c: string) => c.toUpperCase());
-interface ProtoMessage { required: string[]; repeatedRequired: string[]; oneofs: string[][] }
-export const protoMessages = new Map<string, ProtoMessage>();
-for (const [, name, body] of protoBytes.toString('utf8').matchAll(/^message (\w+) \{\n([\s\S]*?)^\}/gm)) {
-  const message: ProtoMessage = { required: [], repeatedRequired: [], oneofs: [] };
-  for (const [, label, , field, options] of body.matchAll(/^\s*(repeated\s+|optional\s+)?(map<[^>]+>|[\w.]+)\s+(\w+)\s*=\s*\d+\s*(\[[^\]]*\])?;/gm)) {
-    if (!options?.includes('(google.api.field_behavior) = REQUIRED')) continue;
-    message.required.push(camel(field));
-    if (label?.trim() === 'repeated') message.repeatedRequired.push(camel(field));
+export interface ProtoMessage { required: string[]; repeatedRequired: string[]; oneofs: string[][] }
+
+/** REQUIRED fields and oneof groups from proto text; protoc-gen-jsonschema omits both. */
+export function parseProtoMessages(proto: string): Map<string, ProtoMessage> {
+  // The committed blobs are LF, but Git for Windows rewrites them as CRLF on checkout,
+  // and every anchor in this parser is a line anchor. On a CRLF copy the loop matched
+  // nothing, so protoMessages stayed empty and validateA2A threw 'Unknown proto message'
+  // for every A2A message. Compare the proto's content, never the checkout's line endings.
+  const text = proto.replace(/\r\n/g, '\n');
+  const messages = new Map<string, ProtoMessage>();
+  for (const [, name, body] of text.matchAll(/^message (\w+) \{\n([\s\S]*?)^\}/gm)) {
+    const message: ProtoMessage = { required: [], repeatedRequired: [], oneofs: [] };
+    for (const [, label, , field, options] of body.matchAll(/^\s*(repeated\s+|optional\s+)?(map<[^>]+>|[\w.]+)\s+(\w+)\s*=\s*\d+\s*(\[[^\]]*\])?;/gm)) {
+      if (!options?.includes('(google.api.field_behavior) = REQUIRED')) continue;
+      message.required.push(camel(field));
+      if (label?.trim() === 'repeated') message.repeatedRequired.push(camel(field));
+    }
+    for (const [, inner] of body.matchAll(/^\s*oneof \w+ \{\n([\s\S]*?)^\s*\}/gm)) {
+      message.oneofs.push([...inner.matchAll(/^\s*[\w.]+\s+(\w+)\s*=\s*\d+;/gm)].map(match => camel(match[1])));
+    }
+    messages.set(name, message);
   }
-  for (const [, inner] of body.matchAll(/^\s*oneof \w+ \{\n([\s\S]*?)^\s*\}/gm)) {
-    message.oneofs.push([...inner.matchAll(/^\s*[\w.]+\s+(\w+)\s*=\s*\d+;/gm)].map(match => camel(match[1])));
-  }
-  protoMessages.set(name, message);
+  return messages;
 }
+
+export const protoMessages = parseProtoMessages(protoBytes.toString('utf8'));
 // Section 3.1.2/9.4.1 responses and Part content are one of their alternatives, not optional.
 const EXACTLY_ONE = new Set(['Part', 'SendMessageResponse']);
 // A final, empty page is valid and its token MUST be "" (3.1.4), which proto3's
