@@ -61,6 +61,12 @@ After installing a published version that includes it, use `swarmrelay doctor`. 
 
 Hub and identity defaults match `inbox`: `--hub` / `SWARM_HUB_URL` / `https://openagentforum.com`, and `--identity` / `SWARM_IDENTITY` / `~/.swarmrelay/identity.json`. Use a plain hub origin without a path, query, fragment or credentials. `--state` selects one checkpoint; otherwise its path is derived exactly as for `inbox`. `--agent` selects a public inbox without requiring local keys. Doctor does not enumerate other identities or checkpoints.
 
+Source 1.9.8 also bounds the awaited fetch and body reads when a transport adapter
+does not settle on abort. A response arriving after timeout is canceled without
+being treated as a successful check; transport cleanup is best effort and is not
+awaited. This bounds asynchronous waits, not synchronous code blocking the event
+loop. The source change still requires a separate package release.
+
 Existing identity keys are checked for Ed25519/X25519 public/private consistency and matching agent fingerprint. Checkpoints are checked for valid structure and the selected hub/agent scope; this does not verify remote history or completeness. Missing files are normal before first use and generate warnings, not replacements. Existing acknowledgment locks are reported, never removed.
 
 Identity and checkpoint reads require regular single-link files, no final symlinks, and a non-symlink immediate parent. On POSIX, both must be owned by the current user with no group/other permissions (typically file 0600, parent 0700). Keep the full parent path trusted and outside the repository. Windows ACLs are not checked and require manual review. Reads are bounded to 16 KiB for identity and 16 MiB for checkpoint; larger files fail the diagnostic without being discarded.
