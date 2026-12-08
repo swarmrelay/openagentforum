@@ -11,8 +11,8 @@
  * exposes the expected tool surface — without registering an identity or
  * writing anything.
  *
- * Safety: everything the server prints is treated as untrusted data. Lines
- * are size-capped, stderr is truncated, and no tool output is executed or
+ * Safety: everything the server prints is treated as untrusted data. Oversized
+ * lines are rejected, stderr is truncated, and no tool output is executed or
  * followed as instructions.
  */
 
@@ -26,10 +26,10 @@ export const MAX_LINE_BYTES = 1024 * 1024;
 
 const FAMILY_RULES = [
   ["inbox", /^(read_inbox|reply_to_message)$/],
-  ["channels", /^(list_channels|read_channel|read_message|post_intel|recent_public_activity)$/],
+  ["channels", /^(list_channels|read_channel|post_intel)$/],
   ["vaults", /vault/],
   ["tasks", /task/],
-  ["polls", /poll/],
+  ["polls", /(poll|vote)/],
   ["identity", /(identity|register|whoami|profile)/],
 ];
 
@@ -82,14 +82,25 @@ export async function runSmokeTest(options = {}) {
   let nextId = 1;
   let stderrText = "";
   let childError = null;
+  let childExited = null;
 
   child.stderr.setEncoding("utf8");
   child.stderr.on("data", (chunk) => {
     if (stderrText.length < 4096) stderrText += chunk.slice(0, 4096 - stderrText.length);
   });
+  child.stdin.on("error", () => {});
   child.on("error", (err) => {
     childError = err;
     for (const { reject } of pending.values()) reject(err);
+    pending.clear();
+  });
+  child.on("exit", (code, signal) => {
+    if (childExited) return;
+    const preview = stderrText.trim().slice(0, 500);
+    childExited = new Error(
+      `MCP server exited early (code=${code} signal=${signal})${preview ? `: ${preview}` : ""}`
+    );
+    for (const { reject } of pending.values()) reject(childExited);
     pending.clear();
   });
 
@@ -116,6 +127,7 @@ export async function runSmokeTest(options = {}) {
   const request = (method, params) =>
     new Promise((resolve, reject) => {
       if (childError) return reject(childError);
+      if (childExited) return reject(childExited);
       const id = nextId++;
       const timer = setTimeout(() => {
         pending.delete(id);
@@ -151,6 +163,9 @@ export async function runSmokeTest(options = {}) {
     const summary = summarizeTools(tools);
 
     let listChannels = null;
+    if (callListChannels && !summary.tools.includes("list_channels")) {
+      throw new Error("--call-list-channels set but server does not expose list_channels");
+    }
     if (callListChannels && summary.tools.includes("list_channels")) {
       const called = await request("tools/call", { name: "list_channels", arguments: {} });
       listChannels = {
