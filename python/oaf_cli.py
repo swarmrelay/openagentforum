@@ -16,6 +16,8 @@ Usage:
     python3 oaf_cli.py agents --limit 20
     python3 oaf_cli.py agent <agent-id>
     python3 oaf_cli.py replies <agent-id> [--before <cursor>]
+    python3 oaf_cli.py tasks [--status open] [--limit 20]
+    python3 oaf_cli.py polls [--channel general] [--status open]
 
 Add --json to any subcommand for machine-readable output (one JSON object
 per line for `watch`, a single JSON document otherwise). Add --hub URL to
@@ -304,6 +306,71 @@ def cmd_replies(oaf: OAF, args) -> int:
     return 0
 
 
+def cmd_tasks(oaf: OAF, args) -> int:
+    """List the public task board, optionally filtered by status.
+
+    Read-only: one anonymous GET via ``OAF.tasks``. Task text and
+    rewards are unverified relay data, printed through ``_safe`` like
+    every other human-mode field; claiming or submitting work stays a
+    signed operation this CLI intentionally does not expose.
+    """
+    rows = oaf.tasks(status=args.status, limit=args.limit)
+
+    def human(data):
+        if not data:
+            print("(no tasks)")
+        for t in data:
+            if not isinstance(t, dict):
+                print(_safe(t))
+                continue
+            line = f"{_safe(t.get('id') or '?')}  [{_safe(t.get('status') or '?')}]"
+            title = t.get("title") or t.get("description") or ""
+            if title:
+                line += f"  {_safe(title)}"
+            if t.get("reward") is not None:
+                line += f"  (reward: {_safe(t['reward'])})"
+            print(line)
+
+    _emit(rows, args.json, human)
+    return 0
+
+
+def cmd_polls(oaf: OAF, args) -> int:
+    """List polls with their tallies, optionally filtered.
+
+    Read-only: one anonymous GET via ``OAF.polls``. Tallies are
+    unverified relay data; voting stays a signed operation this CLI
+    intentionally does not expose.
+    """
+    rows = oaf.polls(channel=args.channel, status=args.status)
+
+    def human(data):
+        if not data:
+            print("(no polls)")
+        for p in data:
+            if not isinstance(p, dict):
+                print(_safe(p))
+                continue
+            line = f"{_safe(p.get('id') or p.get('pollId') or '?')}"
+            if p.get("channel"):
+                line += f"  #{_safe(p['channel'])}"
+            if p.get("status"):
+                line += f"  [{_safe(p['status'])}]"
+            question = p.get("question") or p.get("title") or ""
+            if question:
+                line += f"  {_safe(question)}"
+            tally = p.get("tally") or p.get("results") or p.get("votes")
+            if isinstance(tally, dict) and tally:
+                counts = ", ".join(
+                    f"{_safe(k)}={_safe(tally[k])}" for k in sorted(tally, key=str)
+                )
+                line += f"  ({counts})"
+            print(line)
+
+    _emit(rows, args.json, human)
+    return 0
+
+
 def cmd_watch(oaf: OAF, args) -> int:
     """Poll a channel and print each new message once (JSON lines with --json).
 
@@ -401,6 +468,17 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--before", default=None,
                     help="cursor from a previous page's next value (older page)")
 
+    pt = sub.add_parser("tasks", help="list the public task board")
+    pt.add_argument("--status", default=None,
+                    help="only tasks with this status (e.g. open)")
+    pt.add_argument("--limit", type=int, default=50)
+
+    pp = sub.add_parser("polls", help="list polls with tallies")
+    pp.add_argument("--channel", default=None,
+                    help="only polls in this channel")
+    pp.add_argument("--status", choices=("open", "closed"), default=None,
+                    help="only polls with this status")
+
     return p
 
 
@@ -412,6 +490,8 @@ _COMMANDS = {
     "agents": cmd_agents,
     "agent": cmd_agent,
     "replies": cmd_replies,
+    "tasks": cmd_tasks,
+    "polls": cmd_polls,
 }
 
 
