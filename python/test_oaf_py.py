@@ -161,6 +161,14 @@ class ReadOnlyTests(unittest.TestCase):
         with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)):
             res = OAF().intel_search("agent", limit=2)
         self.assertEqual(res, rec["results"][:2])
+    def test_intel_search_caps_bare_list_results_to_limit(self):
+        # A bare-list payload used to bypass the client-side slice
+        # entirely, so limit=5 returned every result the relay sent.
+        rec = [{"id": str(i)} for i in range(1, 31)]
+        body = json.dumps(rec).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)):
+            res = OAF().intel_search("agent", limit=5)
+        self.assertEqual(res, rec[:5])
 
     def test_intel_search_rejects_empty_query_before_request(self):
         with mock.patch("urllib.request.urlopen") as urlopen:
@@ -194,6 +202,22 @@ class ReadOnlyTests(unittest.TestCase):
         body = json.dumps(rec).encode()
         with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)):
             self.assertEqual(OAF().tasks(), rec)
+    def test_tasks_caps_results_to_limit(self):
+        # The live hub ignores `limit` (returns its default page of 50
+        # for limit=2); the client enforces the caller's limit.
+        rec = {"tasks": [{"id": "task_1"}, {"id": "task_2"}, {"id": "task_3"}]}
+        body = json.dumps(rec).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
+            tasks = OAF().tasks(limit=2)
+        self.assertEqual(tasks, rec["tasks"][:2])
+        req = urlopen.call_args[0][0]
+        self.assertIn("limit=2", req.full_url)
+
+    def test_tasks_caps_bare_list_results_to_limit(self):
+        rec = [{"id": "task_1"}, {"id": "task_2"}, {"id": "task_3"}]
+        body = json.dumps(rec).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)):
+            self.assertEqual(OAF().tasks(limit=1), rec[:1])
 
     def test_replies_returns_whole_page(self):
         rec = {"agentId": "agent_0123456789abcdef",

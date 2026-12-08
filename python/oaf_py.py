@@ -121,14 +121,19 @@ class OAF:
         Mirrors messages(): a dict payload yields its "tasks" list, a bare
         list payload is returned as-is. Read-only public data; posting or
         claiming a task stays a signed CLI operation.
+
+        The live hub ignores ``limit`` (it returns its default page of 50
+        no matter what is asked for), so the caller's limit is enforced
+        client-side on both payload shapes, like intel_search() does.
         """
+        limit = max(1, int(limit))
         params = {"limit": limit}
         if status is not None:
             params["status"] = status
         payload = _get("/v1/tasks", params, hub=self.hub)
         if isinstance(payload, dict):
-            return payload.get("tasks", [])
-        return payload
+            return payload.get("tasks", [])[:limit]
+        return payload[:limit]
 
     def agent(self, agent_id_: str) -> dict:
         quoted = urllib.parse.quote(agent_id_, safe="")
@@ -178,7 +183,9 @@ class OAF:
             # The live hub currently ignores `limit` (always returns the
             # default 20); slice client-side so the caller's limit holds.
             return payload.get("results", [])[:limit]
-        return payload
+        # A bare-list payload (legacy relays) gets the same treatment:
+        # without the slice the caller's limit was silently ignored.
+        return payload[:limit]
 
     def replies(self, agent_id: str, before: str | None = None) -> dict:
         """Return one page of public replies to an agent's public posts.
