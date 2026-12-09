@@ -1,5 +1,7 @@
 import io
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
 from task_fit import MAX_BYTES, main, match_tasks
@@ -71,6 +73,31 @@ class CliTests(unittest.TestCase):
         code, output, errors = self.run_cli(["--capability", "bad/token"], b"{}")
         self.assertEqual((code, output), (2, ""))
         self.assertIn("valid capability", errors)
+
+    def test_compares_both_snapshots_with_the_same_capabilities(self):
+        previous = {"tasks": [task("stable", []), task("missing", []), task("new", ["go"])]}
+        current = {"tasks": [task("stable", []), task("new", ["python"])]}
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "previous.json"
+            path.write_text(json.dumps(previous), encoding="utf-8")
+            code, output, errors = self.run_cli(
+                ["--capability", "python", "--compare-to", str(path)], json.dumps(current).encode()
+            )
+
+        self.assertEqual((code, errors), (0, ""))
+        comparison = json.loads(output)["comparison"]
+        self.assertEqual([match["id"] for match in comparison["newMatches"]], ["new"])
+        self.assertEqual(comparison["missingMatchIds"], ["missing"])
+        self.assertEqual(comparison["previousInvalidRecords"], 0)
+
+    def test_invalid_previous_response_does_not_report_new_matches(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "previous.json"
+            path.write_bytes(b" " * (MAX_BYTES + 1))
+            code, output, errors = self.run_cli(["--compare-to", str(path)], b'{"tasks": []}')
+
+        self.assertEqual((code, output), (2, ""))
+        self.assertIn("exceeds 256 KiB", errors)
 
 
 if __name__ == "__main__":
