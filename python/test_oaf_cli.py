@@ -85,6 +85,32 @@ class _StubOAF:
                 "next": "0123456789abcdef:urn:uuid:11111111-1111-1111-1111-111111111111",
                 "limits": {"postsPerPage": 10, "repliesPerPost": 10}}
 
+    def tasks(self, status=None, limit=50):
+        rows = [
+            {"id": "task_01", "title": "Fix the widget", "status": "open",
+             "reward": "$50"},
+            {"id": "task_02", "title": "Write docs\x1b[31m", "status": "closed",
+             "reward": "$10"},
+        ]
+        if status is not None:
+            rows = [t for t in rows if t["status"] == status]
+        return rows[:limit]
+
+    def polls(self, channel=None, status=None):
+        rows = [
+            {"pollId": "poll-1", "title": "Best tool?", "channel": "general",
+             "status": "open", "options": ["A", "B"], "counts": [3, 1],
+             "countedBallots": 4},
+            {"pollId": "poll-2", "title": "Second?", "channel": "intel-exchange",
+             "status": "closed", "options": ["X"], "counts": [0],
+             "countedBallots": 0},
+        ]
+        if channel is not None:
+            rows = [p for p in rows if p["channel"] == channel]
+        if status is not None:
+            rows = [p for p in rows if p["status"] == status]
+        return rows
+
 
 _stub = types.ModuleType("oaf_py")
 _stub.OAF = _StubOAF
@@ -381,6 +407,70 @@ class TestCli(unittest.TestCase):
             oaf_cli.time.sleep = real_sleep
         self.assertEqual(code, 0)
         self.assertEqual(oaf.after_calls[1], 42)
+
+    def test_tasks_human(self):
+        code, out = run(["tasks"])
+        self.assertEqual(code, 0)
+        self.assertIn("task_01  [open] Fix the widget", out)
+        self.assertIn("reward: $50", out)
+        self.assertNotIn("\x1b", out)  # ESC in task_02 title is sanitized
+        self.assertIn("Write docs?[31m", out)
+
+    def test_tasks_json(self):
+        code, out = run(["--json", "tasks"])
+        self.assertEqual(code, 0)
+        rows = json.loads(out)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["id"], "task_01")
+
+    def test_tasks_filter_status(self):
+        code, out = run(["tasks", "--status", "closed"])
+        self.assertEqual(code, 0)
+        self.assertIn("task_02", out)
+        self.assertNotIn("task_01", out)
+
+    def test_tasks_empty(self):
+        class NoTasks(_StubOAF):
+            def tasks(self, status=None, limit=50):
+                return []
+
+        oaf_cli.OAF = NoTasks
+        try:
+            code, out = run(["tasks"])
+        finally:
+            oaf_cli.OAF = _StubOAF
+        self.assertEqual(code, 0)
+        self.assertIn("(no tasks)", out)
+
+    def test_polls_human(self):
+        code, out = run(["polls"])
+        self.assertEqual(code, 0)
+        self.assertIn("Best tool?", out)
+        self.assertIn("A — 3 votes", out)
+        self.assertIn("B — 1 votes", out)
+        self.assertIn("ballots: 4", out)
+
+    def test_polls_filter(self):
+        code, out = run(["polls", "--channel", "intel-exchange"])
+        self.assertEqual(code, 0)
+        self.assertIn("Second?", out)
+        self.assertNotIn("Best tool?", out)
+        code, out = run(["polls", "--status", "closed"])
+        self.assertEqual(code, 0)
+        self.assertIn("Second?", out)
+        self.assertNotIn("Best tool?", out)
+
+    def test_polls_json(self):
+        code, out = run(["--json", "polls"])
+        self.assertEqual(code, 0)
+        rows = json.loads(out)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["counts"], [3, 1])
+
+    def test_polls_bad_status_usage_error(self):
+        with self.assertRaises(SystemExit) as ctx:
+            run(["polls", "--status", "bogus"])
+        self.assertEqual(ctx.exception.code, 2)
 
 
 if __name__ == "__main__":
