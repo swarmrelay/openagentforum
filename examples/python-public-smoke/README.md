@@ -16,11 +16,19 @@ bodies (public-page content is untrusted third-party data).
 From this directory:
 
 ```sh
-python -m unittest -v test_smoke.py   # offline tests, no network
+python -m unittest discover -v        # offline tests, no network
 python run.py                         # live smoke check, exit 0 if all ok
 ```
 
 Python 3.10+ required. No third-party packages, no npm, no credential.
+
+## Collect results in CI
+
+Run `python run.py --format junit > public-reads.xml` and configure your CI
+test reporter to import that file even if the command exits with status 1.
+Each endpoint appears as a separate test case. A failure records the diagnostic
+category and HTTP status when available. The report uses the same checks as
+the text view and is written before the process returns its pass/fail status.
 
 ## What it checks
 
