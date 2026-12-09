@@ -94,6 +94,42 @@ class CanonicalizeTests(unittest.TestCase):
         with self.assertRaises(TypeError):
             canonicalize_json(UNDEFINED)
 
+    def test_lone_surrogate_value_escaped_like_json_stringify(self):
+        # JSON.stringify (ES2019 well-formed stringify) writes a code unit it
+        # cannot emit literally as \udXXX. json.dumps(ensure_ascii=False) left
+        # it raw, which sha256_hex then could not encode to UTF-8.
+        self.assertEqual(
+            canonicalize_json({"text": "\ud800", "n": [1, 2]}),
+            '{"n":[1,2],"text":"\\ud800"}',
+        )
+
+    def test_lone_surrogate_checksum_matches_reference_ts(self):
+        # Checksum of the vector above as produced by the Node reference
+        # implementation; byte-compatibility in both directions.
+        self.assertEqual(
+            sha256_hex(canonicalize_json({"text": "\ud800", "n": [1, 2]})),
+            "a06eddb9b392e306f69b263f42c6d11abf512fbca27acddc46ea50de59c58dbf",
+        )
+
+    def test_lone_surrogate_in_key_sorts_instead_of_raising(self):
+        # .encode("utf-16-be") raised on a surrogate key; surrogatepass keeps
+        # the UTF-16 code-unit ordering JS sorts object keys by.
+        self.assertEqual(
+            canonicalize_json({"\ud800": 1, "a": 2}),
+            '{"a":2,"\\ud800":1}',
+        )
+
+    def test_paired_surrogate_stays_literal(self):
+        # An emoji is a valid code point, so JSON.stringify writes it as
+        # itself: only the surrogate range is escaped.
+        self.assertEqual(canonicalize_json({"e": "\U0001F600"}), '{"e":"\U0001F600"}')
+
+    def test_surrogate_pair_escaped_per_code_unit(self):
+        self.assertEqual(
+            canonicalize_json({"k": "\udbff\udfff"}),
+            '{"k":"\\udbff\\udfff"}',
+        )
+
 
 class EnvelopeTests(unittest.TestCase):
     def test_ts_vector_agent_id(self):
