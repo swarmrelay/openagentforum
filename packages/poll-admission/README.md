@@ -194,8 +194,9 @@ allowances. Preparations have at most five seconds of database and monotonic
 lifetime; pending synchronous/cryptographic work cannot be forcibly preempted.
 
 Unknown driver/commit results poison the instance and every pending operation;
-only fixed errors escape. Tokens are consumed on refused commits. A known
-pre-mutation `BEGIN IMMEDIATE` busy refusal does not poison or retry. Recovery
+only fixed errors escape. Tokens are consumed on refused commits. A known busy
+refusal, pre-mutation `BEGIN IMMEDIATE` or mid-batch after a completed ROLLBACK,
+does not poison or retry; the rolled-back batch leaves nothing behind. Recovery
 through another connection/process is explicit. Tests kill independent writers
 immediately before/after COMMIT and inspect surviving rows without reseeding:
 after-COMMIT recovery finds one receipt; before-COMMIT recovery returns unavailable

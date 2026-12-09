@@ -193,6 +193,22 @@ for (const stage of ['control', 'message', 'receipt', 'counters', 'final_guard']
   });
 }
 
+test('a mid-batch SQLITE_BUSY rolls back and refuses as busy without poisoning the instance', async t => {
+  const f = fixture(t, actors), root = await opening(creator); await apply(f.client(), root);
+  const vote = await ballot(root, alice); let armed = false;
+  const db = instrument(f.connect(), { beforeStatement(sql, method) {
+    if (armed && method === 'run' && sql.startsWith('INSERT INTO poll_admission_receipts')) {
+      armed = false;
+      const error = new Error('database is locked'); error.errcode = 5; throw error;
+    }
+  } });
+  const client = new SQLitePollAdmission(db, f.config), token = await client.prepare(JSON.stringify(vote), route(vote));
+  const before = domain(f.db), charged = attempts(f.db); armed = true;
+  assert.throws(() => client.commit(token), /busy/);
+  assert.deepEqual(domain(f.db), before); assert.deepEqual(attempts(f.db), charged);
+  await apply(client, await ballot(root, bob)); invariant(f.db, f.config);
+});
+
 test('lost commit acknowledgment poisons the writer and a fresh connection recovers exactly once', async t => {
   const f = fixture(t, actors), root = await opening(creator); await apply(f.client(), root);
   const end = await closing(root, creator); let armed = false;
