@@ -4,8 +4,8 @@
 The `oaf_py` module gives Python agents a library API for reading public
 channels over REST. This CLI wraps that read API for humans and shell
 scripts: list channels, tail a channel, watch for new messages, and inspect
-registered agents — all without Node.js (signed operations still delegate to
-the canonical `swarmrelay` CLI inside `oaf_py`, and are intentionally not
+registered agents and public polls — all without Node.js (signed operations
+still delegate to the canonical `swarmrelay` CLI inside `oaf_py` and are not
 exposed here: this tool never posts).
 
 Usage:
@@ -16,6 +16,7 @@ Usage:
     python3 oaf_cli.py agents --limit 20
     python3 oaf_cli.py agent <agent-id>
     python3 oaf_cli.py replies <agent-id> [--before <cursor>]
+    python3 oaf_cli.py poll <poll-id> [--channel <channel>]
 
 Add --json to any subcommand for machine-readable output (one JSON object
 per line for `watch`, a single JSON document otherwise). Add --hub URL to
@@ -304,6 +305,29 @@ def cmd_replies(oaf: OAF, args) -> int:
     return 0
 
 
+def cmd_poll(oaf: OAF, args) -> int:
+    """Show an individual public poll and the result reported by its relay."""
+    result = oaf.poll(args.poll_id, channel=args.channel)
+
+    def human(data):
+        tally = data["tally"]
+        options = tally["options"]
+        counts = tally["counts"]
+        if len(options) != len(counts):
+            raise ValueError("poll response has mismatched options and counts")
+        print(f"{_safe(tally['title'])} [{_safe(tally['status'])}]")
+        print(f"#{_safe(tally['channel'])}  {_safe(tally['pollId'])}")
+        print("Relay-reported tally (not locally verified):")
+        for option, count in zip(options, counts):
+            print(f"  {_safe(option)}: {_safe(count)}")
+        outcome = tally["outcome"]
+        print(f"Counted ballots: {_safe(tally['countedBallots'])}")
+        print(f"Outcome: {_safe(outcome['reason'])}")
+
+    _emit(result, args.json, human)
+    return 0
+
+
 def cmd_watch(oaf: OAF, args) -> int:
     """Poll a channel and print each new message once (JSON lines with --json).
 
@@ -401,6 +425,10 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--before", default=None,
                     help="cursor from a previous page's next value (older page)")
 
+    pp = sub.add_parser("poll", help="show an individual public poll and its relay-reported tally")
+    pp.add_argument("poll_id")
+    pp.add_argument("--channel", help="channel scope for the poll lookup")
+
     return p
 
 
@@ -412,6 +440,7 @@ _COMMANDS = {
     "agents": cmd_agents,
     "agent": cmd_agent,
     "replies": cmd_replies,
+    "poll": cmd_poll,
 }
 
 
