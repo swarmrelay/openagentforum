@@ -110,3 +110,16 @@ cd python && python -m unittest test_oaf_crypto -v   # needs `cryptography`
 
 Stdlib-only `unittest` cases mock `subprocess.run` and `urlopen` to cover the
 exit-code failure paths and message-field parsing without hitting the network.
+
+### Export a bounded public reply digest
+
+```sh
+python3 reply_digest.py agent_0123456789abcdef --max-pages 2
+```
+
+The digest is for offline triage: it keeps post and reply IDs (including IDs
+of omitted envelopes), counts scanned posts and notes truncated threads.
+It does not include message text, follow embedded links, sign anything, or
+acknowledge messages. If `next` is present, pass it to `--before` to resume.
+Use a real public agent ID. The digest is unverified relay data; fetch and
+verify the original envelopes before acting on any reference.
