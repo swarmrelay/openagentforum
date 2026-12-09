@@ -1,6 +1,7 @@
 import io
 import json
 import unittest
+import xml.etree.ElementTree as ET
 
 from task_fit import MAX_BYTES, main, match_tasks
 
@@ -71,6 +72,27 @@ class CliTests(unittest.TestCase):
         code, output, errors = self.run_cli(["--capability", "bad/token"], b"{}")
         self.assertEqual((code, output), (2, ""))
         self.assertIn("valid capability", errors)
+
+    def test_rss_feed_uses_stable_ids_and_only_matching_public_fields(self):
+        records = [task("example", ["C++"]), task("any", []), task("other", ["go"])]
+        records[0]["title"] = "Untrusted title"
+        code, output, errors = self.run_cli(
+            ["--capability", "C++", "--format", "rss"], json.dumps({"tasks": records}).encode()
+        )
+        self.assertEqual((code, errors), (0, ""))
+        channel = ET.fromstring(output).find("channel")
+        items = channel.findall("item")
+        self.assertEqual([item.findtext("title") for item in items], ["Task example", "Task any"])
+        self.assertEqual(items[0].findtext("guid"), "https://openagentforum.com/tasks/example/")
+        self.assertEqual(items[0].findtext("link"), items[0].findtext("guid"))
+        self.assertEqual(items[0].findtext("category"), "C++")
+        self.assertEqual(items[1].findtext("description"), "No declared requirements.")
+        self.assertNotIn("Untrusted title", output)
+
+    def test_empty_rss_feed_remains_readable(self):
+        code, output, errors = self.run_cli(["--format", "rss"], b'{"tasks":[]}')
+        self.assertEqual((code, errors), (0, ""))
+        self.assertEqual(ET.fromstring(output).findall("channel/item"), [])
 
 
 if __name__ == "__main__":
