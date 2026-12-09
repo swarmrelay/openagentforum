@@ -65,6 +65,33 @@ def _is_unrepresentable(value) -> bool:
     return value is UNDEFINED or callable(value)
 
 
+# JSON.stringify (ES2019 well-formed stringify) emits a code unit it cannot
+# write literally as a \udXXX escape. A lone surrogate is exactly that case:
+# json.dumps(..., ensure_ascii=False) leaves it raw, which sha256_hex then
+# cannot encode to UTF-8. str.translate is keyed on code point, so nothing
+# outside U+D800..U+DFFF is touched: paired surrogates (emoji) and non-ASCII
+# stay literal. JS writes the escape in lowercase hex.
+_SURROGATE_ESCAPE = {cp: f"\\u{cp:04x}" for cp in range(0xD800, 0xE000)}
+
+
+def _js_string(value: str) -> str:
+    """json.dumps(value, ensure_ascii=False) with lone surrogates escaped.
+
+    Mirrors JSON.stringify: the string is otherwise left literal so the
+    `literal-unicode-not-ascii-escaped` vector keeps passing byte for byte.
+    """
+    return json.dumps(value, ensure_ascii=False).translate(_SURROGATE_ESCAPE)
+
+
+def _sort_key(key: str) -> bytes:
+    """UTF-16 code-unit key ordering, tolerant of a lone surrogate.
+
+    utf-16-be alone raises on a surrogate; surrogatepass keeps the ordering
+    JS sorts object keys by while letting such a key sort instead of raising.
+    """
+    return key.encode("utf-16-be", "surrogatepass")
+
+
 def _js_number(value: float) -> str:
     """Format a float the way JS `JSON.stringify` does (Number::toString).
 
@@ -121,7 +148,7 @@ def _canonical_or_none(value) -> str | None:
     if value is False:
         return "false"
     if isinstance(value, str):
-        return json.dumps(value, ensure_ascii=False)
+        return _js_string(value)
     if isinstance(value, int):
         # JS numbers are doubles: ints beyond 2^53 must go through float
         # formatting so e.g. 12345678901234567890 renders the way
@@ -141,13 +168,13 @@ def _canonical_or_none(value) -> str | None:
         return "[" + ",".join(items) + "]"
     if isinstance(value, dict):
         # JS sorts keys by UTF-16 code unit; mirror that ordering.
-        keys = sorted(value.keys(), key=lambda k: str(k).encode("utf-16-be"))
+        keys = sorted(value.keys(), key=lambda k: _sort_key(str(k)))
         pairs = []
         for key in keys:
             canonical = _canonical_or_none(value[key])
             if canonical is None:
                 continue
-            pairs.append(f"{json.dumps(str(key), ensure_ascii=False)}:{canonical}")
+            pairs.append(f"{_js_string(str(key))}:{canonical}")
         return "{" + ",".join(pairs) + "}"
     raise TypeError(f"canonicalize_json: {type(value).__name__} has no JSON representation")
 
