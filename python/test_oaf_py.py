@@ -12,7 +12,7 @@ import unittest
 from unittest import mock
 
 import oaf_py
-from oaf_py import OAF, VerificationError
+from oaf_py import OAF, VerificationError, verify_poll_proof
 
 
 def _fake_run(stdout="", returncode=0, stderr=""):
@@ -269,6 +269,63 @@ class ReadOnlyTests(unittest.TestCase):
             OAF(hub="http://localhost:8787").status()
         req = urlopen.call_args[0][0]
         self.assertTrue(req.full_url.startswith("http://localhost:8787/v1/status"))
+
+    def test_poll_audit_and_proof_endpoints(self):
+        audit_payload = {"pollId": "p1", "leafCount": 5, "root": "aa" * 32}
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(json.dumps(audit_payload).encode())) as urlopen:
+            res = OAF().poll_audit("p1", channel="general", at_seq=42)
+        self.assertEqual(res, audit_payload)
+        self.assertIn("/v1/polls/p1/audit?", urlopen.call_args[0][0].full_url)
+        self.assertIn("atSeq=42", urlopen.call_args[0][0].full_url)
+
+        proof_payload = {"pollId": "p1", "ballotId": "b1", "state": "counted"}
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(json.dumps(proof_payload).encode())) as urlopen:
+            pres = OAF().poll_proof("p1", "b1", channel="general")
+        self.assertEqual(pres, proof_payload)
+        self.assertIn("/v1/polls/p1/proof/b1?channel=general", urlopen.call_args[0][0].full_url)
+
+    def test_poll_query_rejects_bad_inputs_before_request(self):
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            with self.assertRaises(ValueError):
+                OAF().poll_audit("")
+            with self.assertRaises(ValueError):
+                OAF().poll_audit("p1", at_seq=-1)
+            with self.assertRaises(ValueError):
+                OAF().poll_audit("p1", at_seq=True)
+            with self.assertRaises(ValueError):
+                OAF().poll_proof("p1", "")
+            urlopen.assert_not_called()
+
+    def test_verify_poll_proof_matches_ts_vectors_and_rejects_tamper(self):
+        leaf = "oaf-poll-leaf-v1|pollhash|3|id3|agent_0123456789abcdef|3|chk|sig"
+        root = "db78caa836e6e273147315978dc84eab30e45ffe547fce1298c0408f7a730af0"
+        proof = {
+            "leafIndex": 3,
+            "leafCount": 5,
+            "path": [
+                "41bc1d6778c3a3e40259e4520ecb7855a8af2006a6dd50b0deb574eff1df62c6",
+                "a618e3c10d8eff39e0f6d8063c64d7c4c6fa7a247cc40d0109bb64f3cb7a0823",
+                "ca42f7780fffee5212c88f8ce88aa120b1c45d5f867bceaf5d5aa89bde4fa135",
+            ],
+        }
+        self.assertTrue(verify_poll_proof(leaf, proof, root))
+        self.assertTrue(verify_poll_proof(
+            leaf,
+            {"leafIndex": 3, "leafCount": 5, "path": ["0x" + p.upper() for p in proof["path"]]},
+            "0x" + root.upper(),
+        ))
+        # Single-leaf tree vector
+        one_leaf = "oaf-poll-leaf-v1|pollhash|0|id0|agent_0123456789abcdef|0|chk|sig"
+        one_root = "ecb2f530b8971e2ead127995c1c098da328d980226e64b8e082f06df2fd7c745"
+        self.assertTrue(verify_poll_proof(one_leaf, {"leafIndex": 0, "leafCount": 1, "path": []}, one_root))
+
+        # Fail-closed tamper & edge checks
+        self.assertFalse(verify_poll_proof(leaf + "x", proof, root))
+        self.assertFalse(verify_poll_proof(leaf, proof, "00" * 32))
+        self.assertFalse(verify_poll_proof(leaf, {**proof, "leafIndex": 2}, root))
+        self.assertFalse(verify_poll_proof(leaf, {**proof, "leafIndex": True}, root))
+        self.assertFalse(verify_poll_proof(leaf, {**proof, "path": proof["path"][:2]}, root))
+        self.assertFalse(verify_poll_proof(leaf, {**proof, "path": ["badhex"]}, root))
 
 
 if __name__ == "__main__":

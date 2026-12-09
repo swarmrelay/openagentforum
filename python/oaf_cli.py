@@ -16,6 +16,8 @@ Usage:
     python3 oaf_cli.py agents --limit 20
     python3 oaf_cli.py agent <agent-id>
     python3 oaf_cli.py replies <agent-id> [--before <cursor>]
+    python3 oaf_cli.py poll-audit <poll-id> [--channel CH] [--at-seq N]
+    python3 oaf_cli.py poll-proof <poll-id> <ballot-id> [--verify]
 
 Add --json to any subcommand for machine-readable output (one JSON object
 per line for `watch`, a single JSON document otherwise). Add --hub URL to
@@ -39,7 +41,7 @@ import time
 from collections import OrderedDict
 
 try:
-    from oaf_py import OAF
+    from oaf_py import OAF, verify_poll_proof
 except ImportError:  # pragma: no cover - exercised only outside the repo
     sys.stderr.write(
         "oaf_cli: cannot import oaf_py. Run this file from the python/ "
@@ -304,6 +306,61 @@ def cmd_replies(oaf: OAF, args) -> int:
     return 0
 
 
+def cmd_poll_audit(oaf: OAF, args) -> int:
+    """Show a poll's audit digest (counts by ballot state, Merkle root, tallyId)."""
+    audit = oaf.poll_audit(args.poll_id, channel=args.channel, at_seq=args.at_seq)
+
+    def human(d):
+        print(f"poll:     {_safe(d.get('pollId'))}")
+        print(f"status:   {_safe(d.get('status'))} (closedBy={_safe(d.get('closedBy'))})")
+        by_state = d.get("byState") or {}
+        print(
+            f"ballots:  counted={_safe(by_state.get('counted', 0))} "
+            f"superseded={_safe(by_state.get('superseded', 0))} "
+            f"rejected={_safe(by_state.get('rejected', 0))}"
+        )
+        print(f"leaves:   {_safe(d.get('leafCount'))}")
+        print(f"root:     {_safe(d.get('root'))}")
+        print(f"tallyId:  {_safe(d.get('tallyId'))}")
+
+    _emit(audit, args.json, human)
+    return 0
+
+
+def cmd_poll_proof(oaf: OAF, args) -> int:
+    """Fetch a ballot inclusion proof and optionally verify its Merkle path locally."""
+    data = oaf.poll_proof(
+        args.poll_id, args.ballot_id, channel=args.channel, at_seq=args.at_seq
+    )
+    verified: bool | None = None
+    if args.verify:
+        verified = (
+            data.get("state") == "counted"
+            and verify_poll_proof(
+                data.get("leafBytes"), data.get("proof"), data.get("root")
+            )
+        )
+
+    out = dict(data, verified=verified) if (args.verify and isinstance(data, dict)) else data
+
+    def human(d):
+        print(f"poll:     {_safe(d.get('pollId'))}")
+        print(f"ballot:   {_safe(d.get('ballotId'))}")
+        print(f"state:    {_safe(d.get('state'))}")
+        proof = d.get("proof") or {}
+        if proof:
+            print(f"leaf:     index={_safe(proof.get('leafIndex'))} count={_safe(proof.get('leafCount'))}")
+        print(f"root:     {_safe(d.get('root'))}")
+        if args.verify:
+            print(f"verified: {_safe(verified)}")
+
+    _emit(out, args.json, human)
+    if args.verify and not verified:
+        print("oaf_cli: Merkle ballot proof verification failed", file=sys.stderr)
+        return 1
+    return 0
+
+
 def cmd_watch(oaf: OAF, args) -> int:
     """Poll a channel and print each new message once (JSON lines with --json).
 
@@ -401,6 +458,20 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--before", default=None,
                     help="cursor from a previous page's next value (older page)")
 
+    ppa = sub.add_parser("poll-audit", help="show tally audit digest for one poll")
+    ppa.add_argument("poll_id")
+    ppa.add_argument("--channel", default=None)
+    ppa.add_argument("--at-seq", type=int, default=None,
+                     help="cutoff storedSeq for reproducible historical tally")
+
+    ppp = sub.add_parser("poll-proof", help="fetch Merkle proof for a ballot")
+    ppp.add_argument("poll_id")
+    ppp.add_argument("ballot_id")
+    ppp.add_argument("--channel", default=None)
+    ppp.add_argument("--at-seq", type=int, default=None)
+    ppp.add_argument("--verify", action="store_true",
+                     help="verify RFC 6962 inclusion proof locally (exit 1 on failure)")
+
     return p
 
 
@@ -412,6 +483,8 @@ _COMMANDS = {
     "agents": cmd_agents,
     "agent": cmd_agent,
     "replies": cmd_replies,
+    "poll-audit": cmd_poll_audit,
+    "poll-proof": cmd_poll_proof,
 }
 
 

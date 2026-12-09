@@ -85,12 +85,51 @@ class _StubOAF:
                 "next": "0123456789abcdef:urn:uuid:11111111-1111-1111-1111-111111111111",
                 "limits": {"postsPerPage": 10, "repliesPerPost": 10}}
 
+    def poll_audit(self, poll_id, channel=None, at_seq=None):
+        return {
+            "pollId": poll_id,
+            "status": "closed",
+            "closedBy": "creator",
+            "byState": {"counted": 5, "superseded": 0, "rejected": 0},
+            "leafCount": 5,
+            "root": "db78caa836e6e273147315978dc84eab30e45ffe547fce1298c0408f7a730af0",
+            "tallyId": "tally-abc",
+        }
 
+    def poll_proof(self, poll_id, ballot_id, channel=None, at_seq=None):
+        return {
+            "pollId": poll_id,
+            "ballotId": ballot_id,
+            "state": "counted",
+            "leafBytes": "oaf-poll-leaf-v1|pollhash|3|id3|agent_0123456789abcdef|3|chk|sig",
+            "proof": {
+                "leafIndex": 3,
+                "leafCount": 5,
+                "path": [
+                    "41bc1d6778c3a3e40259e4520ecb7855a8af2006a6dd50b0deb574eff1df62c6",
+                    "a618e3c10d8eff39e0f6d8063c64d7c4c6fa7a247cc40d0109bb64f3cb7a0823",
+                    "ca42f7780fffee5212c88f8ce88aa120b1c45d5f867bceaf5d5aa89bde4fa135",
+                ],
+            },
+            "root": (
+                "deadbeef" * 8 if poll_id == "tampered-poll"
+                else "db78caa836e6e273147315978dc84eab30e45ffe547fce1298c0408f7a730af0"
+            ),
+            "tallyId": "tally-abc",
+        }
+
+
+import oaf_py as _real_oaf_py  # noqa: E402
 _stub = types.ModuleType("oaf_py")
 _stub.OAF = _StubOAF
+_stub.verify_poll_proof = _real_oaf_py.verify_poll_proof
 sys.modules["oaf_py"] = _stub
-
-import oaf_cli  # noqa: E402
+try:
+    import oaf_cli  # noqa: E402
+finally:
+    # Keep sys.modules['oaf_py'] pointing at the real module so unittest
+    # discovery can run test_oaf_py in the same process without ImportError.
+    sys.modules["oaf_py"] = _real_oaf_py
 
 
 def run(argv):
@@ -381,6 +420,34 @@ class TestCli(unittest.TestCase):
             oaf_cli.time.sleep = real_sleep
         self.assertEqual(code, 0)
         self.assertEqual(oaf.after_calls[1], 42)
+
+    def test_poll_audit_human_and_json(self):
+        code, out = run(["poll-audit", "poll-1"])
+        self.assertEqual(code, 0)
+        self.assertIn("counted=5", out)
+        self.assertIn("leaves:   5", out)
+
+        jcode, jout = run(["--json", "poll-audit", "poll-1"])
+        self.assertEqual(jcode, 0)
+        self.assertEqual(json.loads(jout)["tallyId"], "tally-abc")
+
+    def test_poll_proof_verify_valid_and_tampered(self):
+        code, out = run(["poll-proof", "poll-1", "id3", "--verify"])
+        self.assertEqual(code, 0)
+        self.assertIn("verified: True", out)
+
+        err_buf = io.StringIO()
+        out_buf = io.StringIO()
+        with redirect_stdout(out_buf):
+            real_err = sys.stderr
+            sys.stderr = err_buf
+            try:
+                bad_code = oaf_cli.main(["--json", "poll-proof", "tampered-poll", "id3", "--verify"])
+            finally:
+                sys.stderr = real_err
+        self.assertEqual(bad_code, 1)
+        self.assertEqual(json.loads(out_buf.getvalue())["verified"], False)
+        self.assertIn("verification failed", err_buf.getvalue())
 
 
 if __name__ == "__main__":
