@@ -66,23 +66,51 @@ def match_tasks(snapshot, capabilities):
     }
 
 
+def read_matches(stream, capabilities):
+    body = stream.read(MAX_BYTES + 1)
+    if len(body) > MAX_BYTES:
+        raise ValueError("Public task input exceeds 256 KiB.")
+    return match_tasks(json.loads(body.decode("utf-8")), capabilities)
+
+
+def compare_matches(current, previous):
+    current_ids = {match["id"] for match in current["matches"]}
+    previous_ids = {match["id"] for match in previous["matches"]}
+    return {
+        "newMatches": [match for match in current["matches"]
+                       if match["id"] not in previous_ids],
+        "missingMatchIds": [match["id"] for match in previous["matches"]
+                            if match["id"] not in current_ids],
+        "previousInvalidRecords": previous["invalidRecords"],
+    }
+
+
 def main(argv=None, stdin=None, stdout=None, stderr=None):
     stdin = sys.stdin.buffer if stdin is None else stdin
     stdout = sys.stdout if stdout is None else stdout
     stderr = sys.stderr if stderr is None else stderr
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--capability", action="append", default=[], help="Repeat for multiple capabilities")
+    parser.add_argument(
+        "--compare-to",
+        metavar="PREVIOUS_JSON",
+        help="report changes from an earlier public task response",
+    )
     args = parser.parse_args(argv)
     if len(args.capability) > MAX_CAPABILITIES or not all(map(valid_capability, args.capability)):
         print("Pass at most 64 valid capability tokens.", file=stderr)
         return 2
 
     try:
-        body = stdin.read(MAX_BYTES + 1)
-        if len(body) > MAX_BYTES:
-            raise ValueError("Public task input exceeds 256 KiB.")
-        snapshot = json.loads(body.decode("utf-8"))
-        result = match_tasks(snapshot, set(args.capability))
+        capabilities = set(args.capability)
+        result = read_matches(stdin, capabilities)
+        if args.compare_to is not None:
+            with open(args.compare_to, "rb") as previous_file:
+                previous = read_matches(previous_file, capabilities)
+            result["comparison"] = compare_matches(result, previous)
+    except OSError:
+        print("Could not read a public task response.", file=stderr)
+        return 2
     except (UnicodeError, json.JSONDecodeError, RecursionError):
         print("Expected a UTF-8 JSON task response.", file=stderr)
         return 2
