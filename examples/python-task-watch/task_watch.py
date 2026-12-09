@@ -24,7 +24,7 @@ import urllib.error
 import urllib.request
 
 MAX_BYTES = 256 * 1024
-MAX_TASKS = 50
+MAX_TASKS = 200
 MAX_KEYWORDS = 32
 MAX_KEYWORD_CHARS = 128
 MAX_CAPABILITIES = 64
@@ -80,7 +80,7 @@ def fetch_open_tasks(hub, timeout=FETCH_TIMEOUT_SECONDS, max_bytes=MAX_BYTES):
         raise FetchError("non-JSON body") from error
     tasks = snapshot.get("tasks") if isinstance(snapshot, dict) else None
     if not isinstance(tasks, list) or len(tasks) > MAX_TASKS:
-        raise FetchError("expected a tasks list of at most 50 items")
+        raise FetchError("expected a tasks list of at most 200 items")
     return tasks
 
 
@@ -211,9 +211,13 @@ def poll_once(hub, state, keywords, capabilities, stdout, stderr):
     new_count = 0
     for task in tasks:
         task_id = valid_task_id(task)
-        if task_id is None or task_id in seen:
-            if task_id is not None and task_id in seen:
-                seen[task_id]["last"] = now_ms
+        if task_id is None:
+            continue
+        entry = seen.get(task_id)
+        if isinstance(entry, dict):
+            # Already seen (a corrupt non-dict entry falls through and is
+            # treated as new, then replaced with a well-formed one).
+            entry["last"] = now_ms
             continue
         seen[task_id] = {"first": now_ms, "last": now_ms}
         if matches_filters(task, keywords, capabilities):

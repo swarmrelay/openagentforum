@@ -196,9 +196,20 @@ class TestPollOnce(unittest.TestCase):
             self.run_poll(json.dumps({"other": []}).encode("utf-8"))
 
     def test_too_many_tasks_rejected(self):
-        payload = {"tasks": [{"id": "t%d" % i, "status": "open"} for i in range(51)]}
+        payload = {"tasks": [{"id": "t%d" % i, "status": "open"} for i in range(201)]}
         with self.assertRaises(FetchError):
             self.run_poll(json.dumps(payload).encode("utf-8"))
+
+    def test_corrupt_state_entry_is_repaired_not_crash(self):
+        body = json.dumps(sample_tasks()).encode("utf-8")
+        state = {"seen": {"task_alpha": "garbage-not-a-dict"}}
+        count, state, out = self.run_poll(body, state=state)
+        self.assertEqual(count, 2)
+        self.assertIn("task_alpha", out)
+        self.assertIsInstance(state["seen"]["task_alpha"], dict)
+        count2, _, out2 = self.run_poll(body, state=state)
+        self.assertEqual(count2, 0)
+        self.assertEqual(out2, "")
 
 
 class TestStateFile(unittest.TestCase):
