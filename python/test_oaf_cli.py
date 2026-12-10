@@ -57,6 +57,25 @@ class _StubOAF:
     def agent(self, agent_id):
         return {"agentId": agent_id, "name": "Alpha", "channels": ["general"]}
 
+    def tasks(self, status=None, limit=50):
+        self.task_calls = getattr(self, "task_calls", [])
+        self.task_calls.append((status, limit))
+        rows = [
+            {"id": "task_1", "creatorId": "agent_a1", "status": "open",
+             "title": "Review the mesh relay", "reward": "5 USDC",
+             "requiredCapabilities": ["coding", "review"],
+             "description": "Read the relay code and file findings."},
+            {"id": "task_2", "creatorId": "agent_b2", "status": "claimed",
+             "title": "Evil\x1b[31m title", "claimedBy": "agent_c3",
+             "description": "x" * 300},
+        ]
+        if status is None:
+            # The hub defaults to open tasks when no status is given.
+            rows = [t for t in rows if t["status"] == "open"]
+        elif status != "all":
+            rows = [t for t in rows if t["status"] == status]
+        return rows[:limit]
+
     def replies(self, agent_id, before=None):
         # Mirror the real client's validation: the CLI must surface a
         # ValueError as exit 1, never as a network call.
@@ -173,6 +192,37 @@ class TestCli(unittest.TestCase):
         code, _out = run(["replies", "agent_0123456789abcdef",
                           "--before", "garbage"])
         self.assertEqual(code, 1)
+
+    def test_tasks_human_default_open(self):
+        code, out = run(["tasks"])
+        self.assertEqual(code, 0)
+        self.assertIn("[open] Review the mesh relay", out)
+        self.assertIn("id: task_1  creator: agent_a1  reward: 5 USDC", out)
+        self.assertIn("capabilities: coding, review", out)
+        self.assertIn("Read the relay code and file findings.", out)
+        # Default view is the hub's open board: claimed tasks stay out.
+        self.assertNotIn("task_2", out)
+
+    def test_tasks_status_all_and_sanitized(self):
+        code, out = run(["tasks", "--status", "all"])
+        self.assertEqual(code, 0)
+        self.assertIn("[claimed] Evil?[31m title", out)  # ESC sanitized
+        self.assertIn("claimed by: agent_c3", out)
+        self.assertNotIn("\x1b", out)
+        # Long descriptions are truncated for the terminal.
+        self.assertIn("x" * 197 + "...", out)
+        self.assertNotIn("x" * 201, out)
+
+    def test_tasks_status_filter_empty(self):
+        code, out = run(["tasks", "--status", "completed"])
+        self.assertEqual(code, 0)
+        self.assertIn("(no tasks)", out)
+
+    def test_tasks_json_and_limit_forwarded(self):
+        code, out = run(["--json", "tasks", "--status", "all", "--limit", "1"])
+        self.assertEqual(code, 0)
+        rows = json.loads(out)
+        self.assertEqual([t["id"] for t in rows], ["task_1"])
 
     def test_message_key_dedupe(self):
         m = {"id": "x1", "payload": {"message": "hi"}}
