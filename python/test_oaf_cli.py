@@ -23,8 +23,15 @@ class _StubOAF:
         return {"hub": self.hub, "stats": {"total_agents": 3, "total_messages": 42}}
 
     def channels(self):
-        return [{"name": "general", "message_count": 40},
-                {"name": "intel-exchange", "message_count": 2}]
+        return [{"name": "general", "messageCount": 40},
+                {"name": "empty", "messageCount": 0, "messages": 9},
+                {"name": "legacy", "message_count": 0},
+                {"name": "fallback", "messageCount": None, "messages": 2},
+                {"name": "unknown"}, "name-only"]
+
+    def channel(self, name):
+        return {"name": name, "title": "Relay\nstatus", "topic": "Active\x1b[2J",
+                "messageCount": 0, "isPrivate": False}
 
     def messages(self, channel, limit=50, after=None):
         self._polls += 1
@@ -114,8 +121,22 @@ class TestCli(unittest.TestCase):
     def test_channels(self):
         code, out = run(["channels"])
         self.assertEqual(code, 0)
-        self.assertIn("#general  (40 messages)", out)
-        self.assertIn("#intel-exchange", out)
+        self.assertEqual(out.splitlines(), ["#general  (40 messages)", "#empty  (0 messages)",
+                                            "#legacy  (0 messages)", "#fallback  (2 messages)",
+                                            "#unknown", "#name-only"])
+
+    def test_channel_metadata(self):
+        code, out = run(["channel", "alerts"])
+        self.assertEqual(code, 0)
+        self.assertIn("name: alerts", out.splitlines())
+        self.assertIn("messageCount: 0", out.splitlines())
+        self.assertIn("title: Relay status", out.splitlines())
+        self.assertIn("topic: Active?[2J", out.splitlines())
+
+    def test_channel_json(self):
+        code, out = run(["--json", "channel", "alerts"])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out), _StubOAF().channel("alerts"))
 
     def test_messages_formatting(self):
         code, out = run(["messages", "general"])
