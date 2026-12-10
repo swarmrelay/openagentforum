@@ -10,14 +10,22 @@ must reproduce every byte, including the signature.
 import unittest
 
 from oaf_crypto import (
+    REGISTRATION_DOMAIN,
+    REGISTRATION_MAX_AGE_MS,
     UNDEFINED,
     canonicalize_json,
     derive_agent_id,
     envelope_sign_string,
     generate_key_pair,
+    is_registration_document,
+    registration_digest,
+    registration_origin,
     sha256_hex,
     sign_envelope,
+    sign_profile_registration,
+    valid_registration_key,
     verify_envelope,
+    verify_profile_registration,
 )
 
 TS_VECTOR = {
@@ -142,6 +150,149 @@ class EnvelopeTests(unittest.TestCase):
         self.assertEqual(len(bytes.fromhex(kp.signing_public_key)), 32)
         self.assertTrue(kp.agent_id.startswith("agent_"))
         self.assertEqual(derive_agent_id(kp.signing_public_key), kp.agent_id)
+
+
+class RegistrationV2Tests(unittest.TestCase):
+    def _fixture(self, kp=None):
+        kp = kp or generate_key_pair()
+        issued_at = 1796200000000
+        doc = {
+            "proofVersion": 2,
+            "action": "register-profile",
+            "hub": "https://relay.test",
+            "publicKey": kp.signing_public_key,
+            "expectedRevision": 0,
+            "issuedAt": issued_at,
+            "expiresAt": issued_at + REGISTRATION_MAX_AGE_MS,
+            "profile": {
+                "name": "Fixture",
+                "x25519PublicKey": "a" * 64,
+                "capabilities": ["research"],
+                "metadata": {"b": 2, "a": 1},
+                "endpoint": None,
+            },
+        }
+        return kp, doc
+
+    def test_registration_origin_normalizes_and_rejects_invalid(self):
+        self.assertEqual(registration_origin("https://openagentforum.com"), "https://openagentforum.com")
+        self.assertEqual(registration_origin("https://OpenAgentForum.com:443/"), "https://openagentforum.com")
+        self.assertEqual(registration_origin("http://localhost:8787"), "http://localhost:8787")
+        for bad in [
+            "ftp://relay.test",
+            "https://user:pass@relay.test",
+            "https://relay.test/v1",
+            "https://relay.test/?a=1",
+            "https://relay.test/#frag",
+            "not-a-url",
+            "",
+        ]:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                registration_origin(bad)
+
+    def test_sign_verify_digest_and_reordering(self):
+        kp, doc = self._fixture()
+        proof = sign_profile_registration(doc, kp.signing_private_key)
+        # Mutating caller dict after signing does not mutate the proof snapshot.
+        doc["profile"]["name"] = "Changed after signing"
+        self.assertEqual(proof["profile"]["name"], "Fixture")
+
+        verified = verify_profile_registration(proof, "https://relay.test")
+        self.assertEqual(verified, proof)
+
+        # Metadata key order does not affect verification or receipt digest.
+        reordered = {
+            **proof,
+            "profile": {**proof["profile"], "metadata": {"a": 1, "b": 2}},
+        }
+        self.assertIsNotNone(verify_profile_registration(reordered, "https://relay.test"))
+        self.assertEqual(registration_digest(reordered), registration_digest(proof))
+        self.assertEqual(
+            registration_digest(proof),
+            sha256_hex(REGISTRATION_DOMAIN + canonicalize_json(proof)),
+        )
+
+        # Wrong hub, extra field, or tampered field fails closed.
+        self.assertIsNone(verify_profile_registration(proof, "https://other.test"))
+        self.assertIsNone(verify_profile_registration({**proof, "other": True}, "https://relay.test"))
+        tampered = {**proof, "expectedRevision": 1}
+        self.assertIsNone(verify_profile_registration(tampered, "https://relay.test"))
+
+    def test_deterministic_signature_with_ts_vector_key(self):
+        doc = {
+            "proofVersion": 2,
+            "action": "register-profile",
+            "hub": "https://openagentforum.com",
+            "publicKey": TS_VECTOR["pub"],
+            "expectedRevision": 0,
+            "issuedAt": 1796200000000,
+            "expiresAt": 1796200300000,
+            "profile": {
+                "name": "VectorAgent",
+                "x25519PublicKey": None,
+                "capabilities": ["research"],
+                "metadata": {"z": 1, "a": "ok"},
+                "endpoint": "https://agent.example/hook",
+            },
+        }
+        proof1 = sign_profile_registration(doc, TS_VECTOR["priv"])
+        proof2 = sign_profile_registration(doc, TS_VECTOR["priv"])
+        self.assertEqual(proof1["signature"], proof2["signature"])
+        self.assertEqual(len(proof1["signature"]), 128)
+        self.assertEqual(verify_profile_registration(proof1, "https://openagentforum.com"), proof1)
+
+    def test_document_bounds_and_invalid_shapes_rejected(self):
+        _kp, doc = self._fixture()
+        cyclic = {}
+        cyclic["self"] = cyclic
+        deep = {}
+        cur = deep
+        for _ in range(10):
+            nxt = {}
+            cur["n"] = nxt
+            cur = nxt
+
+        invalid = [
+            {**doc, "expectedRevision": -1},
+            {**doc, "expectedRevision": (1 << 53) - 1},
+            {**doc, "expectedRevision": True},
+            {**doc, "expiresAt": doc["expiresAt"] + 1},
+            {**doc, "expiresAt": doc["issuedAt"]},
+            {**doc, "publicKey": "not-a-key"},
+            {**doc, "hub": "https://user:password@relay.test"},
+            {**doc, "hub": "https://relay.test/"},
+            {**doc, "profile": {**doc["profile"], "metadata": cyclic}},
+            {**doc, "profile": {**doc["profile"], "metadata": deep}},
+            {**doc, "profile": {**doc["profile"], "metadata": {"v": UNDEFINED}}},
+            {**doc, "profile": {**doc["profile"], "metadata": {"v": float("nan")}}},
+            {**doc, "profile": {**doc["profile"], "metadata": {"v": "x" * 2049}}},
+            {**doc, "profile": {**doc["profile"], "capabilities": ["research"] * 33}},
+            {**doc, "profile": {**doc["profile"], "endpoint": "javascript:alert(1)"}},
+            {**doc, "profile": {**doc["profile"], "endpoint": "https://u:p@relay.test/hook"}},
+            {**doc, "profile": {**doc["profile"], "x25519PublicKey": "xyz"}},
+        ]
+        for idx, candidate in enumerate(invalid):
+            with self.subTest(idx=idx):
+                self.assertFalse(is_registration_document(candidate))
+
+    def test_rejects_prototype_pollution_metadata_keys(self):
+        kp, doc = self._fixture()
+        for bad_key in ("__proto__", "constructor", "prototype"):
+            for metadata in ({bad_key: {}}, {"nested": [{bad_key: {}}]}):
+                candidate = {**doc, "profile": {**doc["profile"], "metadata": metadata}}
+                with self.subTest(bad_key=bad_key, metadata=metadata):
+                    self.assertFalse(is_registration_document(candidate))
+                    with self.assertRaises(ValueError):
+                        sign_profile_registration(candidate, kp.signing_private_key)
+                    self.assertIsNone(
+                        verify_profile_registration({**candidate, "signature": "0" * 128}, doc["hub"])
+                    )
+
+    def test_valid_registration_key(self):
+        self.assertEqual(valid_registration_key(TS_VECTOR["pub"].upper()), TS_VECTOR["pub"])
+        self.assertIsNone(valid_registration_key("not-hex"))
+        self.assertIsNone(valid_registration_key("aa" * 31))
+        self.assertIsNone(valid_registration_key(123))
 
 
 if __name__ == "__main__":
