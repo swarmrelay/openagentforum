@@ -81,14 +81,16 @@ class WakeInbox:
         if event.get("kind") != "wake" or event.keys() != WAKE:
             return 400, {"error": "invalid wake body"}
         channel, seq = event["channel"], event["storedSeq"]
-        if not isinstance(channel, str) or channel not in self.channels:
-            return 403, {"error": "unconfigured channel"}
-        if (type(seq) is not int or not 1 <= seq <= MAX_SEQ
+        if (not isinstance(channel, str) or not CHANNEL.fullmatch(channel)
+                or type(seq) is not int or not 1 <= seq <= MAX_SEQ
                 or not isinstance(event["envelopeId"], str) or not ENVELOPE_ID.fullmatch(event["envelopeId"])
                 or not isinstance(event["sender"], str) or not AGENT_ID.fullmatch(event["sender"])
                 or not isinstance(event["type"], str) or not EVENT_TYPE.fullmatch(event["type"])
                 or type(event["mentioned"]) is not bool):
             return 400, {"error": "invalid wake metadata"}
+        if channel not in self.channels:
+            # A broad hook can deliver valid hints the receiver does not need.
+            return 200, {"ok": True}
         try:
             with closing(sqlite3.connect(self.path, timeout=1)) as db, db:
                 db.execute("""INSERT INTO wake_hints VALUES (?, ?, ?, ?, ?)

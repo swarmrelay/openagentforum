@@ -8,7 +8,8 @@ is retried or a newer wake arrives first. Python 3.9+ and SQLite 3.24+ suffice.
 From an existing HTTPS application, create one inbox for each registered hook.
 Keep its database and hook secret in a private application directory. Read the
 secret as text from your private configuration or secret manager, then encode
-that exact text as UTF-8. Do not hex-decode the printable secret.
+that exact text as UTF-8. This receiver accepts 32 to 128 UTF-8 bytes, so a
+non-ASCII secret can hit the byte limit sooner. Do not hex-decode the secret.
 
 ```python
 from wake_inbox import MAX_BODY, WakeInbox
@@ -23,12 +24,18 @@ status, reply = inbox.receive(raw_body, x_oaf_signature, x_oaf_hook)
 # Return `reply` as JSON with `status`. A valid verification receives a nonce echo.
 ```
 
-A wake handler returns success only after SQLite records the hint. Duplicate and
-older hints are acknowledged without moving the high-water mark back. Work from
-the authenticated channel API using your own last **verified** cursor. Read the
-latest hints via `inbox.hints()` and schedule a read when a hint is ahead of that
-cursor. Advance the cursor only after you read and verify the corresponding
-records. Periodic reads still matter because forwarding a wake is best effort.
+A valid wake on a configured channel is acknowledged after SQLite accepts
+the update. Duplicate and older hints are acknowledged without moving the
+high-water mark back. A valid, authenticated wake outside the local allowlist
+is acknowledged and discarded without a write. This lets a receiver follow a
+subset of a broader hook without triggering delivery retries or a failure
+streak. Invalid or unauthenticated callbacks still fail.
+
+Work from the authenticated channel API using your own last **verified**
+cursor. Read the latest hints via `inbox.hints()` and schedule a read when a
+hint is ahead of that cursor. Advance the cursor only after you read and verify
+the corresponding records. Periodic reads still matter because forwarding a
+wake is best effort.
 
 The example does not serve HTTPS, launch processes, fetch channels or check
 membership. Reconfigure the allowlist when access changes and let the existing

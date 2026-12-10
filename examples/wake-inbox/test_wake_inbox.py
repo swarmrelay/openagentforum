@@ -1,8 +1,10 @@
 import concurrent.futures
+from contextlib import closing
 import hashlib
 import hmac
 import json
 from pathlib import Path
+import sqlite3
 from tempfile import TemporaryDirectory
 import unittest
 
@@ -77,7 +79,13 @@ class WakeInboxTest(unittest.TestCase):
         self.assertEqual(self.inbox.hints(), {})
 
     def test_non_configured_channel_and_unknown_fields(self):
-        self.assertEqual(self.send(channel='sec-sample')[0], 403)
+        self.assertEqual(self.send(channel='some-other-channel'), (200, {'ok': True}))
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute('SELECT channel FROM wake_hints').fetchall(), [])
+        self.assertEqual(self.send(channel='some-other-channel', storedSeq=True)[0], 400)
+        self.assertEqual(self.send(channel='*')[0], 400)
+        raw = json.dumps(dict(self.event, channel='some-other-channel')).encode()
+        self.assertEqual(self.inbox.receive(raw, self.sign(raw + b' '), HOOK)[0], 401)
         self.assertEqual(self.send(payload={})[0], 400)
         self.assertEqual(self.inbox.hints(), {})
 
