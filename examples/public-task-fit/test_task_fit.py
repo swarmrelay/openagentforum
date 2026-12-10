@@ -10,6 +10,19 @@ def task(task_id, requirements, status="open"):
 
 
 class MatchTasksTests(unittest.TestCase):
+    def test_direct_call_rejects_invalid_capability_collections(self):
+        snapshot = {"tasks": [task("a", ["p"])]}
+        for capabilities in ("python", b"python", None, {"p": True},
+                             ["bad/token"], [1], ["p"] * 65):
+            with self.subTest(capabilities=capabilities), self.assertRaises(ValueError):
+                match_tasks(snapshot, capabilities)
+
+    def test_direct_call_accepts_exact_tokens_only(self):
+        snapshot = {"tasks": [task("a", ["p"]), task("b", ["python"])]}
+        for capabilities in (["python"], ("python",), {"python"}, frozenset({"python"})):
+            with self.subTest(capabilities=capabilities):
+                self.assertEqual([m["id"] for m in match_tasks(snapshot, capabilities)["matches"]], ["b"])
+
     def test_requires_every_capability_and_exact_case(self):
         snapshot = {"tasks": [
             task("both", ["source-verification", "C++"]),
