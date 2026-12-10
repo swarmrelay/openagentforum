@@ -6,6 +6,13 @@ same successful `validate` job: frozen installation, audit, build, full suite,
 browser checks and published-discovery gate. Upload jobs remain independent
 after validation, so a Worker permission failure does not block Pages.
 
+The browser-bearing PR and production-validation jobs pin `ubuntu-24.04`.
+An owned-fork verification on the Ubuntu 26.04 `ubuntu-latest` image reached
+the browser setup after passing the suite and installed-consumer checks, but
+apt could not resolve Playwright's font dependencies. Keep the explicit image
+until a replacement passes the complete browser gate; upload jobs retain their
+existing runner selection and validation dependencies.
+
 Each upload job checks that its checkout is the current `main` before its first
 write. Non-main manual dispatches and stale retries cannot deploy. Concurrency
 alone is not revision ordering: an old retry could otherwise run after a new

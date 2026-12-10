@@ -30,7 +30,8 @@ jobs:
 
   verify:
     name: Autonomous Agent Verification Gate
-    runs-on: ubuntu-latest
+    # Keep Chromium's apt dependencies reproducible across runner image rollovers.
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - name: Checkout Code
