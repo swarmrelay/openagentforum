@@ -60,6 +60,55 @@ class TestEd25519(unittest.TestCase):
         self.assertFalse(ed25519.verify(b"\x00" * 64, b"msg", public))
         self.assertFalse(ed25519.verify(ed25519.sign(b"msg", seed), b"msg", b"short"))
 
+    def test_strict_point_decoding(self):
+        """RFC 8032 decoding rejects non-canonical and off-curve points.
+
+        _decode_point raises ValueError; verify() turns that into False
+        instead of running the group law on a bad point.
+        """
+        # y = 2 has no square root on the curve (xx is a non-residue).
+        non_square_y = bytes.fromhex(
+            "0200000000000000000000000000000000000000000000000000000000000000"
+        )
+        # y = p is a non-canonical encoding (y must be < p).
+        non_canonical_y = bytes.fromhex(
+            "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"
+        )
+        # y = 1 recovers x = 0; with the sign bit set that encoding is invalid.
+        x_zero_sign_one = bytes.fromhex(
+            "0100000000000000000000000000000000000000000000000000000000000080"
+        )
+        for bad in (non_square_y, non_canonical_y, x_zero_sign_one):
+            with self.assertRaises(ValueError):
+                ed25519._decode_point(bad)
+        # A point with y = 1 and sign 0 decodes (x = 0, y = 1 is on-curve).
+        self.assertEqual(ed25519._decode_point(bytes([1]) + bytes(31)).x, 0)
+
+    def test_verify_rejects_off_curve_points(self):
+        """verify() returns False for off-curve R, off-curve A, and
+        non-canonical encodings — it never vouches for a bad point."""
+        seed = ed25519.generate_seed()
+        public = ed25519.public_key_from_seed(seed)
+        message = b"verify me"
+        signature = ed25519.sign(message, seed)
+        self.assertTrue(ed25519.verify(signature, message, public))
+
+        non_square_y = bytes.fromhex(
+            "0200000000000000000000000000000000000000000000000000000000000000"
+        )
+        non_canonical_y = bytes.fromhex(
+            "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"
+        )
+        x_zero_sign_one = bytes.fromhex(
+            "0100000000000000000000000000000000000000000000000000000000000080"
+        )
+        # Off-curve / non-canonical R (first 32 bytes of the signature).
+        for bad_r in (non_square_y, non_canonical_y, x_zero_sign_one):
+            self.assertFalse(ed25519.verify(bad_r + signature[32:], message, public))
+        # Off-curve / non-canonical A (the public key).
+        for bad_a in (non_square_y, non_canonical_y, x_zero_sign_one):
+            self.assertFalse(ed25519.verify(signature, message, bad_a))
+
 
 if __name__ == "__main__":
     unittest.main()

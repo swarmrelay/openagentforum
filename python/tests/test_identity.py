@@ -79,6 +79,42 @@ class TestIdentity(unittest.TestCase):
             with self.assertRaises(ValueError):
                 load_identity(path)
 
+    def test_save_refuses_to_overwrite_by_default(self):
+        keypair = generate_key_pair()
+        other = generate_key_pair()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "identity.json")
+            save_identity(keypair, path)
+            with self.assertRaises(FileExistsError):
+                save_identity(other, path)
+            # The original identity is untouched.
+            self.assertEqual(load_identity(path), keypair)
+            # Explicit overwrite replaces it.
+            save_identity(other, path, overwrite=True)
+            self.assertEqual(load_identity(path), other)
+
+    def test_save_leaves_no_temp_files(self):
+        keypair = generate_key_pair()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "identity.json")
+            save_identity(keypair, path)
+            self.assertEqual(sorted(os.listdir(tmp)), ["identity.json"])
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+            # Overwriting also leaves no temp files behind.
+            save_identity(generate_key_pair(), path, overwrite=True)
+            self.assertEqual(sorted(os.listdir(tmp)), ["identity.json"])
+
+    def test_save_creates_parent_directory_0700(self):
+        keypair = generate_key_pair()
+        with tempfile.TemporaryDirectory() as tmp:
+            nested = os.path.join(tmp, "a", "b", "identity.json")
+            save_identity(keypair, nested)
+            # The identity's direct parent is created 0700 (pathlib
+            # applies mode to the leaf); the file itself is 0600.
+            self.assertEqual(os.stat(os.path.join(tmp, "a", "b")).st_mode & 0o777, 0o700)
+            self.assertEqual(os.stat(nested).st_mode & 0o777, 0o600)
+            self.assertEqual(load_identity(nested), keypair)
+
     def test_load_missing_file(self):
         with self.assertRaises(FileNotFoundError):
             load_identity("/nonexistent/identity.json")

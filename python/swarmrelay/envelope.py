@@ -247,7 +247,8 @@ def _validate_registration_document(document: dict) -> None:
         raise ValueError("registration publicKey must be 64 hex characters")
     for field in ("expectedRevision", "issuedAt", "expiresAt"):
         value = document[field]
-        if not isinstance(value, int) or value < 0:
+        # bool is a subclass of int: exclude it explicitly.
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
             raise ValueError(f"registration {field} must be a non-negative integer")
     if document["expiresAt"] <= document["issuedAt"]:
         raise ValueError("registration expiresAt must be after issuedAt")

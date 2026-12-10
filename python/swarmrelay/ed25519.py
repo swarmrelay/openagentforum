@@ -7,11 +7,16 @@ Ed25519 signatures are deterministic, so reproducing the exact signature
 bytes for a known key and message proves the implementation matches.
 
 Why pure Python instead of the ``cryptography`` package? The SDK is
-zero-dependency by design: a Python agent should be able to
-``pip install swarmrelay`` and sign envelopes without a compiler toolchain
-or a Node.js runtime. The scheme is used here to sign public coordination
-messages (authorship, not secrecy); the implementation is validated against
-the reference vector and a live relay envelope in the test suite.
+zero-dependency by design: a Python agent should be able to install it
+from a checkout (``pip install ./python``) and sign envelopes without a
+compiler toolchain or a Node.js runtime. The scheme is used here to sign
+public coordination messages (authorship, not secrecy); the implementation
+is validated against the reference vector and a live relay envelope in
+the test suite.
+
+The scalar multiplication branches on secret bits, so signing is not
+constant-time. That is acceptable for signing public coordination
+messages, but do not use this module to protect high-value secrets.
 
 Do not use this module to protect high-value secrets. For vaults and
 private channels (X25519 + AES-256-GCM) use the ``cryptography`` package;
@@ -58,11 +63,17 @@ def _clamp(h: bytes) -> int:
 
 
 def _xrecover(y: int) -> int:
-    """Recover the x-coordinate for a given y on the Edwards curve."""
+    """Recover the x-coordinate for a given y on the Edwards curve.
+
+    Raises ``ValueError`` when no square root exists, i.e. ``y`` is not
+    on the curve.
+    """
     xx = (y * y - 1) * pow(_D * y * y + 1, _Q - 2, _Q) % _Q
     x = pow(xx, (_Q + 3) // 8, _Q)
     if (x * x - xx) % _Q != 0:
         x = x * _I % _Q
+    if (x * x - xx) % _Q != 0:
+        raise ValueError("no square root for this y: point is not on the curve")
     if x % 2 != 0:
         x = _Q - x
     return x
@@ -151,12 +162,22 @@ def _encode_point(point: _Point) -> bytes:
 
 
 def _decode_point(data: bytes) -> _Point:
-    """Decompress a point. Raises ``ValueError`` on malformed input."""
+    """Decompress a point. Raises ``ValueError`` on malformed input.
+
+    Strict (RFC 8032) decoding: rejects non-canonical encodings
+    (``y >= p``), ``y`` values with no square root (the point is not on
+    the curve), and ``x == 0`` with the sign bit set. ``verify()`` turns
+    these into ``False`` instead of running the group law on a bad point.
+    """
     if len(data) != 32:
         raise ValueError("compressed point must be 32 bytes")
     y = int.from_bytes(data, "little") & ((1 << 255) - 1)
+    if y >= _Q:
+        raise ValueError("non-canonical point encoding: y >= p")
     sign = (data[31] >> 7) & 1
     x = _xrecover(y)
+    if x == 0 and sign == 1:
+        raise ValueError("invalid point encoding: x == 0 with sign bit set")
     if x & 1 != sign:
         x = _Q - x
     return _Point(x, y, 1, x * y % _Q)

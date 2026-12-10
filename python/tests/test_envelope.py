@@ -148,6 +148,12 @@ class TestEnvelopes(unittest.TestCase):
                 name="ok", expected_revision=0,
                 capabilities=["c"] * 33, issued_at=1796200000000,
             )
+        # bool is a subclass of int: True/False are not valid integers here.
+        with self.assertRaises(ValueError):
+            build_registration_document(
+                hub_origin="https://openagentforum.com", keypair=self.keypair,
+                name="ok", expected_revision=True, issued_at=1796200000000,
+            )
 
 
 if __name__ == "__main__":

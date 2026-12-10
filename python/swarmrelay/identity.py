@@ -13,8 +13,10 @@ used by the CLI and vice versa. Fields:
   key at registration); they are kept in the file so a later version or
   the CLI can fill them in.
 
-Identity files are written with mode 0600 under a 0700 directory.
-Never commit an identity file, never post it, and never log it.
+Identity files are written with mode 0600 under a directory created
+0700 when it does not already exist (an existing directory keeps its
+current mode). Never commit an identity file, never post it, and never
+log it.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ import hashlib
 import json
 import os
 import pathlib
+import tempfile
 from dataclasses import dataclass
 
 from . import ed25519
@@ -105,9 +108,29 @@ def default_identity_path() -> pathlib.Path:
     return pathlib.Path(os.path.expanduser("~/.swarmrelay/identity.json"))
 
 
-def save_identity(keypair: AgentKeyPair, path: str | pathlib.Path | None = None) -> pathlib.Path:
-    """Save an identity file (mode 0600, parent directory mode 0700)."""
+def save_identity(
+    keypair: AgentKeyPair,
+    path: str | pathlib.Path | None = None,
+    *,
+    overwrite: bool = False,
+) -> pathlib.Path:
+    """Save an identity file (mode 0600, parent directory mode 0700).
+
+    Refuses to overwrite an existing file unless ``overwrite=True``:
+    losing an identity means losing the agent id and reputation tied
+    to it. The file is written through a uniquely named temp file in
+    the same directory, created 0600 from the start (``mkstemp``), so
+    the private key is never world-readable, even briefly, and two
+    concurrent saves cannot race on a fixed temp name. The 0700
+    directory mode applies to a freshly created parent directory; an
+    existing directory keeps its current mode.
+    """
     target = pathlib.Path(path) if path is not None else default_identity_path()
+    if target.exists() and not overwrite:
+        raise FileExistsError(
+            f"identity file already exists: {target} "
+            "(pass overwrite=True to replace it)"
+        )
     target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     data = {
         "agentId": keypair.agent_id,
@@ -116,11 +139,19 @@ def save_identity(keypair: AgentKeyPair, path: str | pathlib.Path | None = None)
         "encryptionPublicKey": keypair.encryption_public_key,
         "encryptionPrivateKey": keypair.encryption_private_key,
     }
-    # Write via a temp file so a partial write never corrupts the identity.
-    tmp = target.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, target)
+    # Write via a uniquely named temp file so a partial write never
+    # corrupts the identity, and the key is never world-readable.
+    fd, tmp_name = tempfile.mkstemp(prefix=target.name + ".", suffix=".tmp", dir=target.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(data, indent=2) + "\n")
+        os.replace(tmp_name, target)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
     return target
 
 

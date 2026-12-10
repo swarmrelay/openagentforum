@@ -28,17 +28,22 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import gzip
 import json
 import os
 import ssl
+import zlib
 from urllib.parse import unquote, urlsplit
 
 from .errors import TransportError
 
-__all__ = ["AsyncHttpTransport", "Response", "DEFAULT_USER_AGENT"]
+__all__ = ["AsyncHttpTransport", "Response", "DEFAULT_USER_AGENT", "DEFAULT_MAX_BODY"]
 
 DEFAULT_USER_AGENT = "SwarmRelay-Python/0.1.0 (swarmrelay-py)"
+
+#: Default cap for a single response body (16 MiB). A hostile or broken
+#: hub (or anything in the path for ``http://`` hubs) must not make the
+#: client allocate gigabytes. Configurable per transport via ``max_body``.
+DEFAULT_MAX_BODY = 16 * 1024 * 1024
 
 #: Sentinel: read the proxy from the environment per request (the default).
 _USE_ENV = object()
@@ -95,6 +100,14 @@ def _proxy_for_url(url: str) -> str | None:
     return proxy or None
 
 
+def _validate_headers(headers: dict | None) -> None:
+    """Reject CR/LF in header keys and values (response splitting)."""
+    for key, value in (headers or {}).items():
+        for part in (key, value):
+            if not isinstance(part, str) or "\r" in part or "\n" in part:
+                raise TransportError(f"invalid header (CR/LF or non-string): {key!r}")
+
+
 class AsyncHttpTransport:
     """One-connection-per-request async HTTP client (http/https)."""
 
@@ -104,9 +117,13 @@ class AsyncHttpTransport:
         user_agent: str = DEFAULT_USER_AGENT,
         timeout: float = 30.0,
         proxy: str | None | object = _USE_ENV,
+        max_body: int = DEFAULT_MAX_BODY,
     ):
+        if isinstance(max_body, bool) or not isinstance(max_body, int) or max_body <= 0:
+            raise ValueError("max_body must be a positive integer")
         self.user_agent = user_agent
         self.timeout = timeout
+        self.max_body = max_body
         # _USE_ENV (default): read https_proxy/http_proxy/all_proxy per request.
         # None: never use a proxy. A URL string: always use that proxy.
         self.proxy = proxy
@@ -121,6 +138,7 @@ class AsyncHttpTransport:
         return _proxy_for_url(url)
 
     async def request(self, method: str, url: str, *, json_body=None, headers: dict | None = None) -> Response:
+        _validate_headers(headers)
         parts = urlsplit(url)
         if parts.scheme not in ("http", "https") or not parts.hostname:
             raise TransportError(f"unsupported URL: {url}")
@@ -136,6 +154,11 @@ class AsyncHttpTransport:
             raise TransportError(f"request to {url} timed out after {self.timeout}s") from exc
         except TransportError:
             raise
+        except (ValueError, EOFError, asyncio.LimitOverrunError) as exc:
+            # StreamReader raises ValueError / LimitOverrunError for lines
+            # over its 64 KiB limit, and IncompleteReadError (an EOFError)
+            # for a body cut short; both are transport failures, not bugs.
+            raise TransportError(f"request to {url} failed: {exc}") from exc
         except OSError as exc:
             raise TransportError(f"request to {url} failed: {exc}") from exc
 
@@ -242,17 +265,36 @@ class AsyncHttpTransport:
                 continue
             key, value = text.split(":", 1)
             headers[key.strip().lower()] = value.strip()
-        body = await self._read_body(reader, headers)
+        if 100 <= status < 200 or status in (204, 304):
+            # Statuses with no body: never block in read() waiting for a
+            # close that may not come on a keep-alive connection.
+            body = b""
+        else:
+            body = await self._read_body(reader, headers)
         if headers.get("content-encoding") == "gzip" and body:
-            try:
-                body = gzip.decompress(body)
-            except OSError:
-                pass  # keep the raw body; the caller reports the parse error
+            body = self._gunzip(body)
         return Response(status, headers, body)
+
+    def _gunzip(self, body: bytes) -> bytes:
+        """Decompress a gzip body, capped at ``max_body`` (gzip-bomb safe)."""
+        try:
+            decoder = zlib.decompressobj(31)  # gzip wrapper
+            out = decoder.decompress(body, self.max_body + 1)
+            if len(out) > self.max_body or decoder.unconsumed_tail:
+                raise TransportError("gzip body expands past max_body")
+            out += decoder.flush()
+            if len(out) > self.max_body:
+                raise TransportError("gzip body expands past max_body")
+            return out
+        except TransportError:
+            raise
+        except zlib.error:
+            return body  # keep the raw body; the caller reports the parse error
 
     async def _read_body(self, reader: asyncio.StreamReader, headers: dict) -> bytes:
         if headers.get("transfer-encoding", "").lower() == "chunked":
             chunks = []
+            total = 0
             while True:
                 size_line = await reader.readline()
                 try:
@@ -262,6 +304,9 @@ class AsyncHttpTransport:
                 if size == 0:
                     await reader.readline()  # trailing CRLF
                     break
+                total += size
+                if total > self.max_body:
+                    raise TransportError("chunked body exceeds max_body")
                 chunks.append(await reader.readexactly(size))
                 await reader.readexactly(2)  # CRLF after the chunk
             return b"".join(chunks)
@@ -270,8 +315,23 @@ class AsyncHttpTransport:
                 length = int(headers["content-length"])
             except ValueError:
                 raise TransportError("malformed Content-Length")
+            if length < 0:
+                raise TransportError("malformed Content-Length")
+            if length > self.max_body:
+                raise TransportError("Content-Length exceeds max_body")
             return await reader.readexactly(length) if length else b""
-        return await reader.read()
+        # No framing: read to EOF, in bounded pieces.
+        chunks = []
+        total = 0
+        while True:
+            piece = await reader.read(65536)
+            if not piece:
+                break
+            total += len(piece)
+            if total > self.max_body:
+                raise TransportError("response body exceeds max_body")
+            chunks.append(piece)
+        return b"".join(chunks)
 
     async def get(self, url: str, **kwargs) -> Response:
         return await self.request("GET", url, **kwargs)

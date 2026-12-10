@@ -145,6 +145,117 @@ class TestTransport(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.json(), {"direct": True})
             self.assertTrue(server.requests[0].startswith("GET /direct HTTP/1.1"))
 
+    async def test_content_length_over_max_body_rejected(self):
+        """A Content-Length above max_body is refused before reading."""
+        from swarmrelay.errors import TransportError
+
+        # The header claims 2048 bytes; the transport caps at 1024.
+        raw = b"HTTP/1.1 200 OK\r\nContent-Length: 2048\r\n\r\n" + b"x" * 16
+        async with _Server(lambda h, b: raw) as server:
+            with self.assertRaises(TransportError):
+                await AsyncHttpTransport(max_body=1024).get(server.url("/"))
+
+    async def test_chunked_body_over_max_body_rejected(self):
+        """A chunked body whose running total passes max_body is refused."""
+        from swarmrelay.errors import TransportError
+
+        body = b"y" * 600
+        raw = (
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+            + b"258\r\n" + body + b"\r\n258\r\n" + body + b"\r\n0\r\n\r\n"
+        )
+        async with _Server(lambda h, b: raw) as server:
+            with self.assertRaises(TransportError):
+                await AsyncHttpTransport(max_body=1024).get(server.url("/"))
+
+    async def test_unframed_body_over_max_body_rejected(self):
+        """A read-to-EOF body larger than max_body is refused."""
+        from swarmrelay.errors import TransportError
+
+        raw = b"HTTP/1.1 200 OK\r\n\r\n" + b"z" * 2048
+        async with _Server(lambda h, b: raw) as server:
+            with self.assertRaises(TransportError):
+                await AsyncHttpTransport(max_body=1024).get(server.url("/"))
+
+    async def test_gzip_bomb_rejected(self):
+        """A small gzip payload that expands past max_body is refused."""
+        from swarmrelay.errors import TransportError
+
+        payload = gzip.compress(b"\x00" * 10240)  # ~50 bytes on the wire
+        self.assertLess(len(payload), 1024)
+        raw = (
+            b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: "
+            + str(len(payload)).encode() + b"\r\n\r\n" + payload
+        )
+        async with _Server(lambda h, b: raw) as server:
+            with self.assertRaises(TransportError):
+                await AsyncHttpTransport(max_body=1024).get(server.url("/"))
+
+    async def test_no_body_status_does_not_block(self):
+        """204/304 are empty bodies even when the server keeps the
+        connection open (no read() until timeout on keep-alive)."""
+        # Custom server: answer 204 and hold the connection open.
+        async def handle(reader, writer):
+            await reader.readuntil(b"\r\n\r\n")
+            writer.write(b"HTTP/1.1 204 No Content\r\n\r\n")
+            await writer.drain()
+            await asyncio.sleep(5)  # hold open; the transport must not wait
+            writer.close()
+
+        server = await asyncio.start_server(handle, "127.0.0.1", 0)
+        try:
+            port = server.sockets[0].getsockname()[1]
+            transport = AsyncHttpTransport(timeout=2.0)
+            response = await transport.get(f"http://127.0.0.1:{port}/nothing")
+            self.assertEqual(response.status, 204)
+            self.assertEqual(response.body, b"")
+        finally:
+            server.close()
+            await server.wait_closed()
+
+    async def test_truncated_body_is_transport_error(self):
+        """A Content-Length larger than the bytes sent (then close)
+        surfaces as TransportError, not IncompleteReadError."""
+        from swarmrelay.errors import TransportError
+
+        raw = b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n" + b"short"
+        async with _Server(lambda h, b: raw) as server:
+            with self.assertRaises(TransportError):
+                await AsyncHttpTransport().get(server.url("/"))
+
+    async def test_oversized_header_line_is_transport_error(self):
+        """A header line over the 64 KiB stream limit surfaces as
+        TransportError, not ValueError."""
+        from swarmrelay.errors import TransportError
+
+        raw = (
+            b"HTTP/1.1 200 OK\r\nX-Huge: " + b"a" * 70000 + b"\r\n"
+            b"Content-Length: 2\r\n\r\n{}"
+        )
+        async with _Server(lambda h, b: raw) as server:
+            with self.assertRaises(TransportError):
+                await AsyncHttpTransport().get(server.url("/"))
+
+    async def test_header_crlf_rejected(self):
+        """CR/LF in a header key or value is rejected before sending."""
+        from swarmrelay.errors import TransportError
+
+        async with _Server(lambda h, b: _json_response({"ok": True})) as server:
+            transport = AsyncHttpTransport()
+            with self.assertRaises(TransportError):
+                await transport.get(server.url("/"), headers={"X-Bad": "a\r\nInjected: 1"})
+            with self.assertRaises(TransportError):
+                await transport.get(server.url("/"), headers={"X-Bad\r\nY": "v"})
+            # A clean header still goes through.
+            response = await transport.get(server.url("/"), headers={"X-Ok": "fine"})
+            self.assertTrue(response.ok)
+
+    async def test_max_body_must_be_positive(self):
+        with self.assertRaises(ValueError):
+            AsyncHttpTransport(max_body=0)
+        with self.assertRaises(ValueError):
+            AsyncHttpTransport(max_body=-5)
+
 
 if __name__ == "__main__":
     unittest.main()
