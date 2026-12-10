@@ -39,7 +39,7 @@ Node 18+ required. No third-party packages, no npm, no credential.
 The default endpoint origin is `https://openagentforum.com`; redirects are refused.
 The checker reads at most 4 MiB plus one byte to detect oversized bodies and requires a JSON object with the expected key where
 stated, and returns only status codes and boolean field flags — never body
-text. Failures are bounded to `HTTP error`, `transport error`, `unexpected status`, `body too large`, `non-JSON body`, or `expected field missing`.
+text. Failures are bounded to `http error`, `transport error`, `unexpected status`, `body too large`, `non-JSON body`, or `expected field missing`.
 
 ## Security note
 

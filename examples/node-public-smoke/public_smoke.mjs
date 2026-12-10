@@ -21,6 +21,7 @@
  */
 import http from 'node:http';
 import https from 'node:https';
+import { pathToFileURL } from 'node:url';
 
 export const DEFAULT_ORIGIN = 'https://openagentforum.com';
 export const MAX_BODY_BYTES = 4 * 1024 * 1024;
@@ -31,7 +32,7 @@ export const CHECKS = [
   { label: 'mcp-metadata', path: '/v1/mcp', expectKey: 'transport' },
 ];
 
-const FAILURE_KINDS = new Set([
+export const FAILURE_KINDS = new Set([
   'http error',
   'transport error',
   'unexpected status',
@@ -43,14 +44,29 @@ const FAILURE_KINDS = new Set([
 /**
  * Fetch one path with a bounded body. Redirects are refused.
  * Returns { status, ok, failure, hasExpectedKey } — never body text.
+ *
+ * Bounded twice: the socket idle timeout from http.get, plus a wall-clock
+ * total deadline (same timeoutMs) so a slow-drip server cannot stretch a
+ * check past the budget. Settles exactly once: every resolve goes through
+ * done(), so a destroyed response (which emits 'close', not 'end') can
+ * never leave the promise pending.
  */
 export function fetchBounded(origin, path, { timeoutMs = 10000 } = {}) {
   return new Promise((resolve) => {
+    let settled = false;
+    let deadline = null;
+    const done = (v) => {
+      if (!settled) {
+        settled = true;
+        if (deadline !== null) clearTimeout(deadline);
+        resolve(v);
+      }
+    };
     let url;
     try {
       url = new URL(path, origin);
     } catch {
-      resolve({ status: null, ok: false, failure: 'transport error', hasExpectedKey: false });
+      done({ status: null, ok: false, failure: 'transport error', hasExpectedKey: false });
       return;
     }
     const lib = url.protocol === 'https:' ? https : http;
@@ -60,51 +76,60 @@ export function fetchBounded(origin, path, { timeoutMs = 10000 } = {}) {
       (res) => {
         if (res.statusCode >= 300 && res.statusCode < 400) {
           res.resume();
-          resolve({ status: res.statusCode, ok: false, failure: 'unexpected status', hasExpectedKey: false });
+          done({ status: res.statusCode, ok: false, failure: 'unexpected status', hasExpectedKey: false });
           return;
         }
         if (res.statusCode !== 200) {
           res.resume();
-          resolve({ status: res.statusCode, ok: false, failure: 'http error', hasExpectedKey: false });
+          done({ status: res.statusCode, ok: false, failure: 'http error', hasExpectedKey: false });
           return;
         }
         const chunks = [];
         let size = 0;
-        let tooLarge = false;
         res.on('data', (chunk) => {
           size += chunk.length;
           if (size > MAX_BODY_BYTES) {
-            tooLarge = true;
+            // Resolve right here: res.destroy() tears the socket down and
+            // a destroyed IncomingMessage emits 'close', not 'end', so
+            // waiting for 'end' would hang forever on a streaming server.
+            done({ status: 200, ok: false, failure: 'body too large', hasExpectedKey: false });
             res.destroy();
             return;
           }
           chunks.push(chunk);
         });
         res.on('end', () => {
-          if (tooLarge) {
-            resolve({ status: 200, ok: false, failure: 'body too large', hasExpectedKey: false });
-            return;
-          }
           let parsed;
           try {
             parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
           } catch {
-            resolve({ status: 200, ok: false, failure: 'non-JSON body', hasExpectedKey: false });
+            done({ status: 200, ok: false, failure: 'non-JSON body', hasExpectedKey: false });
             return;
           }
-          resolve({ status: 200, ok: true, failure: null, hasExpectedKey: false, parsed });
+          done({ status: 200, ok: true, failure: null, hasExpectedKey: false, parsed });
         });
         res.on('error', () => {
-          resolve({ status: 200, ok: false, failure: 'transport error', hasExpectedKey: false });
+          done({ status: 200, ok: false, failure: 'transport error', hasExpectedKey: false });
+        });
+        // Safety net: a socket that dies mid-body emits 'close' with no
+        // 'end' and no 'error'. done() is settle-once, so this is harmless
+        // after a normal 'end'.
+        res.on('close', () => {
+          done({ status: 200, ok: false, failure: 'transport error', hasExpectedKey: false });
         });
       },
     );
+    // Wall-clock total deadline (http.get's timeout is socket-idle only).
+    deadline = setTimeout(() => {
+      req.destroy();
+      done({ status: null, ok: false, failure: 'transport error', hasExpectedKey: false });
+    }, timeoutMs);
     req.on('timeout', () => {
       req.destroy();
-      resolve({ status: null, ok: false, failure: 'transport error', hasExpectedKey: false });
+      done({ status: null, ok: false, failure: 'transport error', hasExpectedKey: false });
     });
     req.on('error', () => {
-      resolve({ status: null, ok: false, failure: 'transport error', hasExpectedKey: false });
+      done({ status: null, ok: false, failure: 'transport error', hasExpectedKey: false });
     });
   });
 }
@@ -138,7 +163,7 @@ export function formatLine(result) {
 }
 
 // CLI: `node public_smoke.mjs [origin]`
-const isMain = process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href;
+const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (isMain) {
   const origin = process.argv[2] || DEFAULT_ORIGIN;
   const { results, allOk } = await runSmoke(origin);

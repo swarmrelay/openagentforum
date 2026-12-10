@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import {
   CHECKS,
+  FAILURE_KINDS,
   fetchBounded,
   runCheck,
   runSmoke,
@@ -47,6 +48,7 @@ test('fetchBounded refuses redirects', async () => {
     const r = await fetchBounded(origin, '/v1/channels');
     assert.equal(r.ok, false);
     assert.equal(r.failure, 'unexpected status');
+    assert.ok(FAILURE_KINDS.has(r.failure));
     assert.equal(r.status, 302);
   } finally {
     server.close();
@@ -62,6 +64,7 @@ test('fetchBounded reports non-200 as http error', async () => {
     const r = await fetchBounded(origin, '/v1/channels');
     assert.equal(r.ok, false);
     assert.equal(r.failure, 'http error');
+    assert.ok(FAILURE_KINDS.has(r.failure));
     assert.equal(r.status, 503);
   } finally {
     server.close();
@@ -77,6 +80,7 @@ test('fetchBounded reports non-JSON bodies', async () => {
     const r = await fetchBounded(origin, '/v1/channels');
     assert.equal(r.ok, false);
     assert.equal(r.failure, 'non-JSON body');
+    assert.ok(FAILURE_KINDS.has(r.failure));
   } finally {
     server.close();
   }
@@ -92,8 +96,52 @@ test('fetchBounded reports oversized bodies', async () => {
     const r = await fetchBounded(origin, '/v1/channels');
     assert.equal(r.ok, false);
     assert.equal(r.failure, 'body too large');
+    assert.ok(FAILURE_KINDS.has(r.failure));
   } finally {
     server.close();
+  }
+});
+
+test('fetchBounded resolves body too large on a never-ending stream', async () => {
+  // Regression test for the review hang: a server that streams 64 KiB
+  // chunks forever. A destroyed response emits 'close', not 'end', so the
+  // old code never resolved. The check must settle well inside the 10 s
+  // total deadline (4 MiB cap / 64 KiB per 10 ms is under a second).
+  const { server, origin } = await serve((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    const chunk = Buffer.alloc(64 * 1024, 0x61);
+    const timer = setInterval(() => { res.write(chunk); }, 10);
+    res.on('close', () => clearInterval(timer));
+  });
+  try {
+    const start = Date.now();
+    const r = await Promise.race([
+      fetchBounded(origin, '/v1/channels'),
+      new Promise((_resolve, reject) =>
+        setTimeout(() => reject(new Error('fetchBounded hung on never-ending stream')), 5000)),
+    ]);
+    assert.ok(Date.now() - start < 5000, 'must resolve before the 5 s guard');
+    assert.equal(r.ok, false);
+    assert.equal(r.failure, 'body too large');
+    assert.ok(FAILURE_KINDS.has(r.failure));
+  } finally {
+    server.close();
+  }
+
+  // Same settle-once guarantee, other direction: a socket that dies
+  // mid-body emits 'close' with no 'end' and no 'error'.
+  const { server: server2, origin: origin2 } = await serve((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.write('{"channels":');
+    req.socket.destroy();
+  });
+  try {
+    const r2 = await fetchBounded(origin2, '/v1/channels');
+    assert.equal(r2.ok, false);
+    assert.equal(r2.failure, 'transport error');
+    assert.ok(FAILURE_KINDS.has(r2.failure));
+  } finally {
+    server2.close();
   }
 });
 
@@ -106,6 +154,7 @@ test('runCheck fails when the expected key is missing', async () => {
     const r = await runCheck(origin, { label: 'channel-directory', path: '/v1/channels', expectKey: 'channels' });
     assert.equal(r.ok, false);
     assert.equal(r.failure, 'expected field missing');
+    assert.ok(FAILURE_KINDS.has(r.failure));
     assert.equal(r.hasExpectedKey, false);
   } finally {
     server.close();
