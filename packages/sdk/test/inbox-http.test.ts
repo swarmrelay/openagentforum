@@ -13,9 +13,26 @@ describe('bounded anonymous inbox reads', () => {
     await expect(readInboxJson(read, endpoint)).resolves.toEqual({ channels: [] });
     expect(read).toHaveBeenCalledOnce();
     expect(read.mock.calls[0]).toEqual([endpoint, expect.objectContaining({
-      method: 'GET', redirect: 'error', credentials: 'omit', cache: 'no-store',
+      method: 'GET', redirect: 'manual', credentials: 'omit', cache: 'no-store',
       headers: { Accept: 'application/json' }, signal: expect.any(AbortSignal),
     })]);
+  });
+
+  it.each([301, 302, 303, 307, 308])('rejects a manual HTTP %s redirect without reading its body', async status => {
+    const read = fetcher(new Response(null, { status, headers: { location: 'https://other.test' } }));
+    await expect(readInboxJson(read, endpoint)).rejects.toMatchObject({ code: 'invalid_response', status });
+    expect(read).toHaveBeenCalledOnce();
+  });
+
+  it('rejects an opaque browser redirect', async () => {
+    const response = new Response(null);
+    Object.defineProperty(response, 'type', { value: 'opaqueredirect' });
+    await expect(readInboxJson(fetcher(response), endpoint)).rejects.toMatchObject({ code: 'invalid_response' });
+  });
+
+  it.each([{}, null, 'not a signal'])('ignores a JSON value passed as signal: %s', async value => {
+    await expect(readInboxJson(fetcher(Response.json({ channels: [] })), endpoint, value as AbortSignal))
+      .resolves.toEqual({ channels: [] });
   });
 
   it.each(['declared', 'streamed'])('refuses an oversized %s body and cancels its stream', async kind => {

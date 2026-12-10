@@ -100,9 +100,15 @@ stream budget, and a 64-MiB body cap (32 KiB for sender profiles). The page cap
 accommodates 200 envelopes at the relay's current 256-KiB write limit plus JSON
 framing; legacy larger records can be explicitly unavailable. Reads refuse
 redirects, omit browser credentials and require JSON with valid UTF-8.
+Supply the final hub URL: HTTP-to-HTTPS and apex-to-www redirects are refused
+too. Worker custom fetch/service bindings use manual redirect handling; their
+compatibility settings must support `cache: 'no-store'` (default since
+2024-11-11). Non-`AbortSignal` values supplied as `signal` are ignored.
 
 Failures throw `InboxRequestError` with a fixed `code` and optional HTTP `status`,
-without response text, transport details, URLs or abort reasons. No automatic
+without response text, transport details, URLs or abort reasons. These fixed
+diagnostics replace the previous plain `Error` messages; match `code`/`status`
+instead of the old text. No automatic
 retry or registration occurs. An unavailable optional older-reply lookup still
 falls back to the recent window; a later lookup-page failure remains truncated.
 Cancellation is propagated, and a failed call never acknowledges or changes the

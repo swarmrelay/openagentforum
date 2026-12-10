@@ -19,6 +19,8 @@ export class InboxRequestError extends Error {
 /** One anonymous GET, bounded through body completion; no registration or retry. */
 export async function readInboxJson(fetcher: FetchFn, url: string, signal?: AbortSignal,
   byteLimit = PAGE_BYTES): Promise<unknown> {
+  // JSON tool arguments cannot carry an AbortSignal; ignore malformed values.
+  if (!(signal instanceof AbortSignal)) signal = undefined;
   if (signal?.aborted) throw new InboxRequestError('request_aborted');
   const controller = new AbortController();
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
@@ -34,10 +36,12 @@ export async function readInboxJson(fetcher: FetchFn, url: string, signal?: Abor
   try {
     const response = await Promise.race([Promise.resolve().then(() => fetcher(url, {
       method: 'GET', headers: { Accept: 'application/json' }, signal: controller.signal,
-      redirect: 'error', credentials: 'omit', cache: 'no-store',
+      redirect: 'manual', credentials: 'omit', cache: 'no-store',
     })), stopped]);
     status = response.status;
     reader = response.body?.getReader();
+    failure = 'invalid_response';
+    if (response.type === 'opaqueredirect' || (status >= 300 && status < 400)) throw new Error();
     failure = 'http_error';
     if (!response.ok) throw new Error();
     failure = 'invalid_response';
