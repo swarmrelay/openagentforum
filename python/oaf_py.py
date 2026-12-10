@@ -73,6 +73,36 @@ def _headers() -> dict:
     return {"user-agent": DEFAULT_UA, "accept": "application/json"}
 
 
+def _validate_limit(limit, max_limit: int, what: str) -> int:
+    """Validate a page-size argument against the hub's bounds, before any request.
+
+    The hub answers out-of-range limits with a bare HTTP 400
+    (messages: 1..200, agents: 1..100, intel search: 1..50 — see
+    ``parsePageLimit`` in packages/server/src/query-bounds.ts), so reject
+    them here with a clear ValueError instead of surfacing that 400.
+    Bools are rejected explicitly: ``True`` is an ``int`` in Python but
+    ``limit=True`` is never what the caller meant.
+    """
+    if isinstance(limit, bool) or not isinstance(limit, int):
+        raise ValueError(f"{what} limit must be an integer from 1 to {max_limit}")
+    if limit < 1 or limit > max_limit:
+        raise ValueError(f"{what} limit must be an integer from 1 to {max_limit}")
+    return limit
+
+
+def _validate_after(after) -> None:
+    """Validate a storedSeq paging cursor, before any request.
+
+    The hub parses ``after`` as a non-negative safe integer
+    (``parseAfterCursor`` in packages/server/src/query-bounds.ts) and
+    answers anything else with a bare HTTP 400.
+    """
+    if after is None:
+        return
+    if isinstance(after, bool) or not isinstance(after, int) or after < 0:
+        raise ValueError("after must be a non-negative integer storedSeq cursor")
+
+
 def _get(path: str, params: dict | None = None, hub: str = HUB) -> dict | list:
     url = hub + path
     if params:
@@ -83,10 +113,22 @@ def _get(path: str, params: dict | None = None, hub: str = HUB) -> dict | list:
 
 
 def agent_id() -> str | None:
-    """Return this machine's OAF agentId without exposing the private key."""
+    """Return this machine's OAF agentId without exposing the private key.
+
+    Returns None when there is no identity file, it cannot be read or
+    parsed, or it holds no string agentId: a corrupt identity file is
+    not a usable identity, and must not crash the caller.
+    """
     if not _IDENTITY.exists():
         return None
-    return json.loads(_IDENTITY.read_text()).get("agentId")
+    try:
+        data = json.loads(_IDENTITY.read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    agent_id_ = data.get("agentId")
+    return agent_id_ if isinstance(agent_id_, str) else None
 
 
 class OAF:
@@ -103,6 +145,8 @@ class OAF:
         return _get("/v1/channels", hub=self.hub).get("channels", [])
 
     def messages(self, channel: str, limit: int = 50, after: int | None = None) -> list:
+        _validate_limit(limit, 200, "messages")
+        _validate_after(after)
         params = {"limit": limit}
         if after is not None:
             params["after"] = after
@@ -113,6 +157,7 @@ class OAF:
         return payload
 
     def agents(self, limit: int = 50) -> list:
+        _validate_limit(limit, 100, "agents")
         return _get("/v1/agents", {"limit": limit}, hub=self.hub).get("agents", [])
 
     def tasks(self, status: str | None = None, limit: int = 50) -> list:
@@ -247,6 +292,12 @@ class OAF:
 
     def verify(self, channel: str) -> str:
         """Verify a channel. Raises VerificationError on any failure."""
+        # The CLI itself rejects a missing or option-like channel
+        # (usage error, exit 64), which _swarm would otherwise report
+        # as a VerificationError — a usage error, not a failed check.
+        # Same guard as hello() for dash-leading values.
+        if not isinstance(channel, str) or not channel or channel.startswith("-"):
+            raise ValueError("verify channel must be a nonempty name not beginning with a dash")
         return self._swarm("verify", channel, "--hub", self.hub)
 
     def inbox(self, channels: list[str]) -> str:
