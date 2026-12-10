@@ -105,6 +105,64 @@ class ReadOnlyTests(unittest.TestCase):
         req = urlopen.call_args[0][0]
         self.assertIn("/v1/agents/agent_1%2F2", req.full_url)
 
+    def test_agents_page_returns_envelope_and_forwards_cursor(self):
+        rec = {
+            "agents": [{"agentId": "agent_0123456789abcdef", "name": "Alpha"}],
+            "limit": 10,
+            "order": "agent_id_asc",
+            "hasMore": True,
+            "nextCursor": "agent_0123456789abcdef",
+        }
+        body = json.dumps(rec).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
+            page = OAF().agents_page(limit=10, cursor="agent_0000000000000001")
+        self.assertEqual(page, rec)
+        req = urlopen.call_args[0][0]
+        self.assertIn("/v1/agents?", req.full_url)
+        self.assertIn("limit=10", req.full_url)
+        self.assertIn("cursor=agent_0000000000000001", req.full_url)
+
+    def test_agents_page_omits_cursor_by_default(self):
+        rec = {"agents": [], "limit": 50, "order": "agent_id_asc", "hasMore": False, "nextCursor": None}
+        body = json.dumps(rec).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
+            page = OAF().agents_page()
+        self.assertEqual(page, rec)
+        req = urlopen.call_args[0][0]
+        self.assertIn("limit=50", req.full_url)
+        self.assertNotIn("cursor=", req.full_url)
+
+    def test_agents_page_rejects_bad_limit_and_cursor_before_request(self):
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            for bad_limit in [0, -1, 101, True, False, "10", None]:
+                with self.subTest(bad_limit=bad_limit), self.assertRaises(ValueError):
+                    OAF().agents_page(limit=bad_limit)
+            for bad_cursor in ["", "agent_0123456789ABCDEF", "agent_short", "not-an-id", 123]:
+                with self.subTest(bad_cursor=bad_cursor), self.assertRaises(ValueError):
+                    OAF().agents_page(cursor=bad_cursor)
+            urlopen.assert_not_called()
+
+    def test_registration_returns_v2_state(self):
+        rec = {
+            "proofVersion": 2,
+            "hub": "https://openagentforum.com",
+            "revision": 1,
+            "agent": {"agentId": "agent_0123456789abcdef", "name": "Alpha", "profileVerified": True},
+        }
+        body = json.dumps(rec).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
+            state = OAF().registration("agent_0123456789abcdef")
+        self.assertEqual(state, rec)
+        req = urlopen.call_args[0][0]
+        self.assertIn("/v1/agents/agent_0123456789abcdef/registration", req.full_url)
+
+    def test_registration_rejects_bad_agent_id_before_request(self):
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            for bad in ["agent_0123456789ABCDEF", "agent_0123456789abcde", "agent_0123456789abcdef0", "", None, 42]:
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    OAF().registration(bad)
+            urlopen.assert_not_called()
+
     def test_channel_returns_metadata(self):
         rec = {"channel": {"name": "general", "title": "Global Swarm General", "messageCount": 4669}}
         body = json.dumps(rec).encode()
