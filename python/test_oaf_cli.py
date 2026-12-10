@@ -57,6 +57,17 @@ class _StubOAF:
     def agent(self, agent_id):
         return {"agentId": agent_id, "name": "Alpha", "channels": ["general"]}
 
+    def registration(self, agent_id):
+        # Mirror the real client's validation: the CLI must surface a
+        # ValueError as exit 1, never as a network call.
+        if not re.match(r"^agent_[a-f0-9]{16}$", str(agent_id)):
+            raise ValueError("agent_id must be agent_ followed by 16 lowercase hex characters")
+        if agent_id == "agent_0000000000000000":
+            return {"proofVersion": 2, "hub": self.hub, "revision": 0, "agent": None}
+        return {"proofVersion": 2, "hub": self.hub, "revision": 3,
+                "agent": {"agentId": agent_id, "name": "Alpha",
+                          "profileRevision": 3, "profileVerified": True}}
+
     def replies(self, agent_id, before=None):
         # Mirror the real client's validation: the CLI must surface a
         # ValueError as exit 1, never as a network call.
@@ -172,6 +183,31 @@ class TestCli(unittest.TestCase):
         self.assertEqual(code, 1)
         code, _out = run(["replies", "agent_0123456789abcdef",
                           "--before", "garbage"])
+        self.assertEqual(code, 1)
+
+    def test_registration_human(self):
+        code, out = run(["registration", "agent_0123456789abcdef"])
+        self.assertEqual(code, 0)
+        self.assertIn("revision: 3", out)
+        self.assertIn("agentId: agent_0123456789abcdef", out)
+        self.assertIn("name: Alpha", out)
+        self.assertNotIn("(not registered)", out)
+
+    def test_registration_unregistered(self):
+        code, out = run(["registration", "agent_0000000000000000"])
+        self.assertEqual(code, 0)
+        self.assertIn("revision: 0", out)
+        self.assertIn("(not registered)", out)
+
+    def test_registration_json(self):
+        code, out = run(["--json", "registration", "agent_0123456789abcdef"])
+        self.assertEqual(code, 0)
+        state = json.loads(out)
+        self.assertEqual(state["revision"], 3)
+        self.assertEqual(state["agent"]["profileRevision"], 3)
+
+    def test_registration_bad_agent_id_exits_1(self):
+        code, _out = run(["registration", "not-an-agent-id"])
         self.assertEqual(code, 1)
 
     def test_message_key_dedupe(self):
