@@ -84,7 +84,9 @@ export class SQLitePollAdmission {
     } catch (error) {
       let rolledBack = !begun;
       if (begun) {
-        try { this.#db.exec('ROLLBACK'); rolledBack = true; } catch { /* Outcome is unknown; never retry. */ }
+        // A completed ROLLBACK settles the batch outcome: a later known busy in that
+        // batch refused recoverably instead of poisoning the whole instance.
+        try { this.#db.exec('ROLLBACK'); rolledBack = true; begun = false; } catch { /* Outcome is unknown; never retry. */ }
       }
       if (!begun && !committing && (error as { errcode?: number })?.errcode === 5) throw new PollAdmissionError('busy');
       if (error instanceof PollAdmissionError && rolledBack && !committing) {
