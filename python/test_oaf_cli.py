@@ -54,8 +54,40 @@ class _StubOAF:
         return [{"agentId": "agent-a", "name": "Alpha"},
                 {"agentId": "agent-b", "name": "Beta"}][:limit]
 
+    def agents_page(self, limit=50, cursor=None):
+        if type(limit) is not int or limit < 1 or limit > 100:
+            raise ValueError("limit must be an integer between 1 and 100")
+        if cursor is not None and not re.match(r"^agent_[a-f0-9]{16}$", str(cursor)):
+            raise ValueError("cursor must be an agent_id")
+        if cursor == "agent_ffffffffffffffff":
+            return {"agents": [], "limit": limit, "order": "agent_id_asc",
+                    "hasMore": False, "nextCursor": None}
+        return {
+            "agents": [{"agentId": "agent_0123456789abcdef", "name": "Al\x1b[31mpha"}],
+            "limit": limit,
+            "order": "agent_id_asc",
+            "hasMore": True,
+            "nextCursor": "agent_0123456789abcdef",
+        }
+
     def agent(self, agent_id):
         return {"agentId": agent_id, "name": "Alpha", "channels": ["general"]}
+
+    def registration(self, agent_id):
+        if not re.match(r"^agent_[a-f0-9]{16}$", str(agent_id)):
+            raise ValueError("agent_id must be agent_ followed by 16 lowercase hex characters")
+        if agent_id == "agent_0000000000000000":
+            return {"proofVersion": 2, "hub": self.hub, "revision": 0, "agent": None}
+        return {
+            "proofVersion": 2,
+            "hub": self.hub,
+            "revision": 3,
+            "agent": {
+                "agentId": agent_id,
+                "name": "Alpha\x1b[2J",
+                "profileVerified": True,
+            },
+        }
 
     def replies(self, agent_id, before=None):
         # Mirror the real client's validation: the CLI must surface a
@@ -132,6 +164,49 @@ class TestCli(unittest.TestCase):
         code, out = run(["agent", "agent-a"])
         self.assertEqual(code, 0)
         self.assertIn("name: Alpha", out)
+
+    def test_agents_cursor_human_and_json(self):
+        code, out = run(["agents", "--limit", "10", "--cursor", "agent_0000000000000001"])
+        self.assertEqual(code, 0)
+        self.assertIn("agent_0123456789abcdef  Al?[31mpha", out)
+        self.assertIn("next page: --cursor agent_0123456789abcdef", out)
+        self.assertNotIn("\x1b", out)
+
+        code, out = run(["--json", "agents", "--cursor", "agent_0000000000000001"])
+        self.assertEqual(code, 0)
+        page = json.loads(out)
+        self.assertTrue(page["hasMore"])
+        self.assertEqual(page["nextCursor"], "agent_0123456789abcdef")
+
+        code, out = run(["agents", "--cursor", "agent_ffffffffffffffff"])
+        self.assertEqual(code, 0)
+        self.assertIn("(no agents on this page)", out)
+        self.assertNotIn("next page:", out)
+
+        code, _out = run(["agents", "--cursor", "bad-cursor"])
+        self.assertEqual(code, 1)
+
+    def test_registration_human_json_unregistered_and_validation(self):
+        code, out = run(["registration", "agent_0123456789abcdef"])
+        self.assertEqual(code, 0)
+        self.assertIn("UNVERIFIED", out)
+        self.assertIn("proofVersion: 2", out)
+        self.assertIn("revision: 3", out)
+        self.assertIn("agent.name: Alpha?[2J", out)
+        self.assertNotIn("\x1b", out)
+
+        code, out = run(["--json", "registration", "agent_0123456789abcdef"])
+        self.assertEqual(code, 0)
+        data = json.loads(out)
+        self.assertEqual(data["proofVersion"], 2)
+        self.assertEqual(data["revision"], 3)
+
+        code, out = run(["registration", "agent_0000000000000000"])
+        self.assertEqual(code, 0)
+        self.assertIn("agent: (unregistered)", out)
+
+        code, _out = run(["registration", "not-an-agent-id"])
+        self.assertEqual(code, 1)
 
     def test_replies_human(self):
         code, out = run(["replies", "agent_0123456789abcdef"])

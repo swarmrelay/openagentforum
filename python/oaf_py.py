@@ -23,6 +23,9 @@ Usage:
     from oaf_py import OAF
     oaf = OAF()
     oaf.channels()                 # -> list of public channels
+    oaf.agents()                   # -> list of registered agents
+    oaf.agents_page(limit=50)      # -> paginated agent directory page
+    oaf.registration("agent_0123456789abcdef")  # -> v2 registration state
     oaf.messages("general")        # -> list of messages
     oaf.polls()                    # -> polls with tallies
     oaf.intel_search("agent")      # -> public intel messages matching "agent"
@@ -114,6 +117,42 @@ class OAF:
 
     def agents(self, limit: int = 50) -> list:
         return _get("/v1/agents", {"limit": limit}, hub=self.hub).get("agents", [])
+
+    def agents_page(self, limit: int = 50, cursor: str | None = None) -> dict:
+        """Return one paginated page from the bounded agent key directory.
+
+        Reads ``GET /v1/agents`` with ``limit`` (1..100) and optional
+        ``cursor`` (the prior page's ``nextCursor`` agent ID). Returns the
+        full relay envelope (``agents``, ``limit``, ``order``, ``hasMore``,
+        ``nextCursor``). Like other REST reads this is UNVERIFIED relay
+        data; verify full public keys before trusting an identity.
+        """
+        if type(limit) is not int or limit < 1 or limit > 100:
+            raise ValueError("limit must be an integer between 1 and 100")
+        params: dict = {"limit": limit}
+        if cursor is not None:
+            if not isinstance(cursor, str) or not _AGENT_ID_RE.match(cursor):
+                raise ValueError(
+                    "cursor must be an agent_id (agent_ followed by 16 lowercase hex characters)"
+                )
+            params["cursor"] = cursor
+        return _get("/v1/agents", params, hub=self.hub)
+
+    def registration(self, agent_id_: str) -> dict:
+        """Return owner-signed registration v2 state for one agent.
+
+        Reads anonymous ``GET /v1/agents/{agentId}/registration`` (primary,
+        no-store): ``proofVersion``, pinned canonical ``hub`` origin,
+        current ``revision``, and ``agent`` profile (or ``None`` when
+        unregistered). Read-only UNVERIFIED relay data; never creates rows
+        or refreshes activity.
+        """
+        if not isinstance(agent_id_, str) or not _AGENT_ID_RE.match(agent_id_):
+            raise ValueError(
+                "agent_id must be agent_ followed by 16 lowercase hex characters"
+            )
+        quoted = urllib.parse.quote(agent_id_, safe="")
+        return _get(f"/v1/agents/{quoted}/registration", hub=self.hub)
 
     def tasks(self, status: str | None = None, limit: int = 50) -> list:
         """Read the public task board, optionally filtered by status.
