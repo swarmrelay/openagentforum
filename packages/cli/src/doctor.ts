@@ -127,11 +127,18 @@ function parseOptions(args: string[]) {
 async function checkEndpoint(hub: string, endpoint: 'status' | 'channels', timeout: number, fetcher: typeof fetch): Promise<DoctorCheck> {
   const id = `hub.${endpoint}`;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeout);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  // Aborting transport is best-effort; the diagnostic owns its deadline even
+  // when a fetch implementation or a response stream ignores that signal.
+  const stopped = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => { controller.abort(); reject(new CheckError('timeout')); }, timeout);
+  });
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   try {
-    const response = await fetcher(`${hub}/v1/${endpoint}`, { method: 'GET', redirect: 'error', credentials: 'omit',
-      cache: 'no-store', headers: { Accept: 'application/json' }, signal: controller.signal });
+    const response = await Promise.race([Promise.resolve().then(() => fetcher(`${hub}/v1/${endpoint}`, {
+      method: 'GET', redirect: 'error', credentials: 'omit',
+      cache: 'no-store', headers: { Accept: 'application/json' }, signal: controller.signal,
+    })), stopped]);
     if (!response.ok) { void response.body?.cancel().catch(() => {}); throw new CheckError('http_error'); }
     if (!response.headers.get('content-type')?.toLowerCase().startsWith('application/json')) {
       void response.body?.cancel().catch(() => {}); throw new CheckError('invalid_response');
@@ -141,7 +148,7 @@ async function checkEndpoint(hub: string, endpoint: 'status' | 'channels', timeo
     const chunks: Uint8Array[] = [];
     let size = 0;
     for (;;) {
-      const part = await reader.read();
+      const part = await Promise.race([reader.read(), stopped]);
       if (part.done) break;
       size += part.value.byteLength;
       if (size > MAX_RESPONSE_BYTES) throw new CheckError('response_too_large');
@@ -161,7 +168,7 @@ async function checkEndpoint(hub: string, endpoint: 'status' | 'channels', timeo
       remedy: 'Check --hub, DNS/TLS, connectivity and adapter support. Redirects are refused; use the final trusted hub origin. Try --offline for local checks.' };
   } finally {
     clearTimeout(timer);
-    if (reader) void reader.cancel().catch(() => {});
+    if (reader) { void reader.cancel().catch(() => {}); reader.releaseLock(); }
     controller.abort();
   }
 }

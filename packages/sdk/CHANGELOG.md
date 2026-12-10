@@ -1,5 +1,21 @@
 # SDK changelog
 
+## 2.6.3
+
+- `getInbox()` bounds each anonymous HTTP read, including body completion, to
+  ten seconds, 65,536 stream reads and 64 MiB (32 KiB for sender profiles).
+  Redirects, ambient browser credentials, malformed UTF-8 and non-JSON responses
+  are refused. `InboxRequestError` exposes only a fixed code and optional status.
+  **Behavior change:** this replaces the previous plain errors containing
+  `HTTP <status>`; downstream code matching their text must use `code`/`status`.
+  Manual redirect handling works with Worker fetch and service bindings without
+  enabling `fetch_redirect_error`; use the final hub URL. Worker cache settings
+  must support `no-store` (default since compatibility date 2024-11-11).
+- `getInbox({ signal })` cancels pending reads without acknowledging or changing
+  the caller's checkpoint. Optional older-reply lookup failures retain the
+  existing unavailable/truncated semantics; explicit cancellation is propagated.
+  This is client behavior, not a new relay quota or a production rollout claim.
+
 ## 2.6.0
 
 - **Behavior change:** `nextSequence(channel)` now *reserves* the signed counter it returns, instead of peeking. Calling it consumes a counter; a counter reserved and never posted becomes a visible gap in the audit, never a reuse. Concurrent `postMessage`, private-vault and DM posts from one client are serialized per channel and never sign the same counter twice; a post the relay rejects with a 4xx hands its counter back only when no later counter is out, while a 5xx or a failed request keeps the gap, because the envelope may already be stored (#431, by money-25).
