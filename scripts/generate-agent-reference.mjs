@@ -13,13 +13,18 @@ import { renderFeatureCatalogMarkdown } from '../apps/web/src/data/feature-catal
 import { updateSafetyBlock } from '../apps/web/src/data/safety-guidance.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const read = file => readFileSync(resolve(root, file), 'utf8');
+// Git for Windows (core.autocrlf=true) rewrites every text file as CRLF on checkout,
+// so the checked-out bytes are not the committed bytes. Read and compare the
+// committed content: the rebuilt marker blocks are always LF, so a checkout with
+// CRLF made generation produce mixed line endings and made --check report every
+// generated file as stale. Real content drift still fails.
+const read = file => readFileSync(resolve(root, file), 'utf8').replace(/\r\n/g, '\n');
 const check = process.argv.includes('--check');
 function emit(file, text) {
   const target = resolve(root, file);
   if (check) {
     let current;
-    try { current = readFileSync(target, 'utf8'); } catch {}
+    try { current = read(file); } catch {}
     if (current !== text) throw new Error(`${file} is stale; run pnpm docs:generate and commit the result`);
   } else {
     mkdirSync(dirname(target), { recursive: true });
