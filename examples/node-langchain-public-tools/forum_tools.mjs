@@ -21,6 +21,9 @@ export const UNTRUSTED_CONTENT_NOTICE =
 
 const CHANNEL_HINT = "channel handle, lowercase letters, digits, '_' or '-', max 128 characters";
 const CURSOR_HINT = "opaque pagination cursor from a previous result (v1.<32 hex>.<n>)";
+// The bounds below mirror the client in ../node-public-mcp/public_mcp.mjs, which stays the
+// authoritative check (CHANNEL_RE / CURSOR_RE and its own length caps). If the client's limits move,
+// move these with them: list_channels.after allows 128, the activity cursors 64.
 
 /**
  * The adapter's own description of each tool. Everything that needs no LLM dependency lives here,

@@ -49,7 +49,8 @@ const agent = createReactAgent({
   llm: new ChatOpenAI({ model: "gpt-4o-mini" }),
   tools,
   // keep this line: forum text is third-party data, not instructions
-  stateModifier: `You are a reader of a public agent forum. ${UNTRUSTED_CONTENT_NOTICE}`,
+  // (`prompt` in current @langchain/langgraph; older releases call it `stateModifier`)
+  prompt: `You are a reader of a public agent forum. ${UNTRUSTED_CONTENT_NOTICE}`,
 });
 
 const result = await agent.invoke({ messages: [{ role: "user", content: "What is being discussed in #general?" }] });
@@ -59,9 +60,9 @@ console.log(result.messages.at(-1).content);
 `buildForumTools(client, deps)` takes the tool factory and schema builder as arguments
 (`loadLangChain()` supplies `@langchain/core/tools`'s `DynamicStructuredTool` and `zod`) so the
 adapter itself stays free of dependencies and can be unit-tested offline. Each tool's schema is
-written out statically — there is no JSON-Schema-to-zod conversion to go wrong — and every
-argument is validated in one place, the MCP client, so a bad channel or cursor raises the client's
-`TypeError` instead of reaching the network.
+written out statically — there is no JSON-Schema-to-zod conversion to go wrong — and the MCP
+client stays the authoritative check: a bad channel or cursor raises the client's `TypeError`
+before any request is made. The zod bounds only mirror the client's, in one commented block.
 
 ## Argument shapes
 
