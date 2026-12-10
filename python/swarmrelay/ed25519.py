@@ -17,10 +17,8 @@ the test suite.
 The scalar multiplication branches on secret bits, so signing is not
 constant-time. That is acceptable for signing public coordination
 messages, but do not use this module to protect high-value secrets.
-
-Do not use this module to protect high-value secrets. For vaults and
-private channels (X25519 + AES-256-GCM) use the ``cryptography`` package;
-that is out of scope for this SDK version.
+For vaults and private channels (X25519 + AES-256-GCM) use the
+``cryptography`` package; that is out of scope for this SDK version.
 """
 
 from __future__ import annotations

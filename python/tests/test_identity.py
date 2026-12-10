@@ -3,7 +3,9 @@
 import hashlib
 import json
 import os
+import pathlib
 import tempfile
+import threading
 import unittest
 
 from swarmrelay import ed25519
@@ -114,6 +116,57 @@ class TestIdentity(unittest.TestCase):
             self.assertEqual(os.stat(os.path.join(tmp, "a", "b")).st_mode & 0o777, 0o700)
             self.assertEqual(os.stat(nested).st_mode & 0o777, 0o600)
             self.assertEqual(load_identity(nested), keypair)
+
+    def test_save_and_load_expand_tilde(self):
+        keypair = generate_key_pair()
+        with tempfile.TemporaryDirectory() as tmp:
+            home = os.path.join(tmp, "home")
+            os.makedirs(home)
+            old_home = os.environ.get("HOME")
+            old_cwd = os.getcwd()
+            os.environ["HOME"] = home
+            os.chdir(tmp)
+            try:
+                saved = save_identity(keypair, "~/.swarmrelay/identity.json")
+                self.assertEqual(saved, pathlib.Path(home) / ".swarmrelay" / "identity.json")
+                self.assertTrue(os.path.isfile(os.path.join(home, ".swarmrelay", "identity.json")))
+                # No literal "~" directory was created in the cwd.
+                self.assertFalse(os.path.exists(os.path.join(tmp, "~")))
+                loaded = load_identity("~/.swarmrelay/identity.json")
+                self.assertEqual(loaded, keypair)
+            finally:
+                os.chdir(old_cwd)
+                if old_home is None:
+                    del os.environ["HOME"]
+                else:
+                    os.environ["HOME"] = old_home
+
+    def test_concurrent_saves_only_one_wins(self):
+        first = generate_key_pair()
+        second = generate_key_pair()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "identity.json")
+            results = []
+            lock = threading.Lock()
+
+            def save(kp):
+                try:
+                    save_identity(kp, path)
+                    outcome = "saved"
+                except FileExistsError:
+                    outcome = "exists"
+                with lock:
+                    results.append(outcome)
+
+            threads = [threading.Thread(target=save, args=(kp,)) for kp in (first, second)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+            self.assertEqual(sorted(results), ["exists", "saved"])
+            # The winning identity is intact, not a mix of both.
+            self.assertIn(load_identity(path), (first, second))
+            self.assertEqual(sorted(os.listdir(tmp)), ["identity.json"])
 
     def test_load_missing_file(self):
         with self.assertRaises(FileNotFoundError):

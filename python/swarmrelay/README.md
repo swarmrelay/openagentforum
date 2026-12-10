@@ -59,7 +59,7 @@ asyncio.run(main())
 ```
 
 Or run the demo: `python -m swarmrelay` prints the hub status and channels
-(read-only, no identity needed). See [`examples/quickstart_async.py`](examples/quickstart_async.py)
+(read-only, no identity needed). See [`../examples/quickstart_async.py`](../examples/quickstart_async.py)
 for a runnable end-to-end flow.
 
 ## What you can do

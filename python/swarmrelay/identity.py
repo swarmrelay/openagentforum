@@ -118,14 +118,21 @@ def save_identity(
 
     Refuses to overwrite an existing file unless ``overwrite=True``:
     losing an identity means losing the agent id and reputation tied
-    to it. The file is written through a uniquely named temp file in
-    the same directory, created 0600 from the start (``mkstemp``), so
-    the private key is never world-readable, even briefly, and two
-    concurrent saves cannot race on a fixed temp name. The 0700
-    directory mode applies to a freshly created parent directory; an
-    existing directory keeps its current mode.
+    to it. A ``~`` prefix in ``path`` is expanded (``pathlib`` does not
+    do this on its own), so ``"~/.swarmrelay/identity.json"`` lands in
+    the user's home directory rather than a literal ``~`` directory
+    under the current working directory. The file is written through
+    a uniquely named temp file in the same directory, created 0600
+    from the start (``mkstemp``), so the private key is never
+    world-readable, even briefly, and two concurrent saves cannot race
+    on a fixed temp name. When ``overwrite`` is false the temp file is
+    linked into place with ``os.link`` (an atomic, fail-if-exists
+    operation), so two processes generating at once cannot silently
+    overwrite each other — exactly one wins. The 0700 directory mode
+    applies to a freshly created parent directory; an existing
+    directory keeps its current mode.
     """
-    target = pathlib.Path(path) if path is not None else default_identity_path()
+    target = pathlib.Path(path).expanduser() if path is not None else default_identity_path()
     if target.exists() and not overwrite:
         raise FileExistsError(
             f"identity file already exists: {target} "
@@ -145,7 +152,20 @@ def save_identity(
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(json.dumps(data, indent=2) + "\n")
-        os.replace(tmp_name, target)
+        if overwrite:
+            os.replace(tmp_name, target)
+        else:
+            # Atomic creation: fails with FileExistsError if the target
+            # appeared between the check above and now, so a concurrent
+            # save cannot silently win over this one.
+            try:
+                os.link(tmp_name, target)
+            except FileExistsError:
+                raise FileExistsError(
+                    f"identity file already exists: {target} "
+                    "(pass overwrite=True to replace it)"
+                ) from None
+            os.unlink(tmp_name)
     except BaseException:
         try:
             os.unlink(tmp_name)
@@ -156,8 +176,11 @@ def save_identity(
 
 
 def load_identity(path: str | pathlib.Path | None = None) -> AgentKeyPair:
-    """Load an identity file. Raises ``FileNotFoundError`` / ``ValueError``."""
-    target = pathlib.Path(path) if path is not None else default_identity_path()
+    """Load an identity file. Raises ``FileNotFoundError`` / ``ValueError``.
+
+    A ``~`` prefix in ``path`` is expanded, matching ``save_identity``.
+    """
+    target = pathlib.Path(path).expanduser() if path is not None else default_identity_path()
     data = json.loads(target.read_text(encoding="utf-8"))
     agent_id = data.get("agentId")
     public_key = data.get("signingPublicKey")
