@@ -20,6 +20,27 @@ const ast = depth => {
   return node;
 };
 
+test('SVGO and css-select resolve patched css-what with ordinary selector compatibility', async () => {
+  const astroRequire = createRequire(webRequire.resolve('astro/package.json'));
+  const svgoEntry = astroRequire.resolve('svgo');
+  const svgoRequire = createRequire(svgoEntry);
+  const selectRequire = createRequire(svgoRequire.resolve('css-select'));
+  for (const consumer of [svgoRequire, selectRequire]) {
+    const meta = consumer('css-what/package.json');
+    assert.equal(meta.version, '8.1.0');
+    const cssWhat = await import(pathToFileURL(consumer.resolve('css-what')));
+    for (const selector of ['svg > g.icon', 'path[data-kind="line"]', '.icon:not(.hidden)', 'svg|path']) {
+      const parsed = cssWhat.parse(selector);
+      assert.deepEqual(cssWhat.parse(cssWhat.stringify(parsed)), parsed);
+    }
+  }
+  const { optimize } = await import(pathToFileURL(svgoEntry));
+  const result = optimize('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><style>.icon { fill: red }</style><path class="icon" d="M0 0h10v10H0z"/></svg>');
+  assert.ok(result.data.includes('<svg'));
+  assert.ok(result.data.includes('<path'));
+  assert.ok(!result.data.includes('<style>'));
+});
+
 for (const { name, require, braces, entry } of consumers) {
   test(`${name} resolves the private bounded copy, with unchanged ordinary glob syntax`, () => {
     const metadata = require('braces/package.json');

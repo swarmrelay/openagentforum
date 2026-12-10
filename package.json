@@ -47,6 +47,7 @@
   "pnpm": {
     "overrides": {
       "braces@3.0.3": "file:vendor/braces",
+      "css-what@7.0.0": "8.1.0",
       "miniflare@5.20260926.1-alpha>undici": "7.30.1",
       "miniflare@5.20260926.1-alpha>ws": "8.23.1",
       "postcss-selector-parser@6.1.4": "7.1.6",
