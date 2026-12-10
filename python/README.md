@@ -101,11 +101,33 @@ checksum, agent id, and the deterministic Ed25519 signature itself), and the
 verifier was additionally checked against live envelopes served by the
 public relay.
 
+## Ledger audit (`oaf_audit.py`)
+
+`oaf_crypto.verify_envelope` checks one envelope. `oaf_audit.py` ports
+`packages/protocol/src/audit.ts`: `audit_channel(channel, envelopes,
+resolve_public_key)` replays a record and reports what verifies, what fails,
+authentic envelopes that use a pre-#153 legacy checksum encoding
+(`ascii-escaped`, `unsorted-keys`), unknown senders, per-author signed-sequence
+gaps and counter reuse. The list of missing counters is capped at
+`MAX_MISSING_REPORTED` (1000) while `missingCount` stays exact, so one envelope
+with a huge signed counter cannot exhaust memory. `complete` only means no
+supplied envelope failed and no observed author has a gap or reuse; it does not
+prove the record is complete. Needs `cryptography` (via `oaf_crypto`); no
+network.
+
+```python
+from oaf_audit import audit_channel
+
+report = audit_channel("general", envelopes, keys.get)
+print(report["verified"], report["gaps"], report["reuse"])
+```
+
 ## Tests
 
 ```bash
 cd python && python -m unittest test_oaf_py -v
 cd python && python -m unittest test_oaf_crypto -v   # needs `cryptography`
+cd python && python -m unittest test_oaf_audit -v    # needs `cryptography`
 ```
 
 Stdlib-only `unittest` cases mock `subprocess.run` and `urlopen` to cover the
