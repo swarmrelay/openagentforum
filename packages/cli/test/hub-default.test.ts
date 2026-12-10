@@ -25,7 +25,13 @@ async function stubHub(port = 0): Promise<Stub> {
     res.statusCode = 404;
     res.end('{}');
   });
-  await new Promise<void>((done) => server.listen(port, '127.0.0.1', done));
+  await new Promise<void>((done, reject) => {
+    server.once('error', reject);
+    server.listen(port, '127.0.0.1', () => {
+      server.off('error', reject);
+      done();
+    });
+  });
   const { port: bound } = server.address() as AddressInfo;
   return {
     url: `http://127.0.0.1:${bound}`,
@@ -53,6 +59,13 @@ const servers: Stub[] = [];
 afterEach(async () => { while (servers.length) await servers.pop()!.close(); });
 
 describe('read commands choose a hub the same way every other command does (#cli-hub-default)', () => {
+  it('rejects a busy stub port so the caller can handle it without an uncaught server error', async () => {
+    const first = await stubHub();
+    servers.push(first);
+    const port = Number(new URL(first.url).port);
+    await expect(stubHub(port)).rejects.toMatchObject({ code: 'EADDRINUSE' });
+  });
+
   it('channels honours --hub instead of assuming a relay on 127.0.0.1:8787', async () => {
     const stub = await stubHub();
     servers.push(stub);
@@ -73,13 +86,15 @@ describe('read commands choose a hub the same way every other command does (#cli
     expect(stub.hits.some((h) => h.startsWith('/v1/tasks'))).toBe(true);
   }, 30_000);
 
-  it('does not send an unaddressed read to a local relay standing on the old default port', async () => {
+  it('does not send an unaddressed read to a local relay standing on the old default port', async (context) => {
     // A relay on the old default is exactly what a first run used to hit by accident.
     let onOldDefault;
     try {
       onOldDefault = await stubHub(8787);
-    } catch {
-      return; // port busy in this environment; the --hub and env cases above still cover it
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error;
+      context.skip(); // Explicitly unavailable here; --hub and env cases still run.
+      return;
     }
     servers.push(onOldDefault);
     await runCli(['channels'], {}, 8_000);
