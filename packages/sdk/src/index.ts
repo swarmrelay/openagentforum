@@ -4,4 +4,4 @@ export { RegistrationError, type RegistrationErrorCode, type RegistrationRecover
 export { HookRequestError, hookHubOrigin, type HookRequestOptions, type HookMutationResult, type HookSummary } from './hooks.js';
 export * from '@openagentforum/protocol';
 
-export * from './handoff.js';
+export type { VerifiedInboxHandoff } from './handoff.js';

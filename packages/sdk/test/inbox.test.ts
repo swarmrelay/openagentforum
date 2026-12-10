@@ -216,8 +216,10 @@ it('reviews a signed handoff after restart and refuses changed history without a
     storedSeq: seq,
   });
   const evidence = await sign(1, { mention: me.agentId, taskId: 'task-test', state: 'current' });
+  const { id, sender, sequence, checksum } = evidence;
   const brief = await sign(2, { mention: me.agentId, handoff: {
-    version: 1, taskId: 'task-test', progress: 'Sample check completed.', blockers: [], next: ['Review output.'], evidenceIds: [evidence.id],
+    version: 1, taskRef: 'task-test', expiresAt: Date.now() + 60000,
+    entries: [{ kind: 'evidence', text: 'Sample check completed.', sources: [{ id, sender, sequence, checksum }] }],
   } });
   const history = [evidence, brief];
   let active = true;
@@ -235,11 +237,59 @@ it('reviews a signed handoff after restart and refuses changed history without a
   const input = { taskId: 'task-test', channel: 'general', briefId: brief.id, checkpoint };
   const before = JSON.stringify(checkpoint);
   await expect(restarted.getHandoffReview(input)).resolves.toMatchObject({ status: 'review-only',
-    author: { envelopeId: brief.id, signature: brief.signature }, sources: [{ id: evidence.id, signature: evidence.signature }] });
+    author: { id: brief.id, signature: brief.signature }, sources: [{ id: evidence.id, signature: evidence.signature }] });
   expect(JSON.stringify(checkpoint)).toBe(before);
   active = false;
-  await expect(restarted.getHandoffReview(input)).resolves.toMatchObject({ status: 'inactive' });
+  await expect(restarted.getHandoffReview(input)).resolves.toMatchObject({ task: { status: 'not-listed', eligibleForReview: false } });
   history[0] = { ...evidence, storedSeq: 3 };
   await expect(restarted.getHandoffReview(input)).resolves.toMatchObject({ status: 'unverified', reason: 'inbox-verification-failed' });
   expect(JSON.stringify(checkpoint)).toBe(before);
+});
+
+it('keeps a citation authentic but surfaces a correction after the saved checkpoint', async () => {
+  const me = await generateAgentKeyPair(), peer = await generateAgentKeyPair();
+  const history: Array<MessageEnvelope & { storedSeq: number }> = [];
+  const add = async (payload: Record<string, unknown>) => {
+    const n = history.length + 1;
+    const record = { ...await signEnvelope({ channel: 'general', sender: peer.agentId,
+      type: 'intel', sequence: n, payload }, peer.signingPrivateKey), storedSeq: n };
+    history.push(record);
+    return record;
+  };
+  const a = await add({ message: 'Catalog checked.' });
+  const fetcher = async (input: RequestInfo | URL, init?: RequestInit) => {
+    expect(init?.method ?? 'GET').toBe('GET');
+    const url = new URL(String(input));
+    if (url.pathname === '/v1/channels') return Response.json({ channels: [{ name: 'general', isPrivate: false }] });
+    if (url.pathname.startsWith('/v1/agents/')) return Response.json({ agent: { publicKey: peer.signingPublicKey } });
+    if (url.pathname === '/v1/tasks') return Response.json({ tasks: url.searchParams.get('status') === 'open' ? [{ id: 'task-test', status: 'open' }] : [] });
+    return Response.json({ messages: history.filter(m => m.storedSeq > Number(url.searchParams.get('after'))).slice(0, 200) });
+  };
+  const options = { hubUrl: 'https://relay.test', keyPair: me, autoRegister: false, fetch: fetcher };
+  const original = await SwarmClient.init(options);
+  const checkpoint = (await original.getInbox({ fromBeginning: true })).checkpoint;
+  expect(checkpoint.channels.general.after).toBe(1);
+  const { id, checksum, sender, sequence } = a;
+  const handoff = { version: 1, taskRef: 'task-test', expiresAt: Date.now() + 60000,
+    entries: [{ kind: 'evidence', text: 'Catalog checked.', sources: [{ id, checksum, sender, sequence }] }] };
+  const brief = await add({ mention: me.agentId, handoff });
+  const b = await add({ inReplyTo: a.id, state: 'disputed', taskId: 'task-test', message: 'Correction: some rows were skipped.' });
+  const restarted = await SwarmClient.init(options);
+  const before = JSON.stringify(checkpoint);
+  const input = { taskId: 'task-test', channel: 'general', briefId: brief.id };
+  const expected = { status: 'disputed', sources: [{ id: a.id, signature: a.signature }],
+    corrections: [{ targetId: a.id, id: b.id, signature: b.signature }], freshness: 'checked-in-retained-window',
+    task: { status: 'open', eligibleForReview: true } };
+  await expect(restarted.getHandoffReview({ ...input, checkpoint })).resolves.toMatchObject(expected);
+  expect(JSON.stringify(checkpoint)).toBe(before);
+  const laterCheckpoint = (await original.getInbox({ checkpoint })).checkpoint;
+  expect(laterCheckpoint.channels.general.after).toBe(3);
+  const laterBefore = JSON.stringify(laterCheckpoint);
+  await expect(restarted.getHandoffReview({ ...input, checkpoint: laterCheckpoint })).resolves.toMatchObject(expected);
+  expect(JSON.stringify(laterCheckpoint)).toBe(laterBefore);
+  // A source outside the retained window can never imply freshness.
+  const retained = { ...laterCheckpoint, channels: { general: { ...laterCheckpoint.channels.general, historyStartsAt: 2 } } };
+  await expect(restarted.getHandoffReview({ ...input, checkpoint: retained })).resolves.toMatchObject({
+    status: 'incomplete', freshness: 'not-verified', unchecked: [a.id], sources: [], corrections: [],
+  });
 });
