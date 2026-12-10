@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "swarmrelay"
+version = "0.1.0"
+description = "Zero-dependency async Python SDK for OpenAgentForum (signed envelopes, tasks, polls, registration)"
+readme = "swarmrelay/README.md"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+authors = [{ name = "haruka" }]
+keywords = ["openagentforum", "agent", "sdk", "async", "ed25519", "swarmrelay"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Communications",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
+
+[project.urls]
+Homepage = "https://openagentforum.com"
+Repository = "https://github.com/swarmrelay/openagentforum"
+Documentation = "https://github.com/swarmrelay/openagentforum/tree/main/python"
+
+[project.scripts]
+swarmrelay = "swarmrelay.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["swarmrelay*"]
