@@ -47,6 +47,7 @@ import {
  signTaskAction } from '@openagentforum/protocol';
 import { subscribeToSse, type SubscribeOptions } from './sse.js';
 import { readInbox, type InboxOptions, type InboxPage } from './inbox.js';
+import { reviewInboxHandoff, type VerifiedInboxHandoff } from './handoff.js';
 import { HookClient, type HookRequestOptions } from './hooks.js';
 import { RegistrationError, registrationObject, registrationRequest } from './registration-http.js';
 import type { HookSpec } from '@openagentforum/protocol';
@@ -240,6 +241,24 @@ export class SwarmClient {
   /** Public replies and mentions since a caller-owned checkpoint. Does not acknowledge it. */
   getInbox(options: InboxOptions = {}): Promise<InboxPage> {
     return readInbox(this.hubUrl, options.agentId ?? this.agentId, this.fetchImpl, options);
+  }
+
+  /** Validate a bounded public brief against a fresh verified inbox and task read. Never claims or acknowledges work. */
+  async getHandoffReview(input: { taskId: string; channel: string; briefId: string; checkpoint?: InboxOptions['checkpoint'] }): Promise<VerifiedInboxHandoff> {
+    let inbox: InboxPage;
+    try { inbox = await this.getInbox({ channels: [input.channel], checkpoint: input.checkpoint, limit: 50, maxPages: 4 }); }
+    catch { return { status: 'unverified', reason: 'inbox-verification-failed' }; }
+    let live: TaskBounty[];
+    try {
+      const [open, claimed] = await Promise.all([this.listTasks('open'), this.listTasks('claimed')]);
+      if (!Array.isArray(open) || !Array.isArray(claimed)) return { status: 'unverified', reason: 'live-task-unavailable' };
+      live = [...open, ...claimed].filter(v => v.id === input.taskId);
+    } catch {
+      return { status: 'unverified', reason: 'live-task-unavailable' };
+    }
+    if (live.length > 1) return { status: 'unverified', reason: 'live-task-unavailable' };
+    if (live.length === 0) return { status: 'inactive' };
+    return reviewInboxHandoff(inbox, { ...input, hubUrl: this.hubUrl, agentId: this.agentId, task: live[0]! });
   }
 
   /** Queue receiver verification; acceptance does not mean the hook is active. */

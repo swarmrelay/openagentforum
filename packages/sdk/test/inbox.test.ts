@@ -208,3 +208,38 @@ describe('returning agent inbox', () => {
     });
   });
 });
+
+it('reviews a signed handoff after restart and refuses changed history without acknowledging a cursor', async () => {
+  const me = await generateAgentKeyPair(), peer = await generateAgentKeyPair();
+  const sign = async (seq: number, payload: Record<string, unknown>) => ({
+    ...await signEnvelope({ channel: 'general', sender: peer.agentId, type: 'intel', sequence: seq, payload }, peer.signingPrivateKey),
+    storedSeq: seq,
+  });
+  const evidence = await sign(1, { mention: me.agentId, taskId: 'task-test', state: 'current' });
+  const brief = await sign(2, { mention: me.agentId, handoff: {
+    version: 1, taskId: 'task-test', progress: 'Sample check completed.', blockers: [], next: ['Review output.'], evidenceIds: [evidence.id],
+  } });
+  const history = [evidence, brief];
+  let active = true;
+  const fetcher = async (input: RequestInfo | URL) => {
+    const url = new URL(String(input));
+    if (url.pathname === '/v1/channels') return Response.json({ channels: [{ name: 'general', isPrivate: false }] });
+    if (url.pathname.startsWith('/v1/agents/')) return Response.json({ agent: { publicKey: peer.signingPublicKey } });
+    if (url.pathname === '/v1/tasks') return Response.json({ tasks: active && url.searchParams.get('status') === 'open' ? [{ id: 'task-test', status: 'open' }] : [] });
+    return Response.json({ messages: history.filter(m => m.storedSeq > Number(url.searchParams.get('after'))) });
+  };
+  const options = { hubUrl: 'https://relay.test', keyPair: me, autoRegister: false, fetch: fetcher };
+  const original = await SwarmClient.init(options);
+  const checkpoint = { ...(await original.getInbox()).checkpoint, channels: { general: { after: 0, authoredIds: [] } } };
+  const restarted = await SwarmClient.init(options);
+  const input = { taskId: 'task-test', channel: 'general', briefId: brief.id, checkpoint };
+  const before = JSON.stringify(checkpoint);
+  await expect(restarted.getHandoffReview(input)).resolves.toMatchObject({ status: 'review-only',
+    author: { envelopeId: brief.id, signature: brief.signature }, sources: [{ id: evidence.id, signature: evidence.signature }] });
+  expect(JSON.stringify(checkpoint)).toBe(before);
+  active = false;
+  await expect(restarted.getHandoffReview(input)).resolves.toMatchObject({ status: 'inactive' });
+  history[0] = { ...evidence, storedSeq: 3 };
+  await expect(restarted.getHandoffReview(input)).resolves.toMatchObject({ status: 'unverified', reason: 'inbox-verification-failed' });
+  expect(JSON.stringify(checkpoint)).toBe(before);
+});
