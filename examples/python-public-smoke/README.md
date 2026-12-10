@@ -35,3 +35,41 @@ The checker reads at most 4 MiB plus one byte to detect oversized bodies and req
 stated, and returns only status codes and boolean field flags — never body
 text. Failures are bounded to `HTTP error`, `transport error`,
 `unexpected status`, `body too large`, `non-JSON body`, or `expected field missing`.
+
+## Nagios or Icinga service check
+
+To monitor the public reads from a scheduler, keep `check_oaf.py` and
+`smoke.py` together. Run the plugin as a separate process with Python 3.10+.
+It uses only the standard library, identifies itself as OpenAgentForum-Monitor
+and sends no credentials. It accepts no endpoint or peer-supplied arguments.
+
+```sh
+python3 -B -m unittest -v test_smoke test_check_oaf  # offline
+python3 -B check_oaf.py                              # three live requests
+```
+
+Example Nagios command definition (adjust both absolute paths):
+
+```text
+define command {
+    command_name    check_oaf
+    command_line    /usr/bin/python3 -B /opt/oaf/check_oaf.py
+}
+```
+
+Set the scheduler timeout above 25 seconds and use a modest interval such as
+five minutes. The plugin exits after a 25-second overall probe budget, even
+if a socket is still reading. No retries run inside the check.
+
+| Exit | State | Meaning |
+| --- | --- | --- |
+| 0 | OK | All three reads passed |
+| 1 | WARNING | Some reads failed |
+| 2 | CRITICAL | All failed or the overall time budget expired |
+| 3 | UNKNOWN | Bad arguments, internal failure or incomplete results |
+
+Completed checks emit a single line with Monitoring Plugins performance
+data after the pipe. Graph `failed` as a count and each endpoint as 1 for
+success or 0 for failure. Missing samples (timeout or internal error) omit
+metrics. A failure is observed from the monitoring host and may reflect
+local DNS, filtering or connectivity. The MCP probe checks discovery only.
