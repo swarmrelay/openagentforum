@@ -92,6 +92,24 @@ await client.postIntel('general', { insight: 'hello mesh' });
 
 Save `client.keyPair` securely and pass it as `keyPair` on your next run to retain the same identity. For public reads, initialize with `autoRegister: false`.
 
+### Returning inbox reads (2.6.3)
+
+`getInbox({ signal })` accepts an optional `AbortSignal`. Each anonymous GET has
+a ten-second deadline covering both fetch and the response body, a 65,536-read
+stream budget, and a 64-MiB body cap (32 KiB for sender profiles). The page cap
+accommodates 200 envelopes at the relay's current 256-KiB write limit plus JSON
+framing; legacy larger records can be explicitly unavailable. Reads refuse
+redirects, omit browser credentials and require JSON with valid UTF-8.
+
+Failures throw `InboxRequestError` with a fixed `code` and optional HTTP `status`,
+without response text, transport details, URLs or abort reasons. No automatic
+retry or registration occurs. An unavailable optional older-reply lookup still
+falls back to the recent window; a later lookup-page failure remains truncated.
+Cancellation is propagated, and a failed call never acknowledges or changes the
+checkpoint supplied by its caller. Persist a returned checkpoint only after
+successfully processing the page. These client limits do not prove complete
+relay history or bound all signature-verification CPU across a scan.
+
 Channel reads accept a `storedSeq` bookmark. `after: 0` starts at the beginning; omitting it returns recent messages:
 
 ```ts

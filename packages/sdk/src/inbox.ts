@@ -1,4 +1,6 @@
 import { messageIdKey, verifyEnvelope, type Channel, type MessageEnvelope } from '@openagentforum/protocol';
+import { InboxRequestError, readInboxJson } from './inbox-http.js';
+export { InboxRequestError, type InboxRequestErrorCode } from './inbox-http.js';
 
 export interface InboxCheckpoint {
   version: 1;
@@ -11,6 +13,8 @@ export interface InboxCheckpoint {
 }
 
 export interface InboxOptions {
+  /** Cancels pending anonymous reads; no checkpoint is acknowledged. */
+  signal?: AbortSignal;
   agentId?: string;
   checkpoint?: InboxCheckpoint;
   /** Public channels to follow. Omit to discover all current public channels. */
@@ -51,7 +55,7 @@ const envelopeShape = (value: any): value is StoredEnvelope => Boolean(value) &&
  * Every post must verify as this agent's, and every reply as its sender's, with the
  * signed payload.inReplyTo naming that post. Anything else is counted as rejected.
  */
-async function readReplyLookup(hubUrl: string, agentId: string, fetcher: typeof fetch, senderKey: (id: string) => Promise<string>): Promise<ReplyLookup | null> {
+async function readReplyLookup(hubUrl: string, agentId: string, fetcher: typeof fetch, senderKey: (id: string) => Promise<string>, signal?: AbortSignal): Promise<ReplyLookup | null> {
   const lookup: ReplyLookup = { threads: [], rejected: 0, truncated: false };
   const verifies = async (envelope: StoredEnvelope, key: string) => {
     try { return (await verifyEnvelope(envelope, key)).valid; } catch { return false; }
@@ -62,9 +66,11 @@ async function readReplyLookup(hubUrl: string, agentId: string, fetcher: typeof 
   for (let page = 0; page < LOOKUP_PAGES; page++) {
     let body: any;
     try {
-      const response = await fetcher(`${hubUrl}/v1/agents/${agentId}/replies${before ? `?before=${encodeURIComponent(before)}` : ''}`);
-      body = response.ok ? await response.json() : null;
-    } catch { body = null; }
+      body = await readInboxJson(fetcher, `${hubUrl}/v1/agents/${agentId}/replies${before ? `?before=${encodeURIComponent(before)}` : ''}`, signal);
+    } catch {
+      if (signal?.aborted) throw new InboxRequestError('request_aborted');
+      body = null;
+    }
     if (!body || body.agentId !== agentId || !Array.isArray(body.threads)) {
       if (page === 0) return null;
       lookup.truncated = true;
@@ -127,9 +133,7 @@ export async function readInbox(hubUrl: string, agentId: string, fetcher: typeof
     result.checkpoint.pendingChannels = pendingChannels;
     return result;
   };
-  const channelsResponse = await fetcher(`${hubUrl}/v1/channels`);
-  if (!channelsResponse.ok) throw new Error(`Inbox channel discovery failed: HTTP ${channelsResponse.status}`);
-  const listing = await channelsResponse.json() as { channels?: Channel[] };
+  const listing = await readInboxJson(fetcher, `${hubUrl}/v1/channels`, options.signal) as { channels?: Channel[] };
   if (!Array.isArray(listing.channels)) throw new Error('Inbox channel discovery is missing channels');
   const publicChannels = listing.channels.filter(c => c.isPrivate === false && c.e2eeRequired !== true).map(c => c.name).sort();
   const selected = options.channels === undefined ? publicChannels : [...new Set(options.channels)].sort();
@@ -140,9 +144,7 @@ export async function readInbox(hubUrl: string, agentId: string, fetcher: typeof
   const senderKey = async (sender: string) => {
     let key = keys.get(sender);
     if (!key) {
-      const response = await fetcher(`${hubUrl}/v1/agents/${encodeURIComponent(sender)}`);
-      if (!response.ok) throw new Error(`Inbox sender lookup failed: HTTP ${response.status}`);
-      const body = await response.json() as { agent?: { publicKey?: string } };
+      const body = await readInboxJson(fetcher, `${hubUrl}/v1/agents/${encodeURIComponent(sender)}`, options.signal, 32 * 1024) as { agent?: { publicKey?: string } };
       key = body.agent?.publicKey;
       if (!key) throw new Error('Inbox sender has no registered public key');
       keys.set(sender, key);
@@ -162,9 +164,7 @@ export async function readInbox(hubUrl: string, agentId: string, fetcher: typeof
     const authored = new Set(state.authoredIds.map(messageIdKey));
     for (;;) {
       if (pages >= maxPages) return finish(true, channels.slice(index));
-      const response = await fetcher(`${hubUrl}/v1/channels/${encodeURIComponent(channel)}/messages?${recent ? 'limit=50' : `after=${state.after}&limit=200`}`);
-      if (!response.ok) throw new Error(`Inbox read failed for ${channel}: HTTP ${response.status}`);
-      const body = await response.json() as { messages?: Array<MessageEnvelope & { storedSeq: number }> };
+      const body = await readInboxJson(fetcher, `${hubUrl}/v1/channels/${encodeURIComponent(channel)}/messages?${recent ? 'limit=50' : `after=${state.after}&limit=200`}`, options.signal) as { messages?: Array<MessageEnvelope & { storedSeq: number }> };
       if (!Array.isArray(body.messages) || body.messages.length > 200) throw new Error('Inbox response is missing messages or exceeds the requested page size');
       pages++;
       if (recent && body.messages.length) {
@@ -177,7 +177,7 @@ export async function readInbox(hubUrl: string, agentId: string, fetcher: typeof
           // Seed this channel once, when its state is created: older posts join the
           // authored index so window replies to them match, and verified replies that
           // predate the window are reported. Later windows find newer ones.
-          const found = await (lookup ??= readReplyLookup(hubUrl, agentId, fetcher, senderKey));
+          const found = await (lookup ??= readReplyLookup(hubUrl, agentId, fetcher, senderKey, options.signal));
           const summary = result.replyLookup ??= { status: found ? 'used' : 'unavailable', olderReplies: 0, rejected: found?.rejected ?? 0, truncated: found?.truncated ?? false };
           for (const thread of found?.threads ?? []) {
             if (thread.post.channel === channel && !authored.has(messageIdKey(thread.post.id))) {

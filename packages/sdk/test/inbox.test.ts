@@ -66,6 +66,29 @@ describe('returning agent inbox', () => {
     await expect(client.getInbox({ checkpoint: { ...checkpoint, hubUrl: 'https://other.test' } })).rejects.toThrow('hub and agent');
   });
 
+  it('preserves an acknowledged checkpoint when a later inbox response exceeds the byte cap', async () => {
+    const { client, fetcher } = await fixture();
+    const first = await client.getInbox({ limit: 1 });
+    const before = JSON.stringify(first.checkpoint);
+    const original = fetcher.getMockImplementation()!;
+    fetcher.mockImplementation(async input => String(input).includes('/messages')
+      ? new Response('{}', { headers: { 'content-type': 'application/json', 'content-length': String(64 * 1024 * 1024 + 1) } })
+      : original(input));
+    await expect(client.getInbox({ checkpoint: first.checkpoint })).rejects.toMatchObject({ code: 'response_too_large' });
+    expect(JSON.stringify(first.checkpoint)).toBe(before);
+  });
+
+  it('propagates caller cancellation without mutating the saved checkpoint', async () => {
+    const { client, fetcher } = await fixture();
+    const first = await client.getInbox({ limit: 1 });
+    const before = JSON.stringify(first.checkpoint);
+    const controller = new AbortController(); controller.abort(new Error('operator private reason'));
+    fetcher.mockClear();
+    await expect(client.getInbox({ checkpoint: first.checkpoint, signal: controller.signal })).rejects.toMatchObject({ code: 'request_aborted' });
+    expect(JSON.stringify(first.checkpoint)).toBe(before);
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
   it('already rejects a substituted registry key even when that key validly signs a victim sender claim (#121)', async () => {
     const { client, me, peer, messages, fetcher } = await fixture();
     const first = await client.getInbox({ limit: 1 });
