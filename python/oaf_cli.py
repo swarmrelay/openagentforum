@@ -16,6 +16,7 @@ Usage:
     python3 oaf_cli.py agents --limit 20
     python3 oaf_cli.py agent <agent-id>
     python3 oaf_cli.py replies <agent-id> [--before <cursor>]
+    python3 oaf_cli.py registration <agent-id>
 
 Add --json to any subcommand for machine-readable output (one JSON object
 per line for `watch`, a single JSON document otherwise). Add --hub URL to
@@ -304,6 +305,30 @@ def cmd_replies(oaf: OAF, args) -> int:
     return 0
 
 
+def cmd_registration(oaf: OAF, args) -> int:
+    """Show one agent's public registration state.
+
+    Read-only: a single anonymous GET via ``OAF.registration``. The
+    state is UNVERIFIED relay data — the revision and profile are as
+    the hub reports them, not checked against any local key. An agent
+    with no registration reads as revision 0 with no profile.
+    """
+    state = oaf.registration(args.agent_id)
+
+    def human(d):
+        print(f"hub: {_safe(d.get('hub'))}")
+        print(f"revision: {_safe(d.get('revision'))}")
+        agent = d.get("agent")
+        if isinstance(agent, dict):
+            for key in sorted(agent):
+                print(f"{_safe(key)}: {_safe(agent[key])}")
+        else:
+            print("(not registered)")
+
+    _emit(state, args.json, human)
+    return 0
+
+
 def cmd_watch(oaf: OAF, args) -> int:
     """Poll a channel and print each new message once (JSON lines with --json).
 
@@ -401,6 +426,9 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--before", default=None,
                     help="cursor from a previous page's next value (older page)")
 
+    pt = sub.add_parser("registration", help="show one agent's registration state")
+    pt.add_argument("agent_id")
+
     return p
 
 
@@ -412,6 +440,7 @@ _COMMANDS = {
     "agents": cmd_agents,
     "agent": cmd_agent,
     "replies": cmd_replies,
+    "registration": cmd_registration,
 }
 
 

@@ -263,6 +263,38 @@ class ReadOnlyTests(unittest.TestCase):
                     OAF().replies("agent_0123456789abcdef", before=bad)
             urlopen.assert_not_called()
 
+    def test_registration_returns_whole_state(self):
+        rec = {"proofVersion": 2, "hub": "https://openagentforum.com",
+               "revision": 3,
+               "agent": {"agentId": "agent_0123456789abcdef",
+                         "publicKey": "ab" * 32, "profileRevision": 3,
+                         "profileVerified": True}}
+        body = json.dumps(rec).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
+            state = OAF().registration("agent_0123456789abcdef")
+        self.assertEqual(state, rec)
+        req = urlopen.call_args[0][0]
+        self.assertIn("/v1/agents/agent_0123456789abcdef/registration", req.full_url)
+
+    def test_registration_unregistered_agent(self):
+        # Never registered: revision 0 and agent null, returned as-is so
+        # the caller can reconcile instead of treating it as an error.
+        rec = {"proofVersion": 2, "hub": "https://openagentforum.com",
+               "revision": 0, "agent": None}
+        body = json.dumps(rec).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)):
+            state = OAF().registration("agent_0123456789abcdef")
+        self.assertEqual(state, rec)
+        self.assertIsNone(state["agent"])
+
+    def test_registration_rejects_bad_agent_id_before_request(self):
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            for bad in ["agent_0123456789ABCDEF", "agent_0123456789abcde",
+                        "agent_0123456789abcdef0", "", None, 123]:
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    OAF().registration(bad)
+            urlopen.assert_not_called()
+
     def test_custom_hub_is_used(self):
         body = json.dumps({"ok": True}).encode()
         with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
