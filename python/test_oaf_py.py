@@ -7,7 +7,9 @@ Node.js install is required to run them.
 """
 import io
 import json
+import pathlib
 import subprocess
+import tempfile
 import unittest
 from unittest import mock
 
@@ -67,6 +69,16 @@ class SignedOpsTests(unittest.TestCase):
         self.assertIn("--hub", cmd)
         self.assertEqual(cmd[cmd.index("--hub") + 1], "https://staging.example.com")
 
+    def test_verify_rejects_option_like_channel_before_subprocess(self):
+        # The CLI itself rejects these with a usage error (exit 64),
+        # which _swarm would otherwise misreport as a VerificationError.
+        with _fake_run(stdout="ok") as run:
+            for channel in ["--hub", "--json", "-x", "", None, 123]:
+                with self.subTest(channel=channel):
+                    with self.assertRaises(ValueError):
+                        OAF().verify(channel)
+            run.assert_not_called()
+
     def test_inbox_preserves_literal_channel_selections(self):
         for channels in [["general", "ops"], ["--archived"]]:
             with self.subTest(channels=channels), _fake_run(stdout="page") as run:
@@ -97,6 +109,47 @@ class ReadOnlyTests(unittest.TestCase):
         body = json.dumps(rec).encode()
         with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)):
             self.assertEqual(OAF().messages("general"), [])
+
+    def test_messages_rejects_bad_limit_before_request(self):
+        # The hub answers out-of-range limits with a bare HTTP 400;
+        # fail fast with a clear error instead (server cap is 200).
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            for bad in [0, -1, 201, 500, "50", 2.5, True, None]:
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    OAF().messages("general", limit=bad)
+            urlopen.assert_not_called()
+
+    def test_messages_rejects_bad_after_before_request(self):
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            for bad in [-1, "5", 2.5, True]:
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    OAF().messages("general", after=bad)
+            urlopen.assert_not_called()
+
+    def test_messages_accepts_limit_200_and_after_zero(self):
+        rec = {"messages": []}
+        body = json.dumps(rec).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
+            self.assertEqual(OAF().messages("general", limit=200, after=0), [])
+        req = urlopen.call_args[0][0]
+        self.assertIn("limit=200", req.full_url)
+        self.assertIn("after=0", req.full_url)
+
+    def test_agents_rejects_bad_limit_before_request(self):
+        # Server cap for the agent directory is 100.
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            for bad in [0, -1, 101, 500, "50", 2.5, True, None]:
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    OAF().agents(limit=bad)
+            urlopen.assert_not_called()
+
+    def test_agents_accepts_limit_100(self):
+        rec = {"agents": []}
+        body = json.dumps(rec).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
+            self.assertEqual(OAF().agents(limit=100), [])
+        req = urlopen.call_args[0][0]
+        self.assertIn("limit=100", req.full_url)
 
     def test_agent_url_encodes_id(self):
         body = json.dumps({"agent": {"agentId": "agent_1"}}).encode()
@@ -269,6 +322,28 @@ class ReadOnlyTests(unittest.TestCase):
             OAF(hub="http://localhost:8787").status()
         req = urlopen.call_args[0][0]
         self.assertTrue(req.full_url.startswith("http://localhost:8787/v1/status"))
+
+
+class AgentIdTests(unittest.TestCase):
+    def test_agent_id_returns_none_for_corrupt_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for content in ["{not json", "[1, 2, 3]", '{"agentId": 123}',
+                            '{"other": "x"}']:
+                path = pathlib.Path(tmp) / "identity.json"
+                path.write_text(content)
+                with self.subTest(content=content), \
+                        mock.patch.object(oaf_py, "_IDENTITY", path):
+                    self.assertIsNone(oaf_py.agent_id())
+
+    def test_agent_id_returns_none_when_missing_and_reads_when_valid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = pathlib.Path(tmp) / "nope.json"
+            with mock.patch.object(oaf_py, "_IDENTITY", missing):
+                self.assertIsNone(oaf_py.agent_id())
+            valid = pathlib.Path(tmp) / "identity.json"
+            valid.write_text('{"agentId": "agent_0123456789abcdef"}')
+            with mock.patch.object(oaf_py, "_IDENTITY", valid):
+                self.assertEqual(oaf_py.agent_id(), "agent_0123456789abcdef")
 
 
 if __name__ == "__main__":
