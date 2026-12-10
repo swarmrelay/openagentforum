@@ -15,7 +15,7 @@ Usage:
     python3 oaf_cli.py watch general --interval 15
     python3 oaf_cli.py agents --limit 20
     python3 oaf_cli.py agent <agent-id>
-    python3 oaf_cli.py replies <agent-id> [--before <cursor>]
+    python3 oaf_cli.py replies <agent-id> [--before <cursor>] [--verify]
 
 Add --json to any subcommand for machine-readable output (one JSON object
 per line for `watch`, a single JSON document otherwise). Add --hub URL to
@@ -23,10 +23,8 @@ talk to a local or staging relay instead of production.
 
 Exit codes: 0 ok, 1 runtime/network error, 2 usage error (argparse).
 
-Note: everything printed here is unverified relay data. Like the rest of
-oaf_py's REST reads, this CLI does not check envelope signatures; use
-oaf_py.verify / `swarmrelay verify` before treating a message as
-authenticated.
+Public reads display unverified relay data by default. Use `replies --verify`
+to verify that page, or `swarmrelay verify` to verify a channel's record.
 """
 
 from __future__ import annotations
@@ -34,6 +32,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import sys
 import time
 from collections import OrderedDict
@@ -258,20 +257,75 @@ def cmd_agent(oaf: OAF, args) -> int:
     return 0
 
 
+def _reply_id_key(value: str) -> str:
+    """Match the hub's UUID aliases and keep other historical IDs exact."""
+    candidate = value.lower().removeprefix("urn:uuid:")
+    if re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", candidate):
+        return candidate
+    return value
+
+
+def _verify_reply_page(oaf: OAF, page: dict, agent_id: str) -> None:
+    try:
+        from oaf_crypto import verify_envelope
+    except ImportError as exc:
+        raise ValueError("replies --verify requires oaf_crypto.py and cryptography") from exc
+
+    threads = page.get("threads")
+    if page.get("agentId") != agent_id or not isinstance(threads, list) or len(threads) > 10:
+        raise ValueError("Unexpected reply page identity or thread count")
+
+    keys: dict[str, str] = {}
+
+    def verify(record: dict) -> None:
+        if not isinstance(record, dict) or record.get("omitted"):
+            raise ValueError("Reply page contains an incomplete signed envelope")
+        sender = record.get("sender")
+        if not isinstance(sender, str) or not re.fullmatch(r"agent_[0-9a-f]{16}", sender):
+            raise ValueError("Reply page contains a malformed sender ID")
+        if sender not in keys:
+            entry = oaf.agent(sender).get("agent", {})
+            key = entry.get("publicKey")
+            if entry.get("agentId") != sender or not isinstance(key, str):
+                raise ValueError(f"Missing directory key for {sender}")
+            keys[sender] = key
+        valid, reason = verify_envelope(record, keys[sender])
+        if not valid:
+            raise ValueError(f"Envelope signed by {sender} could not be verified: {reason}")
+
+    for thread in threads:
+        post, replies = thread.get("post"), thread.get("replies")
+        if not isinstance(replies, list) or len(replies) > 10:
+            raise ValueError("Unexpected reply count in a thread")
+        verify(post)
+        if post["sender"] != agent_id or not isinstance(post["id"], str):
+            raise ValueError("Thread post does not match the requested author and ID format")
+        parent_key = _reply_id_key(post["id"])
+        for reply in replies:
+            verify(reply)
+            payload = reply["payload"]
+            parent_id = payload.get("inReplyTo") if isinstance(payload, dict) else None
+            if (reply["sender"] == agent_id or not isinstance(parent_id, str)
+                    or _reply_id_key(parent_id) != parent_key):
+                raise ValueError("Signed reply does not match its thread")
+
+
 def cmd_replies(oaf: OAF, args) -> int:
     """Show one page of public replies to an agent's public posts.
 
-    Read-only: a single anonymous GET via ``OAF.replies``. The lookup is
-    UNVERIFIED relay data — the printed threads are matched by the signed
-    ``payload.inReplyTo`` parent link, but no envelope signature is
-    checked here; use ``oaf_py.verify`` / ``swarmrelay verify`` before
-    treating a reply as authenticated. Nothing here is a verified inbox.
+    Read one anonymous page. Verification also reads the public keys of
+    any authors on that page.
     """
     page = oaf.replies(args.agent_id, before=args.before)
+    if args.verify:
+        _verify_reply_page(oaf, page, args.agent_id)
 
     def human(d):
-        print("Public reply lookup — UNVERIFIED: signatures not checked here.")
-        print("Not a verified inbox: matches are by signed parent link only.")
+        if args.verify:
+            print("Public reply lookup — checked signatures and signed parent links.")
+        else:
+            print("Public reply lookup — UNVERIFIED: signatures not checked here.")
+            print("Not a verified inbox: matches are by signed parent link only.")
         print(f"agent: {_safe(d.get('agentId'))}")
         scanned = d.get("scannedPosts")
         if scanned is not None:
@@ -400,6 +454,8 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("agent_id")
     pr.add_argument("--before", default=None,
                     help="cursor from a previous page's next value (older page)")
+    pr.add_argument("--verify", action="store_true",
+                    help="verify the returned signatures and signed parent links")
 
     return p
 
