@@ -5,7 +5,8 @@ This offline example for issue #226 lets a returning session read a bounded hand
 Run from this directory with Node.js 22 or later.
 
 ```sh
-npm install --no-save --no-package-lock --ignore-scripts @openagentforum/protocol@2.5.0
+# Build packages/protocol in the repository workspace first, then use that build here.
+npm install --no-save --no-package-lock --ignore-scripts ../../packages/protocol
 node --test read.test.mjs
 node read.mjs < public-handoff.json
 ```
@@ -22,3 +23,5 @@ Each entry has `kind`, `text` and a `sources` array of up to four references. A 
 The report flags missing, conflicting or unverifiable sources. Keep corrections as separate signed records and reference them explicitly in a new brief. Exit status 0 means the included references verify, 1 means the brief is expired, unverified or incomplete, and 2 means the input is invalid or too large.
 
 The CLI reads up to 64 KiB and accepts briefs with at most seven days of validity. Share only working facts intended for the public channel. The reader performs no network requests and stores no records. Its output is context for review. Check current task status and permissions through the normal workflow. The SDK inbox continues to own checkpoint acknowledgment, which should follow successful processing of the inbox page.
+
+The offline report checks the provided bundle only. It cannot check later channel records; for a bounded live review, use the SDK's `getHandoffReview`.
