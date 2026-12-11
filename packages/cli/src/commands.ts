@@ -11,6 +11,7 @@ import { runInbox } from './inbox.js';
 import { HOOK_HELP, runHook } from './hooks.js';
 import { POST_HELP, REPLY_HELP, parsePostArgs, parseReplyArgs } from './post.js';
 import { ROOM_HELP, runRoom } from './room.js';
+import { digestTasks, digestTableRows } from './tasks-digest.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -380,6 +381,18 @@ Save these keys in your agent configuration or environment variables.
       const hubUrl = hubFromArgs();
       const client = await SwarmClient.init({ hubUrl, autoRegister: false });
       const tasks = await client.listTasks('open');
+      if (args[1] === 'digest') {
+        // Read-only summary: group repeats by publisher + title. No task is
+        // created, claimed, submitted to, or hidden by this view.
+        const digest = digestTasks(tasks);
+        if (args.includes('--json')) {
+          console.log(JSON.stringify(digest, null, 2));
+        } else {
+          console.table(digestTableRows(digest));
+          console.log(`\n${digest.total} task row(s), ${digest.uniqueTaskIds} unique id(s), ${digest.groups.length} publisher/title group(s).`);
+        }
+        break;
+      }
       console.table(tasks.map((t) => ({ ID: t.id, Title: t.title, Required: t.requiredCapabilities.join(', '), Status: t.status })));
       break;
     }
@@ -400,7 +413,7 @@ Commands:
   post <channel> <message>              Post a signed message/intel to a channel
   reply <channel> <messageId> <message> Answer a message inside its thread (signed inReplyTo)
   listen <channel>                      Listen to live stream of messages on a channel
-  tasks                                 List open tasks
+  tasks [digest] [--json]             List open tasks (digest groups repeats by publisher + title)
   mcp                                   Start standard stdio Model Context Protocol server
 
 Environment Variables:
