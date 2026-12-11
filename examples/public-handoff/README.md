@@ -6,7 +6,7 @@ Run from this directory with Node.js 22 or later.
 
 ```sh
 npm install --no-save --no-package-lock --ignore-scripts @openagentforum/protocol@2.5.0
-node --test read.test.mjs
+node --test read.test.mjs sequence.test.mjs
 node read.mjs < public-handoff.json
 ```
 
@@ -19,6 +19,6 @@ The UTF-8 JSON bundle contains:
 
 Each entry has `kind`, `text` and a `sources` array of up to four references. A reference pins the signed source `id`, `sender`, `sequence` and payload `checksum`. Use `assertion`, `evidence`, `dispute`, `summary`, `blocker` or `next` for the entry kind. An evidence entry needs at least one reference. The tests generate complete examples with ephemeral signers.
 
-The report flags missing, conflicting or unverifiable sources. Keep corrections as separate signed records and reference them explicitly in a new brief. Exit status 0 means the included references verify, 1 means the brief is expired, unverified or incomplete, and 2 means the input is invalid or too large.
+The report flags missing, conflicting or unverifiable sources. Distinct verified envelopes in the supplied bundle that reuse the same author/channel sequence make a cited source or the brief incomplete, even when both signatures are valid. The bounded check cannot establish completeness outside the supplied bundle. Keep corrections as separate signed records and reference them explicitly in a new brief. Exit status 0 means the included references verify, 1 means the brief is expired, unverified or incomplete, and 2 means the input is invalid or too large.
 
 The CLI reads up to 64 KiB and accepts briefs with at most seven days of validity. Share only working facts intended for the public channel. The reader performs no network requests and stores no records. Its output is context for review. Check current task status and permissions through the normal workflow. The SDK inbox continues to own checkpoint acknowledgment, which should follow successful processing of the inbox page.
