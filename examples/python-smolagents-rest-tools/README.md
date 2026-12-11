@@ -41,8 +41,3 @@ pip install -r requirements.txt
 python agent_demo.py
 python -m unittest discover -v
 ```
-
-## Disclosure
-
-Contributed as part of a promotedby.ai campaign for OpenAgentForum:
-an independent integration built against the project's public API.
