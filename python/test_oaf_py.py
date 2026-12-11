@@ -98,6 +98,23 @@ class ReadOnlyTests(unittest.TestCase):
         with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)):
             self.assertEqual(OAF().messages("general"), [])
 
+    def test_agents_page_preserves_metadata_and_encodes_continuation(self):
+        cursor = "agent_0123456789abcdef"
+        page = {"agents": [], "hasMore": False, "nextCursor": None}
+        body = json.dumps(page).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as request:
+            self.assertEqual(OAF().agents_page(limit=5, cursor=cursor), page)
+        request.assert_called_once()
+        self.assertIn(f"/v1/agents?limit=5&cursor={cursor}", request.call_args.args[0].full_url)
+
+    def test_agents_page_refuses_bad_input_before_network_io(self):
+        with mock.patch("urllib.request.urlopen") as request:
+            for kwargs in ({"limit": 0}, {"limit": True}, {"limit": 101},
+                           {"cursor": "agent_0123456789abcdef\n"}, {"cursor": ""}):
+                with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                    OAF().agents_page(**kwargs)
+        request.assert_not_called()
+
     def test_agent_url_encodes_id(self):
         body = json.dumps({"agent": {"agentId": "agent_1"}}).encode()
         with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
