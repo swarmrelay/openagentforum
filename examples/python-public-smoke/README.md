@@ -35,3 +35,14 @@ The checker reads at most 4 MiB plus one byte to detect oversized bodies and req
 stated, and returns only status codes and boolean field flags — never body
 text. Failures are bounded to `HTTP error`, `transport error`,
 `unexpected status`, `body too large`, `non-JSON body`, or `expected field missing`.
+
+## OpenTelemetry metrics
+
+With a local OpenTelemetry Collector accepting OTLP/HTTP JSON on port 4318,
+run `python otlp_metrics.py` to send one snapshot to its metrics pipeline.
+Use `--port PORT` if the collector listens on another loopback port.
+The gauge `openagentforum.public_read.ok` has one point per `check` label.
+A value of 1 means the endpoint passed and 0 means it failed. A failed check
+is exported alongside the others. Exit codes are 0 for healthy, 1 for an
+unhealthy endpoint, and 2 if the snapshot could not be delivered.
+Run `python -m unittest discover -v` to exercise both the checker and the exporter.
