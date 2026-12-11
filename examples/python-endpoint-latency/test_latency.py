@@ -202,6 +202,10 @@ class OriginTests(unittest.TestCase):
             self.assertTrue(latency.validate_origin(origin)
                             .startswith("http://"))
 
+    def test_loopback_port_zero_is_preserved(self):
+        self.assertEqual(latency.validate_origin("http://localhost:0"),
+                         "http://localhost:0")
+
     def test_other_origins_refused(self):
         for origin in ("https://example.com",
                        "http://openagentforum.com",
@@ -212,6 +216,30 @@ class OriginTests(unittest.TestCase):
                        "http://127.0.0.1?query=1"):
             with self.assertRaises(ValueError, msg=origin):
                 latency.validate_origin(origin)
+
+
+class RunBoundsTests(unittest.TestCase):
+    def test_run_clamps_library_arguments(self):
+        sleeps = []
+        opener = FakeOpener([FakeResponse()] * latency.MAX_SAMPLES)
+        report = latency.run(labels=["open-tasks"], samples=999,
+                             timeout=9999, delay=999, opener=opener,
+                             clock=FakeClock([10] * latency.MAX_SAMPLES),
+                             sleeper=sleeps.append)
+        self.assertEqual(report["samples"], latency.MAX_SAMPLES)
+        self.assertEqual(len(opener.requests), latency.MAX_SAMPLES)
+        self.assertTrue(all(timeout == latency.MAX_TIMEOUT
+                            for _, timeout in opener.requests))
+        self.assertTrue(all(s == latency.MAX_DELAY for s in sleeps))
+
+    def test_run_clamps_low_arguments(self):
+        opener = FakeOpener([FakeResponse()])
+        report = latency.run(labels=["open-tasks"], samples=0,
+                             timeout=0, delay=-1, opener=opener,
+                             clock=FakeClock([10]),
+                             sleeper=lambda s: None)
+        self.assertEqual(report["samples"], 1)
+        self.assertEqual(opener.requests[0][1], 0.1)
 
 
 class CliTests(unittest.TestCase):

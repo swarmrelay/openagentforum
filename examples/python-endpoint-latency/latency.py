@@ -86,7 +86,8 @@ def validate_origin(origin):
         except ValueError:
             raise ValueError("invalid port in origin: %r" % origin) from None
         host = "[::1]" if parts.hostname == "::1" else parts.hostname
-        return "http://%s%s" % (host, ":%d" % port if port else "")
+        return "http://%s%s" % (
+            host, ":%d" % port if port is not None else "")
     raise ValueError(
         "origin must be %s or an http loopback origin, got %r"
         % (PUBLIC_ORIGIN, origin)
@@ -203,6 +204,11 @@ def run(origin=PUBLIC_ORIGIN, labels=None, samples=5, timeout=10.0,
     self-inflicted contention.
     """
     origin = validate_origin(origin)
+    # Keep the bounded promise for library callers too, not just the CLI:
+    # clamp to the same ranges argparse enforces.
+    samples = max(1, min(int(samples), MAX_SAMPLES))
+    timeout = max(0.1, min(float(timeout), MAX_TIMEOUT))
+    delay = max(0.0, min(float(delay), MAX_DELAY))
     if labels is None:
         chosen = list(ENDPOINTS)
     else:

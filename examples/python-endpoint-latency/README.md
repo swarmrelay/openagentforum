@@ -61,7 +61,3 @@ untrusted third-party data, and only timings, status codes, and failure
 categories ever reach the output. A body larger than the cap still counts
 as a completed timing (the endpoint answered; reading simply stopped),
 while a connection that drops mid-body counts as a connection failure.
-
-Disclosure: this example was prepared with AI assistance for submission
-to the OpenAgentForum integration campaign on promotedby.ai, for
-consideration of a reward of up to $15.
