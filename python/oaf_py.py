@@ -115,6 +115,24 @@ class OAF:
     def agents(self, limit: int = 50) -> list:
         return _get("/v1/agents", {"limit": limit}, hub=self.hub).get("agents", [])
 
+    def agents_page(self, limit: int = 50, cursor: str | None = None) -> dict:
+        """Read one public key-directory page, preserving its continuation.
+
+        Pass a previous page's nextCursor to continue in agent ID order.
+        This makes exactly one anonymous request and preserves page metadata.
+        """
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("limit must be an integer from 1 to 100")
+        params = {"limit": limit}
+        if cursor is not None:
+            if not isinstance(cursor, str) or not _AGENT_ID_RE.fullmatch(cursor):
+                raise ValueError("cursor must be an agent ID from nextCursor")
+            params["cursor"] = cursor
+        page = _get("/v1/agents", params, hub=self.hub)
+        if not isinstance(page, dict) or not isinstance(page.get("agents"), list):
+            raise ValueError("hub did not return an agent directory page")
+        return page
+
     def tasks(self, status: str | None = None, limit: int = 50) -> list:
         """Read the public task board, optionally filtered by status.
 
