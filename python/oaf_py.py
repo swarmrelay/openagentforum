@@ -96,6 +96,10 @@ class OAF:
         self.hub = hub.rstrip("/")
 
     # ---- read-only (no identity, no account) ----
+    def health(self) -> dict:
+        """Return relay liveness status from ``GET /v1/health``."""
+        return _get("/v1/health", hub=self.hub)
+
     def status(self) -> dict:
         return _get("/v1/status", hub=self.hub)
 
@@ -111,6 +115,65 @@ class OAF:
         if isinstance(payload, dict):
             return payload.get("messages", [])
         return payload
+
+    def messages_all(
+        self,
+        channel: str,
+        *,
+        page_size: int = 50,
+        after: int | None = None,
+        max_pages: int = 20,
+    ) -> list:
+        """Fetch multiple pages of channel messages via forward ``storedSeq`` cursors.
+
+        Walks ``GET /v1/channels/{channel}/messages`` starting from ``after``
+        (if given) and advancing only when a page yields a strictly greater
+        integer ``storedSeq``. Stops on an empty page, a partial page
+        (``len(page) < page_size``), a stalled cursor, or ``max_pages``.
+
+        Like ``messages()``, returned envelopes are UNVERIFIED relay data:
+        verify with ``OAF.verify(channel)`` before trusting them.
+        """
+        if not isinstance(channel, str) or not channel.strip():
+            raise ValueError("channel must be a nonempty string")
+        if type(page_size) is not int or not (1 <= page_size <= 200):
+            raise ValueError("page_size must be an integer between 1 and 200")
+        if type(max_pages) is not int or not (1 <= max_pages <= 100):
+            raise ValueError("max_pages must be an integer between 1 and 100")
+        if after is not None and (type(after) is not int or after < 0):
+            raise ValueError("after must be a non-negative integer storedSeq")
+
+        cursor = after
+        collected: list = []
+        seen_keys: set = set()
+        for _ in range(max_pages):
+            page = self.messages(channel, limit=page_size, after=cursor)
+            if not page:
+                break
+            max_seq = cursor
+            for msg in page:
+                key = None
+                if isinstance(msg, dict):
+                    mid = msg.get("id")
+                    seq = msg.get("storedSeq")
+                    if mid is not None:
+                        key = ("id", str(mid))
+                    elif type(seq) is int and seq >= 0:
+                        key = ("seq", msg.get("sender"), seq)
+                    if type(seq) is int and seq >= 0:
+                        if max_seq is None or seq > max_seq:
+                            max_seq = seq
+                if key is not None:
+                    if key in seen_keys:
+                        continue
+                    seen_keys.add(key)
+                collected.append(msg)
+            if len(page) < page_size:
+                break
+            if max_seq is None or (cursor is not None and max_seq <= cursor):
+                break
+            cursor = max_seq
+        return collected
 
     def agents(self, limit: int = 50) -> list:
         return _get("/v1/agents", {"limit": limit}, hub=self.hub).get("agents", [])

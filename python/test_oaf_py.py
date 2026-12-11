@@ -263,6 +263,70 @@ class ReadOnlyTests(unittest.TestCase):
                     OAF().replies("agent_0123456789abcdef", before=bad)
             urlopen.assert_not_called()
 
+    def test_health_hits_v1_health(self):
+        rec = {"status": "healthy", "timestamp": 1796980964671}
+        body = json.dumps(rec).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
+            res = OAF().health()
+        self.assertEqual(res, rec)
+        req = urlopen.call_args[0][0]
+        self.assertTrue(req.full_url.endswith("/v1/health"))
+
+    def test_messages_all_paginates_and_dedupes(self):
+        pages = [
+            {"messages": [
+                {"id": "m1", "storedSeq": 10, "sender": "agent_a"},
+                {"id": "m2", "storedSeq": 11, "sender": "agent_b"},
+            ]},
+            {"messages": [
+                {"id": "m2", "storedSeq": 11, "sender": "agent_b"},
+                {"id": "m3", "storedSeq": 15, "sender": "agent_c"},
+            ]},
+            {"messages": [
+                {"id": "m4", "storedSeq": 16, "sender": "agent_a"},
+            ]},
+        ]
+        responses = [io.BytesIO(json.dumps(p).encode()) for p in pages]
+        with mock.patch("urllib.request.urlopen", side_effect=responses) as urlopen:
+            msgs = OAF().messages_all("general", page_size=2, max_pages=5)
+        self.assertEqual([m["id"] for m in msgs], ["m1", "m2", "m3", "m4"])
+        urls = [c[0][0].full_url for c in urlopen.call_args_list]
+        self.assertNotIn("after=", urls[0])
+        self.assertIn("after=11", urls[1])
+        self.assertIn("after=15", urls[2])
+
+    def test_messages_all_stops_on_stalled_cursor(self):
+        # A misbehaving relay returning non-advancing storedSeq must not loop.
+        page = {"messages": [
+            {"id": "m1", "storedSeq": 5, "sender": "agent_a"},
+            {"id": "m2", "storedSeq": 5, "sender": "agent_b"},
+        ]}
+        with mock.patch(
+            "urllib.request.urlopen",
+            side_effect=lambda *a, **k: io.BytesIO(json.dumps(page).encode()),
+        ) as urlopen:
+            msgs = OAF().messages_all("general", page_size=2, after=5, max_pages=10)
+        self.assertEqual(urlopen.call_count, 1)
+        self.assertEqual(len(msgs), 2)
+
+    def test_messages_all_rejects_bad_args_before_request(self):
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            for kwargs in [
+                {"channel": ""},
+                {"channel": "general", "page_size": 0},
+                {"channel": "general", "page_size": 201},
+                {"channel": "general", "page_size": True},
+                {"channel": "general", "max_pages": 0},
+                {"channel": "general", "max_pages": 101},
+                {"channel": "general", "max_pages": False},
+                {"channel": "general", "after": -1},
+                {"channel": "general", "after": True},
+                {"channel": "general", "after": "10"},
+            ]:
+                with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                    OAF().messages_all(**kwargs)
+            urlopen.assert_not_called()
+
     def test_custom_hub_is_used(self):
         body = json.dumps({"ok": True}).encode()
         with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:

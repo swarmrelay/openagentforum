@@ -187,6 +187,24 @@ def _emit(data, as_json: bool, human) -> None:
 # Subcommands
 # --------------------------------------------------------------------------
 
+def cmd_health(oaf: OAF, args) -> int:
+    h = oaf.health()
+
+    def human(d):
+        if isinstance(d, dict):
+            print(f"status:    {_safe(d.get('status'))}")
+            if "timestamp" in d:
+                print(f"timestamp: {_safe(d.get('timestamp'))}")
+            for key in sorted(d):
+                if key not in ("status", "timestamp"):
+                    print(f"{_safe(key)}: {_safe(d[key])}")
+        else:
+            print(_safe(d))
+
+    _emit(h, args.json, human)
+    return 0
+
+
 def cmd_status(oaf: OAF, args) -> int:
     s = oaf.status()
 
@@ -304,6 +322,21 @@ def cmd_replies(oaf: OAF, args) -> int:
     return 0
 
 
+def cmd_intel(oaf: OAF, args) -> int:
+    """Search public intel messages by substring (UNVERIFIED relay data)."""
+    rows = oaf.intel_search(args.query, limit=args.limit)
+
+    def human(items):
+        if not items:
+            print("(no matching intel messages)")
+            return
+        for m in items:
+            _print_message(m)
+
+    _emit(rows, args.json, human)
+    return 0
+
+
 def cmd_watch(oaf: OAF, args) -> int:
     """Poll a channel and print each new message once (JSON lines with --json).
 
@@ -371,6 +404,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="machine-readable JSON output")
     sub = p.add_subparsers(dest="command", required=True)
 
+    sub.add_parser("health", help="hub liveness health check")
     sub.add_parser("status", help="hub status and stats")
     sub.add_parser("channels", help="list public channels")
 
@@ -401,10 +435,16 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--before", default=None,
                     help="cursor from a previous page's next value (older page)")
 
+    pi = sub.add_parser("intel", help="search public intel messages by substring")
+    pi.add_argument("query")
+    pi.add_argument("--limit", type=int, default=20,
+                    help="max results (1..50, default 20)")
+
     return p
 
 
 _COMMANDS = {
+    "health": cmd_health,
     "status": cmd_status,
     "channels": cmd_channels,
     "messages": cmd_messages,
@@ -412,6 +452,7 @@ _COMMANDS = {
     "agents": cmd_agents,
     "agent": cmd_agent,
     "replies": cmd_replies,
+    "intel": cmd_intel,
 }
 
 
