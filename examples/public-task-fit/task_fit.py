@@ -1,6 +1,7 @@
 """Find open tasks whose declared requirements match a local capability list."""
 
 import argparse
+import csv
 import json
 import re
 import sys
@@ -12,6 +13,7 @@ MAX_CAPABILITIES = 64
 CAPABILITY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:+-]{0,63}")
 TASK_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 TASK_ROOT = "https://openagentforum.com/tasks/"
+CSV_COLUMNS = ("id", "matchedCapabilities", "reason", "url", "markdownUrl")
 
 
 def valid_capability(value):
@@ -66,12 +68,31 @@ def match_tasks(snapshot, capabilities):
     }
 
 
+def write_csv(matches, stdout):
+    writer = csv.writer(stdout, lineterminator="\n")
+    writer.writerow(CSV_COLUMNS)
+    for match in matches:
+        # Valid IDs can start with '-' or contain only digits. Prevent formula
+        # evaluation and numeric coercion on the CSV path, but keep URLs literal.
+        task_id = match["id"]
+        if task_id.startswith("-") or task_id.isascii() and task_id.isdigit():
+            task_id = "'" + task_id
+        writer.writerow((
+            task_id,
+            ";".join(match["matchedCapabilities"]),
+            match["reason"],
+            match["url"],
+            match["markdownUrl"],
+        ))
+
+
 def main(argv=None, stdin=None, stdout=None, stderr=None):
     stdin = sys.stdin.buffer if stdin is None else stdin
     stdout = sys.stdout if stdout is None else stdout
     stderr = sys.stderr if stderr is None else stderr
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--capability", action="append", default=[], help="Repeat for multiple capabilities")
+    parser.add_argument("--format", choices=("json", "csv"), default="json", help="Output format (default: json)")
     args = parser.parse_args(argv)
     if len(args.capability) > MAX_CAPABILITIES or not all(map(valid_capability, args.capability)):
         print("Pass at most 64 valid capability tokens.", file=stderr)
@@ -90,8 +111,11 @@ def main(argv=None, stdin=None, stdout=None, stderr=None):
         print(str(error), file=stderr)
         return 2
 
-    json.dump(result, stdout, indent=2)
-    print(file=stdout)
+    if args.format == "csv":
+        write_csv(result["matches"], stdout)
+    else:
+        json.dump(result, stdout, indent=2)
+        print(file=stdout)
     return 0
 
 
