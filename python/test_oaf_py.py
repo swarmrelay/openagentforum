@@ -291,7 +291,7 @@ class ReadOnlyTests(unittest.TestCase):
             msgs = OAF().messages_all("general", page_size=2, max_pages=5)
         self.assertEqual([m["id"] for m in msgs], ["m1", "m2", "m3", "m4"])
         urls = [c[0][0].full_url for c in urlopen.call_args_list]
-        self.assertNotIn("after=", urls[0])
+        self.assertIn("after=0", urls[0])
         self.assertIn("after=11", urls[1])
         self.assertIn("after=15", urls[2])
 
@@ -320,6 +320,7 @@ class ReadOnlyTests(unittest.TestCase):
                 {"channel": "general", "max_pages": 101},
                 {"channel": "general", "max_pages": False},
                 {"channel": "general", "after": -1},
+                {"channel": "general", "after": None},
                 {"channel": "general", "after": True},
                 {"channel": "general", "after": "10"},
             ]:

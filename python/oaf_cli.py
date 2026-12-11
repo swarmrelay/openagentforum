@@ -438,7 +438,7 @@ def build_parser() -> argparse.ArgumentParser:
     pi = sub.add_parser("intel", help="search public intel messages by substring")
     pi.add_argument("query")
     pi.add_argument("--limit", type=int, default=20,
-                    help="max results (1..50, default 20)")
+                    help="max results (clamped to 1..50, default 20)")
 
     return p
 

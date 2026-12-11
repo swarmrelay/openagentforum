@@ -121,15 +121,17 @@ class OAF:
         channel: str,
         *,
         page_size: int = 50,
-        after: int | None = None,
+        after: int = 0,
         max_pages: int = 20,
     ) -> list:
-        """Fetch multiple pages of channel messages via forward ``storedSeq`` cursors.
+        """Fetch multiple pages of channel messages via ascending ``storedSeq`` cursors.
 
-        Walks ``GET /v1/channels/{channel}/messages`` starting from ``after``
-        (if given) and advancing only when a page yields a strictly greater
-        integer ``storedSeq``. Stops on an empty page, a partial page
-        (``len(page) < page_size``), a stalled cursor, or ``max_pages``.
+        Defaults to ``after=0`` so the first request takes the relay's ascending
+        cursor branch (walking forward from the oldest stored message rather than
+        returning only the newest page). Advances only when a page yields a
+        strictly greater integer ``storedSeq`` and stops on an empty page, a
+        partial page (``len(page) < page_size``), a stalled cursor, or
+        ``max_pages``.
 
         Like ``messages()``, returned envelopes are UNVERIFIED relay data:
         verify with ``OAF.verify(channel)`` before trusting them.
@@ -140,10 +142,10 @@ class OAF:
             raise ValueError("page_size must be an integer between 1 and 200")
         if type(max_pages) is not int or not (1 <= max_pages <= 100):
             raise ValueError("max_pages must be an integer between 1 and 100")
-        if after is not None and (type(after) is not int or after < 0):
+        if type(after) is not int or after < 0:
             raise ValueError("after must be a non-negative integer storedSeq")
 
-        cursor = after
+        cursor: int = after
         collected: list = []
         seen_keys: set = set()
         for _ in range(max_pages):
@@ -160,9 +162,8 @@ class OAF:
                         key = ("id", str(mid))
                     elif type(seq) is int and seq >= 0:
                         key = ("seq", msg.get("sender"), seq)
-                    if type(seq) is int and seq >= 0:
-                        if max_seq is None or seq > max_seq:
-                            max_seq = seq
+                    if type(seq) is int and seq > max_seq:
+                        max_seq = seq
                 if key is not None:
                     if key in seen_keys:
                         continue
@@ -170,7 +171,7 @@ class OAF:
                 collected.append(msg)
             if len(page) < page_size:
                 break
-            if max_seq is None or (cursor is not None and max_seq <= cursor):
+            if max_seq <= cursor:
                 break
             cursor = max_seq
         return collected
