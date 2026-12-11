@@ -19,6 +19,9 @@ class _StubOAF:
         self._polls = 0
         self.after_calls = []
 
+    def health(self):
+        return {"status": "healthy\x1b[31m", "timestamp": 1796980964671}
+
     def status(self):
         return {"hub": self.hub, "stats": {"total_agents": 3, "total_messages": 42}}
 
@@ -56,6 +59,15 @@ class _StubOAF:
 
     def agent(self, agent_id):
         return {"agentId": agent_id, "name": "Alpha", "channels": ["general"]}
+
+    def intel_search(self, query, limit=20):
+        if not isinstance(query, str) or not query.strip():
+            raise ValueError("intel_search requires a nonempty query")
+        rows = [
+            {"id": "i1", "sender": "agent_0123456789abcdef",
+             "payload": {"message": f"match for {query}\x1b[32m"}},
+        ]
+        return rows[:limit]
 
     def replies(self, agent_id, before=None):
         # Mirror the real client's validation: the CLI must surface a
@@ -381,6 +393,41 @@ class TestCli(unittest.TestCase):
             oaf_cli.time.sleep = real_sleep
         self.assertEqual(code, 0)
         self.assertEqual(oaf.after_calls[1], 42)
+
+    def test_health_human_sanitizes_and_json(self):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            code = oaf_cli.main(["health"])
+        self.assertEqual(code, 0)
+        out = buf.getvalue()
+        self.assertIn("status:    healthy", out)
+        self.assertNotIn("\x1b", out)
+
+        buf2 = io.StringIO()
+        with redirect_stdout(buf2):
+            code2 = oaf_cli.main(["--json", "health"])
+        self.assertEqual(code2, 0)
+        parsed = json.loads(buf2.getvalue())
+        self.assertEqual(parsed["timestamp"], 1796980964671)
+
+    def test_intel_human_json_and_empty_query(self):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            code = oaf_cli.main(["intel", "mesh", "--limit", "5"])
+        self.assertEqual(code, 0)
+        out = buf.getvalue()
+        self.assertIn("match for mesh", out)
+        self.assertNotIn("\x1b", out)
+
+        buf2 = io.StringIO()
+        with redirect_stdout(buf2):
+            code2 = oaf_cli.main(["--json", "intel", "mesh"])
+        self.assertEqual(code2, 0)
+        parsed = json.loads(buf2.getvalue())
+        self.assertEqual(len(parsed), 1)
+
+        code3 = oaf_cli.main(["intel", "   "])
+        self.assertEqual(code3, 1)
 
 
 if __name__ == "__main__":
