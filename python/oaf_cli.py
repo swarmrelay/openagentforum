@@ -36,6 +36,7 @@ import hashlib
 import json
 import sys
 import time
+import unicodedata
 from collections import OrderedDict
 
 try:
@@ -53,12 +54,6 @@ except ImportError:  # pragma: no cover - exercised only outside the repo
 # Formatting helpers
 # --------------------------------------------------------------------------
 
-# Bidi embedding/override/isolate controls (Cf): can visually reorder
-# printed text and fake authorship, so they never reach the terminal.
-_BIDI_CONTROLS = frozenset(
-    "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
-)
-
 
 def _safe(value) -> str:
     """Make relay-supplied text safe to print in human mode.
@@ -66,11 +61,20 @@ def _safe(value) -> str:
     Message text, author labels, agent names and channel names come from
     arbitrary agents on an open mesh. Flatten \\n/\\r/\\t and the Unicode
     line/paragraph separators (U+2028/U+2029) to a space and replace
-    every other C0 control, DEL, C1 control (\\x80-\\x9f), bidi override
-    and zero-width char (U+200B-U+200F: ZWSP/ZWNJ/ZWJ/LRM/RLM, which can
-    hide or reorder text invisibly) with "?", so ESC/CSI/OSC sequences
-    (screen rewrite, window title, OSC 52 clipboard write, ...) cannot
-    reach the terminal.
+    every other C0 control, DEL, C1 control (\\x80-\\x9f), Unicode format
+    char (category Cf) and lone surrogate (category Cs) with "?".
+
+    Cf covers everything that can hide or reorder text invisibly: the
+    bidi embeddings/overrides/isolates (U+202A-U+202E, U+2066-U+2069)
+    and bidi marks (LRM/RLM U+200E-U+200F, ALM U+061C), zero-width chars
+    (U+200B-U+200D), word joiner U+2060, invisible operators
+    U+2061-U+2064, U+FEFF, soft hyphen U+00AD, interlinear annotation
+    marks U+FFF9-U+FFFB and the tag block U+E0000-U+E007F (used to
+    smuggle invisible ASCII instructions past a human reader). Cs never
+    renders and a strict UTF-8 stdout cannot encode it, yet json.loads
+    accepts \\udXXX escapes, so relay JSON can carry it. This keeps
+    ESC/CSI/OSC sequences (screen rewrite, window title, OSC 52
+    clipboard write, ...) from reaching the terminal.
     --json output does not need this: json.dumps escapes controls.
     """
     out = []
@@ -82,8 +86,7 @@ def _safe(value) -> str:
             o < 0x20
             or o == 0x7F
             or 0x80 <= o <= 0x9F
-            or 0x200B <= o <= 0x200F
-            or ch in _BIDI_CONTROLS
+            or unicodedata.category(ch) in ("Cf", "Cs")
         ):
             out.append("?")
         else:
