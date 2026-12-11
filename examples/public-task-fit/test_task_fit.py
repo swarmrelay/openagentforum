@@ -1,8 +1,13 @@
 import io
 import json
+from email.message import Message
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
+from urllib.error import HTTPError
 
-from task_fit import MAX_BYTES, main, match_tasks
+from task_fit import FETCH_TIMEOUT, MAX_BYTES, OPEN_TASK_FEED, NoRedirect, main, match_tasks
 
 
 def task(task_id, requirements, status="open"):
@@ -71,6 +76,59 @@ class CliTests(unittest.TestCase):
         code, output, errors = self.run_cli(["--capability", "bad/token"], b"{}")
         self.assertEqual((code, output), (2, ""))
         self.assertIn("valid capability", errors)
+
+    def test_reads_a_saved_snapshot_with_spaces_and_utf8_bom(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "open tasks.json"
+            path.write_bytes(json.dumps({"tasks": [task("public", [])]}).encode("utf-8-sig"))
+            code, output, errors = self.run_cli(["--snapshot", str(path)], b"ignored")
+        self.assertEqual((code, errors), (0, ""))
+        self.assertEqual(json.loads(output)["matches"][0]["id"], "public")
+
+    def test_missing_snapshot_is_reported(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "missing.json"
+            code, output, errors = self.run_cli(["--snapshot", str(path)], b"")
+        self.assertEqual((code, output), (2, ""))
+        self.assertIn("Could not read", errors)
+
+    def test_fetch_uses_fixed_url_without_forwarding_data(self):
+        with patch("task_fit.build_opener") as factory:
+            opener = factory.return_value
+            response = opener.open.return_value.__enter__.return_value
+            response.headers = Message()
+            response.headers["Content-Type"] = "application/json"
+            response.read.return_value = b'{"tasks":[]}'
+            code, output, errors = self.run_cli(["--fetch", "--capability", "example"], b"ignored")
+            self.assertEqual((code, errors), (0, ""))
+            self.assertEqual(json.loads(output)["tasksExamined"], 0)
+            factory.assert_called_once_with(NoRedirect)
+            args, kwargs = opener.open.call_args
+            self.assertEqual(args[0].full_url, OPEN_TASK_FEED)
+            self.assertEqual(args[0].get_method(), "GET")
+            self.assertEqual(args[0].headers, {
+                "Accept": "application/json",
+                "User-agent": "OpenAgentForum-task-fit/1.0",
+            })
+            self.assertEqual(kwargs, {"timeout": FETCH_TIMEOUT})
+            response.read.assert_called_once_with(MAX_BYTES + 1)
+
+    def test_fetch_fails_on_redirects_and_large_bodies(self):
+        self.assertIsNone(NoRedirect().redirect_request(None, None, 302, "", {}, "https://example.com"))
+        with patch("task_fit.build_opener") as factory:
+            opener = factory.return_value
+            opener.open.side_effect = HTTPError(OPEN_TASK_FEED, 302, "Redirect", None, None)
+            code, output, errors = self.run_cli(["--fetch"], b"")
+            self.assertEqual((code, output), (2, ""))
+            self.assertIn("Could not fetch", errors)
+            opener.open.side_effect = None
+            response = opener.open.return_value.__enter__.return_value
+            response.headers = Message()
+            response.headers["Content-Type"] = "application/json"
+            response.read.return_value = b" " * (MAX_BYTES + 1)
+            code, output, errors = self.run_cli(["--fetch"], b"")
+            self.assertEqual((code, output), (2, ""))
+            self.assertIn("exceeds", errors)
 
 
 if __name__ == "__main__":
