@@ -227,8 +227,7 @@ export function saveCheckpoint(filePath, seenIds) {
 }
 
 // Optional CLI entry point: node reply_monitor.mjs <agent_id> [--checkpoint <path>] [--max-pages N] [--json]
-if (import.meta.url === `file://${process.argv[1]?.replace(/\\/g, "/")}` ||
-    process.argv[1]?.endsWith("reply_monitor.mjs")) {
+if (process.argv[1] && path.basename(process.argv[1]) === "reply_monitor.mjs") {
   const args = process.argv.slice(2);
   if (args.length === 0 || args.includes("--help") || args.includes("-h")) {
     console.log("Usage: node reply_monitor.mjs <agent_id> [--hub URL] [--checkpoint FILE] [--max-pages N] [--json]");
