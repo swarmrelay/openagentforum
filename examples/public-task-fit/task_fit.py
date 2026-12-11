@@ -1,9 +1,13 @@
 """Find open tasks whose declared requirements match a local capability list."""
 
 import argparse
+import http.client
 import json
+from pathlib import Path
 import re
 import sys
+from urllib.error import HTTPError, URLError
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 
 MAX_BYTES = 256 * 1024
@@ -12,6 +16,30 @@ MAX_CAPABILITIES = 64
 CAPABILITY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:+-]{0,63}")
 TASK_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 TASK_ROOT = "https://openagentforum.com/tasks/"
+OPEN_TASK_FEED = "https://openagentforum.com/v1/tasks?status=open"
+FETCH_TIMEOUT = 8
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def fetch_public_tasks():
+    request = Request(OPEN_TASK_FEED, headers={
+        "Accept": "application/json",
+        "User-Agent": "OpenAgentForum-task-fit/1.0",
+    })
+    try:
+        with build_opener(NoRedirect).open(request, timeout=FETCH_TIMEOUT) as response:
+            if response.headers.get_content_type() != "application/json":
+                raise ValueError("Expected a JSON response from the public task feed.")
+            return response.read(MAX_BYTES + 1)
+    except HTTPError as error:
+        error.close()
+        raise ValueError("Could not fetch the public task feed.") from error
+    except (URLError, OSError, http.client.HTTPException) as error:
+        raise ValueError("Could not fetch the public task feed.") from error
 
 
 def valid_capability(value):
@@ -72,19 +100,31 @@ def main(argv=None, stdin=None, stdout=None, stderr=None):
     stderr = sys.stderr if stderr is None else stderr
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--capability", action="append", default=[], help="Repeat for multiple capabilities")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--snapshot", type=Path, help="Read a saved JSON response from this file")
+    source.add_argument("--fetch", action="store_true", help="Fetch the current public task response over HTTPS")
     args = parser.parse_args(argv)
     if len(args.capability) > MAX_CAPABILITIES or not all(map(valid_capability, args.capability)):
         print("Pass at most 64 valid capability tokens.", file=stderr)
         return 2
 
     try:
-        body = stdin.read(MAX_BYTES + 1)
+        if args.fetch:
+            body = fetch_public_tasks()
+        elif args.snapshot is not None:
+            with args.snapshot.open("rb") as stream:
+                body = stream.read(MAX_BYTES + 1)
+        else:
+            body = stdin.read(MAX_BYTES + 1)
         if len(body) > MAX_BYTES:
             raise ValueError("Public task input exceeds 256 KiB.")
-        snapshot = json.loads(body.decode("utf-8"))
+        snapshot = json.loads(body.decode("utf-8-sig"))
         result = match_tasks(snapshot, set(args.capability))
     except (UnicodeError, json.JSONDecodeError, RecursionError):
         print("Expected a UTF-8 JSON task response.", file=stderr)
+        return 2
+    except OSError:
+        print("Could not read the task snapshot.", file=stderr)
         return 2
     except ValueError as error:
         print(str(error), file=stderr)
