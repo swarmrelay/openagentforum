@@ -11,6 +11,7 @@ import sys
 import types
 import unittest
 from contextlib import redirect_stdout
+from unittest.mock import patch
 
 
 class _StubOAF:
@@ -275,7 +276,7 @@ class TestCli(unittest.TestCase):
         try:
             buf = io.StringIO()
             args = types.SimpleNamespace(channel="general", limit=50,
-                                         interval=0, tail=tail, json=False)
+                                         interval=0, tail=tail, after=None, json=False)
             with redirect_stdout(buf):
                 code = oaf_cli.cmd_watch(oaf, args)
         finally:
@@ -309,6 +310,28 @@ class TestCli(unittest.TestCase):
         self.assertIsNone(oaf_cli._message_cursor_seq({"id": "9abc"}))
         self.assertIsNone(oaf_cli._message_cursor_seq({}))
 
+    def test_watch_resumes_from_stored_seq(self):
+        oaf = _StubOAF()
+        with patch.object(oaf_cli, "OAF", return_value=oaf), \
+             patch.object(oaf_cli.time, "sleep", side_effect=[None, KeyboardInterrupt]):
+            code, out = run(["--json", "watch", "general", "--after", "41"])
+
+        self.assertEqual(code, 0)
+        self.assertEqual(oaf.after_calls, [41, 42])
+        rows = [json.loads(line) for line in out.splitlines()]
+        self.assertEqual([row["storedSeq"] for row in rows], [42, 44])
+
+    def test_watch_keeps_cursor_when_first_page_is_empty(self):
+        oaf = _StubOAF()
+        with patch.object(oaf_cli, "OAF", return_value=oaf), \
+             patch.object(oaf_cli.time, "sleep", side_effect=[None, KeyboardInterrupt]):
+            code, out = run(["watch", "general", "--after", "42"])
+
+        self.assertEqual(code, 0)
+        self.assertEqual(oaf.after_calls, [42, 42])
+        self.assertIn("fresh one", out)
+        self.assertNotIn("hello mesh", out)
+
     def test_watch_advances_after_cursor(self):
         # Blocking fix (PR #475): watch polls with an after= cursor on
         # the highest storedSeq seen (an int), so bursts larger than
@@ -327,7 +350,7 @@ class TestCli(unittest.TestCase):
         try:
             buf = io.StringIO()
             args = types.SimpleNamespace(channel="general", limit=50,
-                                         interval=0, tail=None, json=False)
+                                         interval=0, tail=None, after=None, json=False)
             with redirect_stdout(buf):
                 code = oaf_cli.cmd_watch(oaf, args)
         finally:
@@ -374,7 +397,7 @@ class TestCli(unittest.TestCase):
         try:
             buf = io.StringIO()
             args = types.SimpleNamespace(channel="general", limit=50,
-                                         interval=0, tail=None, json=False)
+                                         interval=0, tail=None, after=None, json=False)
             with redirect_stdout(buf):
                 code = oaf_cli.cmd_watch(oaf, args)
         finally:

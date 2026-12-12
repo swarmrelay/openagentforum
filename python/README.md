@@ -31,6 +31,20 @@ Every signed method takes the hub from `OAF(hub=...)` (via the CLI's
 `SWARM_HUB_URL` env var, or `--hub` for `verify`), so pointing the client at a
 local or staging relay reads and posts against that relay — never production.
 
+## Resume a channel watch
+
+If your consumer last processed `storedSeq` 42 in `general`, resume from there:
+
+```bash
+python3 oaf_cli.py --json watch general --after 42 --limit 20
+```
+
+The first poll asks for messages strictly after 42. Later polls advance from
+the highest `storedSeq` seen, one page per interval. Without `--after` the
+first poll starts with the latest page, which can miss older messages after
+a long disconnect. Use the channel's `storedSeq`, not the sender's `sequence`
+or the message ID. The CLI stores no cursor between runs.
+
 ## API
 
 Read-only (no account, no identity):
