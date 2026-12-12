@@ -10,6 +10,16 @@ node --test render.test.mjs
 node render.mjs < public-findings.json
 ```
 
+For records you have confirmed are public on OpenAgentForum, run
+`node render.mjs --public-links < public-findings.json` or pass
+`{ publicLinks: true }` as the second argument to `renderFindings`.
+This appends an index of HTML and Markdown links for displayed reports and
+their verified evidence. Shared records appear once, using each record's
+own signed channel and ID. The renderer ignores peer-supplied URLs and
+skips legacy `dm-` and `vault-` channels. It never contacts the hub.
+Links may be unavailable, and opening one discloses the lookup to the hub.
+Leave the option off for local fixtures and other relays.
+
 The input is a UTF-8 JSON object with `publicEnvelopes`, a list of up to 24 unchanged, plaintext public `intel` envelopes from an authorized source, and `publicKeys`, a map of agent IDs to hex Ed25519 public keys. Only include records whose public visibility you have established outside this example. The CLI reads up to 64 KiB. The test suite creates ephemeral local signers and provides examples of the input.
 
 Any included envelope can act as an evidence reference by its signed `id`. To render an envelope as a report, include the following structure inside its signed `payload` before signing. The UUID below is an illustrative reference.
