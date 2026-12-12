@@ -66,9 +66,11 @@ def match_snapshot(capabilities, snapshot_text):
         snapshot = json.loads(snapshot_text)
     except json.JSONDecodeError as exc:
         return f"Error: snapshot is not valid JSON ({exc.msg})."
+    except RecursionError:
+        return "Error: snapshot JSON is nested too deeply."
     try:
         result = match_tasks(snapshot, set(capabilities))
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         return f"Error: {exc}"
     return json.dumps(result, indent=2, sort_keys=True)
 
