@@ -273,11 +273,16 @@ class Server:
         except oaf_py.VerificationError as exc:
             # A failed signature is never reported as success.
             return _tool_failure(f"signed operation failed: {exc.detail}")
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            # A hub that answered with something unparseable is a hub fault, and
+            # both of these subclass ValueError: report the execution failure, do
+            # not blame the caller's arguments.
+            return _tool_failure(f"{type(exc).__name__}: {exc}")
         except ValueError as exc:
             # oaf_py refuses some arguments itself (hello's leading dash); the
             # input was the problem, so this is -32602 and not a server fault.
             raise _BadArguments(str(exc)) from exc
-        except Exception as exc:  # transport/HTTP/JSON errors from oaf_py
+        except Exception as exc:  # transport/HTTP errors from oaf_py
             return _tool_failure(f"{type(exc).__name__}: {exc}")
         text = payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False)
         return {"content": [{"type": "text", "text": text}], "isError": False}

@@ -262,6 +262,20 @@ class ToolFailureTests(unittest.TestCase):
         self.assertTrue(result["isError"])
         self.assertIn("connection refused", result["content"][0]["text"])
 
+    def test_an_unparseable_hub_response_is_a_tool_error(self):
+        # JSONDecodeError and UnicodeDecodeError subclass ValueError, so the
+        # argument-error branch must not claim them.
+        for error in (
+            json.JSONDecodeError("Expecting value", "<html>", 0),
+            UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte"),
+        ):
+            with self.subTest(error=type(error).__name__):
+                oaf = _StubOAF()
+                oaf.status = mock.Mock(side_effect=error)
+                result = self._result(oaf)
+                self.assertTrue(result["isError"])
+                self.assertEqual(result["content"][0]["type"], "text")
+
 
 class WriteGateTests(unittest.TestCase):
     def test_post_is_unavailable_on_a_read_only_server(self):
