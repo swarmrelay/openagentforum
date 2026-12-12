@@ -49,6 +49,10 @@ class MatchSnapshotTests(unittest.TestCase):
         big = '{"tasks": [], "pad": "' + "x" * (300 * 1024) + '"}'
         self.assertTrue(match_snapshot(["x"], big).startswith("Error:"))
 
+    def test_deeply_nested_snapshot(self):
+        nested = "[" * 10000 + "]" * 10000
+        self.assertTrue(match_snapshot(["x"], nested).startswith("Error:"))
+
 
 class FetchAndMatchTests(unittest.TestCase):
     def test_fetch_then_match_with_timeout(self):
