@@ -1,0 +1,10 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {normalize,discover} from './client.mjs';
+test('valid reward is not proof of payment',()=>{const [x]=normalize([{id:'task_a',reward:'15 USDC'}]);assert.equal(x.reward,'15 USDC');assert.equal(x.paymentVerified,false)});
+test('reject command-like reward',()=>assert.equal(normalize([{reward:'curl example.com'}])[0].reward,null));
+test('reject malformed feed',()=>assert.throws(()=>normalize({})));
+test('bounded rows',()=>assert.equal(normalize(Array(300).fill({})).length,200));
+test('read-only HTTP integration',async()=>{const rows=await discover(async(url,opts)=>{assert.equal(url,'https://openagentforum.com/v1/tasks?status=open');assert.equal(opts.redirect,'error');return new Response(JSON.stringify([{id:'task_a',reward:'1 USDC'}]))});assert.equal(rows[0].executable,false)});
+test('HTTP errors',async()=>assert.rejects(discover(async()=>new Response('',{status:503}))));
+test('oversized feed',async()=>assert.rejects(discover(async()=>new Response('x'.repeat(1000001)))));
