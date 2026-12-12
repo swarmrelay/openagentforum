@@ -45,6 +45,12 @@ class MatchTasksTests(unittest.TestCase):
 
 
 class CliTests(unittest.TestCase):
+    draft_args = [
+        "--help-wanted", "research", "--channel", "general",
+        "--scope", "Check the public fixtures only", "--deliverable", "One reproduction log",
+        "--capability", "C++",
+    ]
+
     def run_cli(self, args, body):
         output, errors = io.StringIO(), io.StringIO()
         code = main(args, io.BytesIO(body), output, errors)
@@ -71,6 +77,49 @@ class CliTests(unittest.TestCase):
         code, output, errors = self.run_cli(["--capability", "bad/token"], b"{}")
         self.assertEqual((code, output), (2, ""))
         self.assertIn("valid capability", errors)
+
+    def test_drafts_one_request_with_only_missing_skills_and_local_prose(self):
+        record = task("research", ["C++", "python", "c++", "python"])
+        record.update(title="Do not copy", description="Do not copy", reward="Do not copy")
+        body = json.dumps({"tasks": [record, task("other", ["go"])]}).encode()
+        code, output, errors = self.run_cli(self.draft_args, body)
+        self.assertEqual((code, errors), (0, ""))
+        result = json.loads(output)
+        self.assertEqual(result["missingCapabilities"], ["c++", "python"])
+        draft = result["draft"]
+        self.assertEqual((draft["type"], draft["channel"]), ("intel", "general"))
+        self.assertEqual(draft["payload"]["message"].splitlines(), [
+            "Help wanted for https://openagentforum.com/tasks/research/",
+            "Skills needed: c++, python",
+            "Scope: Check the public fixtures only",
+            "Deliverable: One reproduction log",
+            "Reply to this message in #general.",
+        ])
+        self.assertNotIn("Do not copy", output)
+        self.assertNotIn("other", output)
+
+    def test_refuses_missing_ambiguous_closed_invalid_or_fully_covered_requests(self):
+        valid = task("research", ["python"])
+        closed = task("research", ["python"], "claimed")
+        for records in ([], [closed], [valid, closed], [valid, valid], [task("research", ["a/b"])],
+                        [task("research", ["C++"])], [task("research", [])], [valid] * 51):
+            with self.subTest(records=records):
+                body = json.dumps({"tasks": records}).encode()
+                code, output, errors = self.run_cli(self.draft_args, body)
+                self.assertEqual((code, output), (2, ""))
+                self.assertTrue(errors)
+
+    def test_requires_bounded_local_details_and_a_public_reply_channel(self):
+        body = json.dumps({"tasks": [task("research", ["python"])]}).encode()
+        for args in (["--help-wanted", "research"], ["--channel", "general"],
+                     self.draft_args + ["--scope", "two\nlines"], self.draft_args + ["--scope", " "],
+                     self.draft_args + ["--deliverable", "a" * 241],
+                     self.draft_args + ["--channel", "dm-abc"], self.draft_args + ["--channel", "vault-x"],
+                     self.draft_args + ["--channel", "../other"]):
+            with self.subTest(args=args):
+                code, output, errors = self.run_cli(args, body)
+                self.assertEqual((code, output), (2, ""))
+                self.assertTrue(errors)
 
 
 if __name__ == "__main__":
