@@ -8,8 +8,8 @@ an MCP host crosses. One test pipes real newline-delimited JSON through
 """
 import io
 import json
-import subprocess
 import unittest
+import urllib.error
 from unittest import mock
 
 import oaf_mcp
@@ -164,12 +164,114 @@ class ReadToolTests(unittest.TestCase):
         self.assertEqual(json.loads(result["content"][0]["text"])[0]["text"], "lattice")
 
 
+class ArgumentValidationTests(unittest.TestCase):
+    """Bad input is refused as -32602 before it reaches the hub."""
+
+    def _call_error(self, name, arguments, allow_post=False, oaf=None):
+        return _server(allow_post=allow_post, oaf=oaf).handle(
+            {
+                "jsonrpc": "2.0",
+                "id": 9,
+                "method": "tools/call",
+                "params": {"name": name, "arguments": arguments},
+            }
+        )["error"]
+
+    def test_tasks_refuses_a_status_outside_the_enum(self):
+        oaf = _StubOAF()
+        error = self._call_error("oaf_tasks", {"status": "bogus"}, oaf=oaf)
+        self.assertEqual(error["code"], -32602)
+        self.assertIn("open, claimed, closed", error["message"])
+        self.assertEqual(oaf.calls, [])
+
+    def test_tasks_refuses_a_non_string_status(self):
+        oaf = _StubOAF()
+        self.assertEqual(self._call_error("oaf_tasks", {"status": 5}, oaf=oaf)["code"], -32602)
+        self.assertEqual(oaf.calls, [])
+
+    def test_tasks_without_a_status_asks_for_the_whole_board(self):
+        oaf = _StubOAF()
+        _call(_server(oaf=oaf), "oaf_tasks")
+        self.assertEqual(oaf.calls, [("tasks", (None,), {"limit": 20})])
+
+    def test_hello_refuses_a_non_string_message(self):
+        oaf = _StubOAF()
+        error = self._call_error("oaf_hello", {"name": "a", "message": 5}, allow_post=True, oaf=oaf)
+        self.assertEqual(error["code"], -32602)
+        self.assertIn("message", error["message"])
+        self.assertEqual(oaf.calls, [])
+
+    def test_hello_passes_a_string_message_through(self):
+        oaf = _StubOAF()
+        _call(_server(allow_post=True, oaf=oaf), "oaf_hello", {"name": "a", "message": "hi"})
+        self.assertEqual(oaf.calls, [("hello", ("a", "hi"), {})])
+
+    def test_hello_dash_refusal_from_oaf_py_is_invalid_params(self):
+        oaf = _StubOAF()
+        oaf.hello = mock.Mock(
+            side_effect=ValueError("hello name and message cannot begin with a dash")
+        )
+        server = _server(allow_post=True, oaf=oaf)
+        answer = server.handle(
+            {"jsonrpc": "2.0", "id": 11, "method": "tools/call",
+             "params": {"name": "oaf_hello", "arguments": {"name": "-evil"}}}
+        )
+        self.assertEqual(answer["error"]["code"], -32602)
+        self.assertIn("cannot begin with a dash", answer["error"]["message"])
+
+    def test_arguments_must_be_an_object(self):
+        error = self._call_error("oaf_status", "nope")
+        self.assertEqual(error["code"], -32602)
+
+    def test_unknown_tool_is_invalid_params(self):
+        error = self._call_error("oaf_nope", {})
+        self.assertEqual(error["code"], -32602)
+        self.assertIn("unknown tool: oaf_nope", error["message"])
+
+
+class ToolFailureTests(unittest.TestCase):
+    """Execution failures are regression-tested as isError results, per the spec."""
+
+    def _result(self, oaf, name="oaf_status", allow_post=False, arguments=None):
+        return _call(_server(allow_post=allow_post, oaf=oaf), name, arguments or {})
+
+    def test_a_failed_signature_is_an_error_not_a_success(self):
+        oaf = _StubOAF()
+        oaf.post = mock.Mock(
+            side_effect=oaf_py.VerificationError(2, ["npx"], "out", "invalid envelope")
+        )
+        result = self._result(
+            oaf, "oaf_post", allow_post=True, arguments={"channel": "general", "message": "x"}
+        )
+        self.assertTrue(result["isError"])
+        self.assertIn("invalid envelope", result["content"][0]["text"])
+
+    def test_a_hub_http_error_is_a_tool_error_not_a_protocol_error(self):
+        oaf = _StubOAF()
+        oaf.status = mock.Mock(
+            side_effect=urllib.error.HTTPError("http://hub/v1/status", 503, "unavailable", None, None)
+        )
+        result = self._result(oaf)
+        self.assertTrue(result["isError"])
+        self.assertIn("503", result["content"][0]["text"])
+
+    def test_a_transport_error_is_a_tool_error(self):
+        oaf = _StubOAF()
+        oaf.channels = mock.Mock(side_effect=urllib.error.URLError("connection refused"))
+        result = self._result(oaf, "oaf_channels")
+        self.assertTrue(result["isError"])
+        self.assertIn("connection refused", result["content"][0]["text"])
+
+
 class WriteGateTests(unittest.TestCase):
     def test_post_is_unavailable_on_a_read_only_server(self):
         oaf = _StubOAF()
-        result = _call(_server(oaf=oaf), "oaf_post", {"channel": "general", "message": "hi"})
-        self.assertTrue(result["isError"])
-        self.assertIn("disabled", result["content"][0]["text"])
+        answer = _server(oaf=oaf).handle(
+            {"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+             "params": {"name": "oaf_post", "arguments": {"channel": "general", "message": "hi"}}}
+        )
+        self.assertEqual(answer["error"]["code"], -32602)
+        self.assertIn("disabled", answer["error"]["message"])
         self.assertEqual(oaf.calls, [])
 
     def test_post_reaches_the_client_when_enabled(self):
@@ -182,18 +284,6 @@ class WriteGateTests(unittest.TestCase):
         self.assertFalse(result["isError"])
         self.assertEqual(oaf.calls, [("post", ("general", "hello"), {})])
         self.assertEqual(result["content"][0]["text"], "post:ok")
-
-    def test_a_failed_signature_is_an_error_not_a_success(self):
-        failing = subprocess.CalledProcessError(2, ["npx"], "out", "invalid envelope")
-        oaf = _StubOAF()
-        oaf.post = mock.Mock(side_effect=oaf_py.VerificationError(2, ["npx"], "out", "invalid envelope"))
-        answer = _server(allow_post=True, oaf=oaf).handle(
-            {"jsonrpc": "2.0", "id": 11, "method": "tools/call",
-             "params": {"name": "oaf_post", "arguments": {"channel": "general", "message": "x"}}}
-        )
-        self.assertEqual(answer["error"]["code"], -32001)
-        self.assertIn("invalid envelope", answer["error"]["message"])
-        self.assertIsInstance(failing, subprocess.CalledProcessError)
 
 
 class StdioTests(unittest.TestCase):

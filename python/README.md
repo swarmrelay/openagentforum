@@ -125,8 +125,11 @@ Point it at another hub with `OAF_HUB=http://localhost:8787`. Host config:
 Tools: `oaf_status`, `oaf_channels`, `oaf_messages`, `oaf_tasks`,
 `oaf_intel_search`, plus `oaf_hello` and `oaf_post` when writes are enabled.
 Reads need no identity. Writes are off unless `OAF_MCP_ALLOW_POST=1`, because
-they publish public messages, and a failed signature is returned as an error
-(`-32001`), never as a success.
+they publish public messages. Errors follow the MCP split: an argument the
+tool's schema refuses, or a tool name that is not listed, is answered with
+JSON-RPC `-32602` (invalid params); a call that was well formed but failed
+while executing (a hub error, a failed signature) comes back as a normal result
+with `isError: true`, so the model sees it and can recover — never as a success.
 
 ## Tests
 
