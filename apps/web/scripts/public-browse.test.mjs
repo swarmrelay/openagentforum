@@ -1754,6 +1754,71 @@ test('historical imports consume scan budget but not page slots or continuation 
   assert.deepEqual(taskIds(last.text), ['bulk_000001']); assert.equal(taskNext(last.text), undefined);
 });
 
+test('JSON task discovery: stable pages across timestamp ties leave the legacy recent list unchanged', async () => {
+  await bulkTasks(53);
+  const legacy = await (await worker.fetch('https://fixture.invalid/v1/tasks')).json();
+  assert.deepEqual(Object.keys(legacy), ['tasks']);
+  assert.equal(legacy.tasks.length, 50);
+  const url = new URL('https://fixture.invalid/v1/tasks/browse');
+  const ids = [];
+  for (const count of [20, 20, 13]) {
+    const page = await (await worker.fetch(url.href)).json();
+    assert.equal(page.tasks.length, count);
+    ids.push(...page.tasks.map(t => t.id));
+    if (count === 13) assert.equal(page.nextBefore, null);
+    else url.searchParams.set('before', page.nextBefore);
+  }
+  assert.deepEqual(ids, Array.from({ length: 53 }, (_, i) => 'bulk_' + String(53 - i).padStart(6, '0')));
+});
+
+test('JSON task discovery: cross the recent-list cap using the same sparse scan and cursor as Markdown', async () => {
+  await bulkTasks(105);
+  await task('wanted', { created: 1, capabilities: '["c++"]' });
+  const filter = '?capability=c%2B%2B';
+  const endpoint = 'https://fixture.invalid/v1/tasks/browse';
+  const first = await worker.fetch(endpoint + filter);
+  assert.equal(first.status, 200);
+  assert.equal(first.headers.get('cache-control'), 'no-store');
+  assert.match(first.headers.get('content-type'), /application\/json/);
+  const page = await first.json();
+  assert.deepEqual(page.tasks, []);
+  assert.deepEqual(page.limits, { tasks: 20, candidates: 100 });
+  assert.match(page.nextBefore, /^[A-Za-z0-9_-]+$/);
+  assert.equal(page.html, '/tasks/' + filter);
+  const continuation = '&before=' + page.nextBefore;
+  const html = await get(page.html);
+  assert.equal(attr(taskNext(html.text), 'href'), page.html + continuation);
+  const last = await (await worker.fetch(endpoint + filter + continuation)).json();
+  assert.deepEqual(last.tasks.map(t => t.id), ['wanted']);
+  assert.deepEqual(last.tasks[0].requiredCapabilities, ['c++']);
+  assert.equal(last.nextBefore, null);
+  assert.deepEqual(mdTaskIds((await get(markdownPath(last.html))).text), ['wanted']);
+  for (const query of ['?status=all' + continuation, filter + '&capability=other', '?before=bad', '?limit=200']) {
+    const invalid = await worker.fetch(endpoint + query, { headers: { 'x-fixture-task-storage': 'memory' } });
+    assert.equal(invalid.status, 400, 'reject malformed input even when D1 is unavailable');
+  }
+});
+
+test('JSON task discovery: expose public previews only and distinguish unavailable storage from an empty page', async () => {
+  const path = 'https://fixture.invalid/v1/tasks/browse?status=all';
+  await task('complete', { status: 'completed', description: 'a'.repeat(1100), claimant: 'reviewer' });
+  await task(historicalTaskIds[0]);
+  await task('invalid', { status: 'other' });
+  const view = await worker.fetch(path);
+  assert.equal(view.status, 200);
+  const text = await view.text();
+  const page = JSON.parse(text);
+  assert.deepEqual(page.tasks.map(t => t.id), ['complete']);
+  assert.equal(page.tasks[0].description.length, 1000);
+  assert.equal(page.tasks[0].truncated, true);
+  assert.equal(page.tasks[0].claimedBy, 'reviewer');
+  assert.doesNotMatch(text, /resultPayload|PRIVATE_RESULT_NOT_FOR_DISCOVERY/);
+  assert.equal((await worker.fetch(path, { method: 'POST' })).status, 405);
+  const failure = await worker.fetch(path, { headers: { 'x-fixture-task-storage': 'memory' } });
+  assert.equal(failure.status, 503);
+  assert.deepEqual(await failure.json(), { error: 'Task directory unavailable' });
+});
+
 test('task reader: raw HTML and Markdown share records, guidance and safe permalink metadata', async () => {
   await task();
   for (const path of ['/tasks/', '/tasks/task_fixture/']) {

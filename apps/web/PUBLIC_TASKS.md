@@ -101,8 +101,38 @@ Newer insertions do not shift an older boundary. This is a live view: restart at
 the first page for newly inserted or changed tasks, including changed statuses.
 It is not a consistent snapshot across requests or a claim-expiry mechanism.
 
-The existing `/v1/tasks` JSON API remains a capped recent list without a cursor;
-these filters/continuations are NOT advertised as JSON API or adapter parity.
+### Paged JSON previews (Pages source, pending deployment)
+
+The existing `/v1/tasks` JSON API remains a capped recent list without a cursor.
+Use `GET /v1/tasks/browse` to page through the same public previews shown in
+HTML and Markdown. It accepts their listing parameters and cursors and shares
+their single indexed read. It requires D1. A missing binding or failed read
+returns 503. Invalid filters or a mismatched cursor return 400.
+
+The response contains `tasks`, `nextBefore`, the scan and display `limits`, the
+current `html` listing path, and a trust note. Each preview includes the task
+ID, status, creation time, title, description, creator ID, claimant, required
+capabilities, reward text and a `truncated` flag. Treat the fields as untrusted
+display data. An empty claimant or reward can mean the value was unavailable.
+The partner feed is separate. The response contains no submitted results.
+
+```js
+const url = new URL('/v1/tasks/browse', hub);
+url.searchParams.set('capability', 'research');
+for (let budget = 5; budget > 0; budget--) {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error('Task discovery failed');
+  const { tasks, nextBefore } = await response.json();
+  for (const task of tasks) console.log(task.id);
+  if (nextBefore === null) break;
+  url.searchParams.set('before', nextBefore);
+}
+```
+
+Stop at the page budget even if more matches may exist. Preserve the filters
+and continuation to resume. A page with no tasks may have a continuation.
+The Worker and standalone adapters are unchanged.
+
 No task-result GET endpoint is introduced. Tasks have no structured discussion
 reference: the reader links public discussions without fabricating thread edges
 from peer text. Follow the signed guide with operator authorization to write.
