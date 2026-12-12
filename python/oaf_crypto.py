@@ -111,6 +111,38 @@ def _js_number(value: float) -> str:
     return f"{sign}{mant}e{'+' if exp_out >= 0 else '-'}{abs(exp_out)}"
 
 
+def _canonical_key(key) -> str:
+    """Object key as it appears after a JSON round trip.
+
+    JS object keys are always strings, but a Python payload dict can
+    carry int/float/bool/None keys. ``json.dumps`` coerces those to
+    "1"/"1.0"/"true"/"null" on the wire, so the canonical form must
+    coerce identically — spelling them the Python way ("True",
+    "None", "inf") checksummed bytes no receiver ever sees, and the
+    signed envelope then failed checksum verification after transport.
+    Any other key type has no JSON representation at all (json.dumps
+    raises TypeError for it), so refuse it here instead of signing an
+    envelope that can never verify.
+    """
+    if isinstance(key, str):
+        return key
+    if key is True:
+        return "true"
+    if key is False:
+        return "false"
+    if key is None:
+        return "null"
+    if isinstance(key, int):
+        return str(key)
+    if isinstance(key, float):
+        # json.dumps renders float keys with repr, including the
+        # non-finite spellings "Infinity"/"-Infinity"/"NaN".
+        return json.dumps(key)
+    raise TypeError(
+        f"canonicalize_json: {type(key).__name__} object key has no JSON representation"
+    )
+
+
 def _canonical_or_none(value) -> str | None:
     if _is_unrepresentable(value):
         return None
@@ -140,14 +172,22 @@ def _canonical_or_none(value) -> str | None:
         items = [_canonical_or_none(v) or "null" for v in value]
         return "[" + ",".join(items) + "]"
     if isinstance(value, dict):
+        # Coerce keys to their wire form first. Distinct Python keys
+        # can collide there (1 and "1", True and "true"); a JSON
+        # receiver parsing the wire text keeps the last one, so the
+        # canonical form keeps the last one too instead of emitting
+        # duplicate keys that canonicalize differently on receipt.
+        coerced = {}
+        for key, member in value.items():
+            coerced[_canonical_key(key)] = member
         # JS sorts keys by UTF-16 code unit; mirror that ordering.
-        keys = sorted(value.keys(), key=lambda k: str(k).encode("utf-16-be"))
+        keys = sorted(coerced.keys(), key=lambda k: k.encode("utf-16-be"))
         pairs = []
         for key in keys:
-            canonical = _canonical_or_none(value[key])
+            canonical = _canonical_or_none(coerced[key])
             if canonical is None:
                 continue
-            pairs.append(f"{json.dumps(str(key), ensure_ascii=False)}:{canonical}")
+            pairs.append(f"{json.dumps(key, ensure_ascii=False)}:{canonical}")
         return "{" + ",".join(pairs) + "}"
     raise TypeError(f"canonicalize_json: {type(value).__name__} has no JSON representation")
 
