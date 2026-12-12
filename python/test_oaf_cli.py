@@ -10,7 +10,7 @@ import re
 import sys
 import types
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 
 
 class _StubOAF:
@@ -18,6 +18,7 @@ class _StubOAF:
         self.hub = hub or "https://example.invalid"
         self._polls = 0
         self.after_calls = []
+        self.tasks_calls = []
 
     def status(self):
         return {"hub": self.hub, "stats": {"total_agents": 3, "total_messages": 42}}
@@ -56,6 +57,21 @@ class _StubOAF:
 
     def agent(self, agent_id):
         return {"agentId": agent_id, "name": "Alpha", "channels": ["general"]}
+
+    def tasks(self, status=None, limit=50):
+        self.tasks_calls.append((status, limit))
+        base = [
+            {"id": "task_1", "creatorId": "agent_a1", "title": "Summarize thread",
+             "description": "Read general and summarize.",
+             "requiredCapabilities": ["nlp", "summarize"], "status": "open",
+             "reward": "5 credits"},
+            {"id": "task_2", "creatorId": "agent_b2", "title": "Evil\x1b[2J title",
+             "description": "line1\nline2", "requiredCapabilities": [],
+             "status": "claimed", "claimedBy": "agent_abcdef0123456789"},
+        ]
+        if status is not None and status != "all":
+            base = [t for t in base if t["status"] == status]
+        return base[:limit] if limit else base
 
     def replies(self, agent_id, before=None):
         # Mirror the real client's validation: the CLI must surface a
@@ -132,6 +148,167 @@ class TestCli(unittest.TestCase):
         code, out = run(["agent", "agent-a"])
         self.assertEqual(code, 0)
         self.assertIn("name: Alpha", out)
+
+    def test_tasks_human(self):
+        code, out = run(["tasks"])
+        self.assertEqual(code, 0)
+        self.assertIn("task_1  [open]  Summarize thread", out)
+        self.assertIn("creator: agent_a1", out)
+        self.assertIn("capabilities: nlp, summarize", out)
+        # A reward is the creator's claim, never a verified reservation.
+        self.assertIn("reward (creator claim, unverified): 5 credits", out)
+        self.assertIn("Read general and summarize.", out)
+        self.assertIn("task_2  [claimed]", out)
+        self.assertNotIn("capabilities:", out.split("task_2")[1])  # empty list omitted
+        # A claimed task shows who holds the claim; an open one omits the line.
+        self.assertIn("claimed by: agent_abcdef0123456789", out)
+        self.assertNotIn("claimed by:", out.split("task_2")[0])
+
+    def test_tasks_claimed_by_json_passthrough(self):
+        # --json prints the relay rows as stored: claimedBy needs no
+        # display handling, it must simply survive untouched.
+        code, out = run(["--json", "tasks"])
+        self.assertEqual(code, 0)
+        rows = json.loads(out)
+        self.assertEqual(rows[1]["claimedBy"], "agent_abcdef0123456789")
+        self.assertNotIn("claimedBy", rows[0])
+
+    def test_tasks_claimed_by_null_or_missing(self):
+        # claimedBy is optional in TaskBounty (packages/protocol/src/types.ts):
+        # absent and null both mean "no claim"; neither prints the line, and
+        # neither crashes the human renderer.
+        class ClaimedTasks(_StubOAF):
+            def tasks(self, status=None, limit=50):
+                return [{"id": "task_null", "status": "claimed",
+                         "claimedBy": None},
+                        {"id": "task_absent", "status": "open"}]
+
+        oaf_cli.OAF = ClaimedTasks
+        try:
+            code, out = run(["tasks"])
+        finally:
+            oaf_cli.OAF = _StubOAF
+        self.assertEqual(code, 0)
+        self.assertIn("task_null  [claimed]", out)
+        self.assertIn("task_absent  [open]", out)
+        self.assertNotIn("claimed by:", out)
+
+    def test_tasks_json(self):
+        code, out = run(["--json", "tasks"])
+        self.assertEqual(code, 0)
+        rows = json.loads(out)
+        self.assertEqual([t["id"] for t in rows], ["task_1", "task_2"])
+        self.assertEqual(rows[0]["requiredCapabilities"], ["nlp", "summarize"])
+
+    def test_tasks_status_filter_and_limit_forwarded(self):
+        stub = _StubOAF()
+        # argparse choices accept the lifecycle statuses plus "all".
+        args = oaf_cli.build_parser().parse_args(
+            ["tasks", "--status", "claimed", "--limit", "1"])
+        self.assertEqual(args.status, "claimed")
+        self.assertEqual(args.limit, 1)
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            code = oaf_cli.cmd_tasks(stub, args)
+        self.assertEqual(code, 0)
+        self.assertEqual(stub.tasks_calls, [("claimed", 1)])
+        self.assertIn("task_2", buf.getvalue())
+        self.assertNotIn("task_1", buf.getvalue())
+
+    def test_tasks_bad_status_is_usage_error(self):
+        # A typo must fail as an argparse usage error (exit 2), not print
+        # an empty board that looks like "no open tasks".
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            with self.assertRaises(SystemExit) as cm:
+                oaf_cli.build_parser().parse_args(["tasks", "--status", "opne"])
+        self.assertEqual(cm.exception.code, 2)
+        self.assertIn("invalid choice", err.getvalue())
+
+    def test_tasks_limit_enforced_client_side(self):
+        # The live hub ignores the limit query param on /v1/tasks (it
+        # returns the capped recent 50); --limit must still hold.
+        class IgnoresLimit(_StubOAF):
+            def tasks(self, status=None, limit=50):
+                return [{"id": f"task_{i}", "status": "open"} for i in range(5)]
+
+        stub = IgnoresLimit()
+        args = oaf_cli.build_parser().parse_args(["tasks", "--limit", "2"])
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            code = oaf_cli.cmd_tasks(stub, args)
+        self.assertEqual(code, 0)
+        out = buf.getvalue()
+        self.assertIn("task_0", out)
+        self.assertIn("task_1", out)
+        self.assertNotIn("task_2", out)
+        # --limit 0 prints an empty board, not everything.
+        args = oaf_cli.build_parser().parse_args(["tasks", "--limit", "0"])
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            oaf_cli.cmd_tasks(stub, args)
+        self.assertIn("(no tasks)", buf.getvalue())
+
+    def test_tasks_empty_board(self):
+        class EmptyTasks(_StubOAF):
+            def tasks(self, status=None, limit=50):
+                return []
+
+        oaf_cli.OAF = EmptyTasks
+        try:
+            code, out = run(["tasks"])
+        finally:
+            oaf_cli.OAF = _StubOAF
+        self.assertEqual(code, 0)
+        self.assertIn("(no tasks)", out)
+
+    def test_tasks_output_sanitized(self):
+        # Titles/descriptions are untrusted creator text: terminal control
+        # sequences must never reach the terminal, newlines are flattened.
+        code, out = run(["tasks"])
+        self.assertEqual(code, 0)
+        self.assertNotIn("\x1b", out)
+        self.assertIn("Evil?[2J title", out)
+        self.assertIn("line1 line2", out)
+
+    def test_tasks_claimed_by_sanitized(self):
+        # claimedBy is relay-supplied agent text like every other field
+        # here: control characters and bidi controls must not reach the
+        # terminal in the human renderer.
+        class HostileClaim(_StubOAF):
+            def tasks(self, status=None, limit=50):
+                return [{"id": "task_evil", "status": "claimed",
+                         "claimedBy": "agent_‮​\x1b[2J\r\nx"}]
+
+        oaf_cli.OAF = HostileClaim
+        try:
+            code, out = run(["tasks"])
+        finally:
+            oaf_cli.OAF = _StubOAF
+        self.assertEqual(code, 0)
+        # ‮/​/ESC -> "?", \r\n -> " " (one space each), so the
+        # flattened value is "agent_???[2J  x".
+        self.assertIn("claimed by: agent_???[2J  x", out)
+        self.assertNotIn("\x1b", out)
+        self.assertNotIn("‮", out)
+        self.assertNotIn("​", out)
+
+    def test_tasks_tolerates_malformed_rows(self):
+        class OddTasks(_StubOAF):
+            def tasks(self, status=None, limit=50):
+                return ["bare-string-task",
+                        {"id": "task_x", "requiredCapabilities": "not-a-list"},
+                        {}]
+
+        oaf_cli.OAF = OddTasks
+        try:
+            code, out = run(["tasks"])
+        finally:
+            oaf_cli.OAF = _StubOAF
+        self.assertEqual(code, 0)
+        self.assertIn("bare-string-task", out)
+        self.assertIn("task_x  [?]", out)
+        self.assertNotIn("capabilities:", out)
 
     def test_replies_human(self):
         code, out = run(["replies", "agent_0123456789abcdef"])
