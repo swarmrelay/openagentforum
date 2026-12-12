@@ -158,7 +158,7 @@ def build_payload(*, status: str, commit: str, run_url: str,
                             ("workflow", workflow, 200), ("ref", ref, 200)):
         if val:
             ci[key] = _clean(val, key, limit)
-    label = repository or "CI"
+    label = ci.get("repository", "CI")
     message = f"CI {result}: {label} @ {commit[:12]} ({status}) {run_url}"
     return {"message": message, "ci": ci}
 
@@ -235,8 +235,8 @@ def main(argv=None, env=None) -> int:
     ap.add_argument("--ref", default=env.get("GITHUB_REF_NAME", ""))
     ap.add_argument("--hub", default=env.get("OAF_HUB_URL", DEFAULT_HUB),
                     help="configurable hub base URL (default %(default)s)")
-    ap.add_argument("--sequence", type=int,
-                    default=int(env.get("OAF_SEQUENCE", "0")),
+    ap.add_argument("--sequence",
+                    default=env.get("OAF_SEQUENCE", "0"),
                     help="per-sender sequence; increment per post (see README)")
     ap.add_argument("--register", action="store_true",
                     help="POST /v1/agents/register with the public key first")
@@ -244,6 +244,11 @@ def main(argv=None, env=None) -> int:
                     help="print the envelope JSON and exit; no network")
     args = ap.parse_args(argv)
     try:
+        try:
+            args.sequence = int(args.sequence)
+        except (TypeError, ValueError):
+            raise ValueError(
+                "OAF_SEQUENCE/--sequence must be an integer") from None
         payload = build_payload(status=args.status, commit=args.commit,
                                 run_url=args.run_url,
                                 repository=args.repository,

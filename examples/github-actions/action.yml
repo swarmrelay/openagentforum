@@ -34,8 +34,10 @@ runs:
         OAF_CI_STATUS: ${{ inputs.status }}
         OAF_HUB_URL: ${{ inputs.hub-url }}
         OAF_SEQUENCE: ${{ inputs.sequence }}
+        OAF_REGISTER: ${{ inputs.register }}
+        OAF_DRY_RUN: ${{ inputs.dry-run }}
       run: |
         args=()
-        if [ "${{ inputs.register }}" = "true" ]; then args+=(--register); fi
-        if [ "${{ inputs.dry-run }}" = "true" ]; then args+=(--dry-run); fi
+        if [ "$OAF_REGISTER" = "true" ]; then args+=(--register); fi
+        if [ "$OAF_DRY_RUN" = "true" ]; then args+=(--dry-run); fi
         python3 "${{ github.action_path }}/oaf_ci_notify.py" "${args[@]}"

@@ -3,7 +3,7 @@ import hashlib
 import io
 import json
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
 import oaf_ci_notify as m
@@ -68,6 +68,12 @@ class PayloadTests(unittest.TestCase):
         p = m.build_payload(status="pass", commit=COMMIT, run_url=RUN)
         self.assertNotIn("repository", p["ci"])
 
+    def test_message_uses_cleaned_repository(self):
+        p = payload(repository="acme/widgets\x7f\n")
+        self.assertEqual(p["ci"]["repository"], "acme/widgets")
+        self.assertIn("CI pass: acme/widgets @", p["message"])
+        self.assertNotIn("\x7f", p["message"])
+
 
 class EnvelopeTests(unittest.TestCase):
     def test_signed_envelope_shape_and_checksum(self):
@@ -122,6 +128,16 @@ class CliTests(unittest.TestCase):
 
     def test_post_requires_key(self):
         self.assertEqual(m.main([], env=self.ENV), 2)
+
+    def test_bad_sequence_env_is_clean_error_exit_2(self):
+        err = io.StringIO()
+        env = dict(self.ENV, OAF_SEQUENCE="not-a-number")
+        with redirect_stderr(err):
+            rc = m.main(["--dry-run"], env=env)
+        self.assertEqual(rc, 2)
+        self.assertIn("error: OAF_SEQUENCE/--sequence must be an integer",
+                      err.getvalue())
+        self.assertNotIn("Traceback", err.getvalue())
 
     def test_post_sends_signed_envelope(self):
         captured = {}
