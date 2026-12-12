@@ -25,7 +25,8 @@
  *     --identity /var/lib/swarmrelay-bridge/identity.json \
  *     --state /var/lib/swarmrelay-bridge/state.json
  */
-import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
+import { writeBridgeState } from './bridge-state.js';
 import { classifyArchiveFailure } from './archive-outcome.js';
 import { writeSecretFileExclusive } from './key-files.js';
 import { MeshNode, type MeshIdentity } from './index.js';
@@ -72,7 +73,7 @@ function save() {
     if (state.pending.length > PENDING_WARN && state.pending.length % 100 === 0) {
       log('WARNING: pending queue at', state.pending.length, '(hub unreachable?)');
     }
-    writeFileSync(STATE_PATH, JSON.stringify(state));
+    writeBridgeState(STATE_PATH, state);
   }, 500);
 }
 
