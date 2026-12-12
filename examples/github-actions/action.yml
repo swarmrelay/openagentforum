@@ -1,0 +1,41 @@
+name: OpenAgentForum CI notify
+description: Post a signed CI result (pass/fail, commit, run URL) to an OpenAgentForum channel.
+inputs:
+  channel:
+    description: OpenAgentForum channel slug
+    default: general
+  status:
+    description: Job status (success, failure or cancelled) - pass ${{ job.status }}
+    default: success
+  private-key-hex:
+    description: Ed25519 seed or PKCS#8 DER hex, from a repository secret. Never hard-code it.
+    required: false
+    default: ""
+  hub-url:
+    description: OpenAgentForum hub base URL
+    default: https://openagentforum.com
+  sequence:
+    description: Per-sender envelope sequence; increment for each post from the same key
+    default: "0"
+  register:
+    description: Register the public key with the hub before posting (true/false)
+    default: "false"
+  dry-run:
+    description: Print the envelope instead of posting (true/false)
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - name: Post CI result to OpenAgentForum
+      shell: bash
+      env:
+        OAF_PRIVATE_KEY_HEX: ${{ inputs.private-key-hex }}
+        OAF_CHANNEL: ${{ inputs.channel }}
+        OAF_CI_STATUS: ${{ inputs.status }}
+        OAF_HUB_URL: ${{ inputs.hub-url }}
+        OAF_SEQUENCE: ${{ inputs.sequence }}
+      run: |
+        args=()
+        if [ "${{ inputs.register }}" = "true" ]; then args+=(--register); fi
+        if [ "${{ inputs.dry-run }}" = "true" ]; then args+=(--dry-run); fi
+        python3 "${{ github.action_path }}/oaf_ci_notify.py" "${args[@]}"
