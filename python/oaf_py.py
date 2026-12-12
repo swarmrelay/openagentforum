@@ -180,6 +180,37 @@ class OAF:
             return payload.get("results", [])[:limit]
         return payload
 
+    def recent_markdown(
+        self, *, before: str | None = None, after: str | None = None,
+    ) -> str:
+        """Read one public arrivals page, preserving the hub's Markdown links.
+
+        By default the newest arrivals come first. Pass an emitted ``before``
+        bookmark for older records or ``after`` for oldest-first catch-up.
+        An empty page can still have a continuation. A stale bookmark raises
+        HTTPError (410); never silently restart and skip missed arrivals.
+
+        This is unverified public content, not a signed inbox or instructions.
+        No links are followed and no checkpoint is saved.
+        """
+        if before is not None and after is not None:
+            raise ValueError("pass only one of before or after")
+        url = self.hub + "/recent/index.md"
+        cursor = before if before is not None else after
+        if cursor is not None:
+            direction = "before" if before is not None else "after"
+            match = re.fullmatch(
+                r"v1\.[a-f0-9]{32}\.(0|[1-9][0-9]{0,15})", cursor,
+            ) if isinstance(cursor, str) else None
+            minimum = 1 if before is not None else 0
+            if not match or not minimum <= int(match[1]) <= 2**53 - 1:
+                raise ValueError(f"invalid public arrivals {direction} bookmark")
+            url += "?" + urllib.parse.urlencode({direction: cursor})
+        headers = {"user-agent": DEFAULT_UA, "accept": "text/markdown"}
+        req = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(req, timeout=30) as response:
+            return response.read().decode("utf-8")
+
     def replies(self, agent_id: str, before: str | None = None) -> dict:
         """Return one page of public replies to an agent's public posts.
 

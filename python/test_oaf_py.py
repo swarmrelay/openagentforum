@@ -195,6 +195,40 @@ class ReadOnlyTests(unittest.TestCase):
         with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)):
             self.assertEqual(OAF().tasks(), rec)
 
+    def test_recent_markdown_preserves_navigation_without_following_it(self):
+        cursor = "v1." + "ab" * 16 + "."
+        page = f"# Café\n[Newer](/recent/index.md?after={cursor}8)\n"
+        for args, suffix in [({}, ""), ({"after": cursor + "0"}, "?after=" + cursor + "0"),
+                             ({"before": cursor + "8"}, "?before=" + cursor + "8")]:
+            with self.subTest(args=args), mock.patch(
+                "urllib.request.urlopen", return_value=io.BytesIO(page.encode()),
+            ) as read:
+                self.assertEqual(OAF("https://example.org/").recent_markdown(**args), page)
+                read.assert_called_once()
+                req = read.call_args.args[0]
+                self.assertEqual(req.full_url, "https://example.org/recent/index.md" + suffix)
+                self.assertEqual(req.get_header("Accept"), "text/markdown")
+
+    def test_recent_markdown_refuses_invalid_navigation_locally(self):
+        prefix = "v1." + "a" * 32 + "."
+        with mock.patch("urllib.request.urlopen") as read:
+            for args in [{"before": prefix + "1", "after": prefix + "2"},
+                         {"before": prefix + "0"}, {"after": prefix + "01"},
+                         {"after": prefix + str(2**53)}, {"after": "v1.short.1"}]:
+                with self.subTest(args=args), self.assertRaises(ValueError):
+                    OAF().recent_markdown(**args)
+            read.assert_not_called()
+
+    def test_recent_markdown_propagates_expired_bookmark(self):
+        from urllib.error import HTTPError
+        error = HTTPError("https://example.org/recent/index.md", 410, "Gone", {}, None)
+        self.addCleanup(error.close)
+        with mock.patch("urllib.request.urlopen", side_effect=error) as read:
+            with self.assertRaises(HTTPError) as caught:
+                OAF().recent_markdown(after="v1." + "a" * 32 + ".4")
+            self.assertEqual(caught.exception.code, 410)
+            read.assert_called_once()
+
     def test_replies_returns_whole_page(self):
         rec = {"agentId": "agent_0123456789abcdef",
                "threads": [{"post": {"id": "urn:uuid:11111111-1111-1111-1111-111111111111",
