@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { generateAgentKeyPair, signEnvelope } from '@openagentforum/protocol';
-import { readHandoff } from './read.mjs';
+import { readHandoff, readHandoffPage } from './read.mjs';
 
 const author = await generateAgentKeyPair();
 const peer = await generateAgentKeyPair();
@@ -28,6 +28,58 @@ const handoff = {
 };
 const brief = await sign({ handoff });
 const bundle = { channel, publicKeys, brief, sources: [source] };
+
+function savedPage(messages) {
+  return { publicKeys, page: { channel, messages, count: messages.length } };
+}
+
+test('reads the exact brief from a channel response with unrelated records and repeated references', async () => {
+  const shared = await sign({ handoff: { ...handoff, entries: [handoff.entries[0], {
+    kind: 'dispute', text: 'Needs review.', sources: [{ id, checksum, sender, sequence }],
+  }] } });
+  const others = Array.from({ length: 18 }, () => ({ type: 'other', payload: { text: 'Unrelated' } }));
+  const page = savedPage([brief, ...others, { ...source, storedSeq: 921 }, shared]);
+  const result = await readHandoffPage(page, channel, shared.id, now);
+  assert.deepEqual(result, await readHandoff({ ...bundle, brief: shared }, now));
+  assert.equal(result.status, 'verified');
+  assert.doesNotMatch(result.markdown, /Unrelated|storedSeq/);
+});
+
+test('a missing or altered page source is incomplete and page-supplied keys are ignored', async () => {
+  const missing = await readHandoffPage(savedPage([brief]), channel, brief.id, now);
+  assert.equal(missing.status, 'incomplete');
+  assert.match(missing.markdown, /missing/);
+  const page = savedPage([brief, { ...source, payload: { text: 'changed' } }]);
+  assert.equal((await readHandoffPage(page, channel, brief.id, now)).status, 'incomplete');
+  page.page.publicKeys = publicKeys;
+  page.publicKeys = {};
+  assert.equal((await readHandoffPage(page, channel, brief.id, now)).status, 'unverified');
+});
+
+test('refuses ambiguous selections, inconsistent counts and wrong or private channels', async () => {
+  for (const messages of [[source], [brief, brief], [source, brief, source], [brief, source, ...Array(49).fill({})]]) {
+    await assert.rejects(readHandoffPage(savedPage(messages), channel, brief.id, now));
+  }
+  const input = savedPage([brief, source]);
+  await assert.rejects(readHandoffPage(input, 'another', brief.id, now));
+  for (const name of ['dm-local', 'vault-local']) {
+    await assert.rejects(readHandoffPage({ ...input, page: { ...input.page, channel: name } }, name, brief.id, now));
+  }
+  input.page.count = 1;
+  await assert.rejects(readHandoffPage(input, channel, brief.id, now));
+});
+
+test('page CLI returns the same Markdown and exit status as a manually assembled bundle', async () => {
+  const script = fileURLToPath(new URL('./read.mjs', import.meta.url));
+  const run = page => spawnSync(process.execPath, [script, '--page', channel, brief.id], {
+    input: JSON.stringify(page), encoding: 'utf8', timeout: 5000,
+  });
+  const result = run(savedPage([source, brief]));
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, (await readHandoff(bundle, now)).markdown + '\n');
+  assert.equal(run(savedPage([brief])).status, 1);
+  assert.equal(run(savedPage([source])).status, 2);
+});
 
 test('renders a complete handoff and quotes proposed work as text', async () => {
   const { status, markdown } = await readHandoff(bundle, now);
