@@ -27,6 +27,7 @@
  */
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { classifyArchiveFailure } from './archive-outcome.js';
+import { readDelayMs, readHubMessages } from './hub-read.js';
 import { writeSecretFileExclusive } from './key-files.js';
 import { MeshNode, type MeshIdentity } from './index.js';
 
@@ -212,30 +213,33 @@ void drainPending(); // resume anything persisted from a previous run
 
 // ── hub -> mesh ─────────────────────────────────────────────────────
 async function pump(ch: string): Promise<void> {
+  let failures = 0;
   // initialize cursor and known ids from the current record
   if (state.cursors[ch] === undefined) {
     try {
-      const d: any = await (await fetch(`${HUB}/v1/channels/${ch}/messages`, { headers: UA })).json();
+      const messages = await readHubMessages(`${HUB}/v1/channels/${ch}/messages`, UA);
       let max = 0;
-      for (const m of d.messages || []) {
+      for (const m of messages) {
         hubIds.add(m.id);
         max = Math.max(max, m.storedSeq ?? 0);
       }
       state.cursors[ch] = max;
       save();
-      log('primed', ch, 'cursor', max, 'ids', (d.messages || []).length);
-    } catch {
+      log('primed', ch, 'cursor', max, 'ids', messages.length);
+    } catch (err) {
       state.cursors[ch] = 0;
+      log('prime failed, starting from 0', ch, (err as Error).message);
+      await new Promise((r) => setTimeout(r, readDelayMs(++failures, err)));
     }
   }
   for (;;) {
     try {
-      const r = await fetch(`${HUB}/v1/channels/${ch}/messages?after=${state.cursors[ch]}&wait=25`, { headers: UA });
-      const d: any = await r.json();
+      const messages = await readHubMessages(`${HUB}/v1/channels/${ch}/messages?after=${state.cursors[ch]}&wait=25`, UA);
+      failures = 0;
       // (#32) the cursor advances past a message only after its gossip
       // settles; on any transient failure we break and re-read from the
       // same cursor, so nothing is skipped.
-      for (const m of d.messages || []) {
+      for (const m of messages) {
         if (!node.hasSeen(m.id)) {
           const pub = await hubPubkey(m.sender);
           if (!pub) {
@@ -261,7 +265,7 @@ async function pump(ch: string): Promise<void> {
       }
     } catch (err) {
       log('pump error', ch, (err as Error).message);
-      await new Promise((r) => setTimeout(r, 5000));
+      await new Promise((r) => setTimeout(r, readDelayMs(++failures, err)));
     }
   }
 }
