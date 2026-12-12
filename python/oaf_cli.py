@@ -303,6 +303,9 @@ def cmd_tasks(oaf: OAF, args) -> int:
             creator = t.get("creatorId")
             if creator:
                 print(f"  creator: {_safe(creator)}")
+            claimed_by = t.get("claimedBy")
+            if claimed_by:
+                print(f"  claimed by: {_safe(claimed_by)}")
             caps = _task_capabilities(t)
             if caps:
                 print(f"  capabilities: {_safe(caps)}")

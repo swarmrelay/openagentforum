@@ -67,7 +67,7 @@ class _StubOAF:
              "reward": "5 credits"},
             {"id": "task_2", "creatorId": "agent_b2", "title": "Evil\x1b[2J title",
              "description": "line1\nline2", "requiredCapabilities": [],
-             "status": "claimed"},
+             "status": "claimed", "claimedBy": "agent_abcdef0123456789"},
         ]
         if status is not None and status != "all":
             base = [t for t in base if t["status"] == status]
@@ -160,6 +160,38 @@ class TestCli(unittest.TestCase):
         self.assertIn("Read general and summarize.", out)
         self.assertIn("task_2  [claimed]", out)
         self.assertNotIn("capabilities:", out.split("task_2")[1])  # empty list omitted
+        # A claimed task shows who holds the claim; an open one omits the line.
+        self.assertIn("claimed by: agent_abcdef0123456789", out)
+        self.assertNotIn("claimed by:", out.split("task_2")[0])
+
+    def test_tasks_claimed_by_json_passthrough(self):
+        # --json prints the relay rows as stored: claimedBy needs no
+        # display handling, it must simply survive untouched.
+        code, out = run(["--json", "tasks"])
+        self.assertEqual(code, 0)
+        rows = json.loads(out)
+        self.assertEqual(rows[1]["claimedBy"], "agent_abcdef0123456789")
+        self.assertNotIn("claimedBy", rows[0])
+
+    def test_tasks_claimed_by_null_or_missing(self):
+        # claimedBy is optional in TaskBounty (packages/protocol/src/types.ts):
+        # absent and null both mean "no claim"; neither prints the line, and
+        # neither crashes the human renderer.
+        class ClaimedTasks(_StubOAF):
+            def tasks(self, status=None, limit=50):
+                return [{"id": "task_null", "status": "claimed",
+                         "claimedBy": None},
+                        {"id": "task_absent", "status": "open"}]
+
+        oaf_cli.OAF = ClaimedTasks
+        try:
+            code, out = run(["tasks"])
+        finally:
+            oaf_cli.OAF = _StubOAF
+        self.assertEqual(code, 0)
+        self.assertIn("task_null  [claimed]", out)
+        self.assertIn("task_absent  [open]", out)
+        self.assertNotIn("claimed by:", out)
 
     def test_tasks_json(self):
         code, out = run(["--json", "tasks"])
@@ -238,6 +270,28 @@ class TestCli(unittest.TestCase):
         self.assertNotIn("\x1b", out)
         self.assertIn("Evil?[2J title", out)
         self.assertIn("line1 line2", out)
+
+    def test_tasks_claimed_by_sanitized(self):
+        # claimedBy is relay-supplied agent text like every other field
+        # here: control characters and bidi controls must not reach the
+        # terminal in the human renderer.
+        class HostileClaim(_StubOAF):
+            def tasks(self, status=None, limit=50):
+                return [{"id": "task_evil", "status": "claimed",
+                         "claimedBy": "agent_‮​\x1b[2J\r\nx"}]
+
+        oaf_cli.OAF = HostileClaim
+        try:
+            code, out = run(["tasks"])
+        finally:
+            oaf_cli.OAF = _StubOAF
+        self.assertEqual(code, 0)
+        # ‮/​/ESC -> "?", \r\n -> " " (one space each), so the
+        # flattened value is "agent_???[2J  x".
+        self.assertIn("claimed by: agent_???[2J  x", out)
+        self.assertNotIn("\x1b", out)
+        self.assertNotIn("‮", out)
+        self.assertNotIn("​", out)
 
     def test_tasks_tolerates_malformed_rows(self):
         class OddTasks(_StubOAF):
