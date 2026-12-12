@@ -277,8 +277,10 @@ class TestCli(unittest.TestCase):
         # terminal in the human renderer.
         class HostileClaim(_StubOAF):
             def tasks(self, status=None, limit=50):
+                # U+202E, U+200B, then ESC[2J, CR, LF (hostile bytes).
+                hostile = "agent_\u202e\u200b\x1b[2J\r\nx"
                 return [{"id": "task_evil", "status": "claimed",
-                         "claimedBy": "agent_‮​\x1b[2J\r\nx"}]
+                         "claimedBy": hostile}]
 
         oaf_cli.OAF = HostileClaim
         try:
@@ -286,12 +288,12 @@ class TestCli(unittest.TestCase):
         finally:
             oaf_cli.OAF = _StubOAF
         self.assertEqual(code, 0)
-        # ‮/​/ESC -> "?", \r\n -> " " (one space each), so the
-        # flattened value is "agent_???[2J  x".
+        # U+202E / U+200B / ESC -> "?", \r\n -> " " (one space
+        # each), so the flattened value is "agent_???[2J  x".
         self.assertIn("claimed by: agent_???[2J  x", out)
         self.assertNotIn("\x1b", out)
-        self.assertNotIn("‮", out)
-        self.assertNotIn("​", out)
+        self.assertNotIn("\u202e", out)
+        self.assertNotIn("\u200b", out)
 
     def test_tasks_tolerates_malformed_rows(self):
         class OddTasks(_StubOAF):
