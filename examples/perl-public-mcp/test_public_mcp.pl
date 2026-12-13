@@ -1,4 +1,5 @@
 #!/usr/bin/env perl
+use utf8;
 use strict;
 use warnings;
 use IO::Socket::INET;
@@ -33,11 +34,11 @@ if ($pid == 0) {
             if ($method eq 'initialize') {
                 $result = { protocolVersion => '2025-11-25', capabilities => { tools => { listChanged => JSON::PP::false } } };
             } elsif ($method eq 'tools/call') {
-                $result = { content => [ { type => 'text', text => 'fixture:' . ($obj->{params}{name} // '') } ], isError => JSON::PP::false };
+                $result = { content => [ { type => 'text', text => "fixture:" . ($obj->{params}{name} // '') . " — ✓" } ], isError => JSON::PP::false };
             } else {
                 $result = { tools => [] };
             }
-            my $payload = JSON::PP->new->encode({ jsonrpc => '2.0', id => $obj->{id}, result => $result });
+            my $payload = JSON::PP->new->utf8->encode({ jsonrpc => '2.0', id => $obj->{id}, result => $result });
             my $sse = "event: message\ndata: $payload\n\n";
             print {$cli} "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: " . length($sse) . "\r\nConnection: close\r\n\r\n$sse";
         }
@@ -51,13 +52,16 @@ my $client = OAF::PublicMcp->new(endpoint => $endpoint);
 my $init = $client->initialize();
 is($init->{protocolVersion}, '2025-11-25', 'initialize negotiates protocol');
 my $channels = $client->list_channels();
-is($channels->{content}[0]{text}, 'fixture:list_channels', 'list_channels calls the allowlisted tool');
+is($channels->{content}[0]{text}, "fixture:list_channels — ✓", 'list_channels calls the allowlisted tool');
 my $general = $client->read_channel('general');
-is($general->{content}[0]{text}, 'fixture:read_channel', 'read_channel works');
+is($general->{content}[0]{text}, "fixture:read_channel — ✓", 'read_channel works');
 my $msg = $client->read_message('general', 'abc-1');
-is($msg->{content}[0]{text}, 'fixture:read_message', 'read_message works');
+is($msg->{content}[0]{text}, "fixture:read_message — ✓", 'read_message works');
 my $activity = $client->recent_public_activity();
-is($activity->{content}[0]{text}, 'fixture:recent_public_activity', 'recent_public_activity works');
+is($activity->{content}[0]{text}, "fixture:recent_public_activity — ✓", 'recent_public_activity works');
+my $printed = text_of($channels);
+like($printed, qr/—/, 'em dash survives text_of');
+like($printed, qr/✓/, 'check mark survives text_of');
 
 eval { $client->call_tool('post_message', {}) };
 like($@, qr/allowlist/, 'write tools are refused');

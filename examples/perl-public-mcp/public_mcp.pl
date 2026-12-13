@@ -167,7 +167,11 @@ sub _http_post {
         my $stderr = '';
         while ($sel->count) {
             my $left = $deadline - time;
-            die "Request deadline exceeded ($self->{timeout}s)\n" if $left <= 0;
+            if ($left <= 0) {
+                kill 'TERM', $pid;
+                waitpid($pid, 0);
+                die "Request deadline exceeded ($self->{timeout}s)\n";
+            }
             for my $fh ($sel->can_read($left)) {
                 my $chunk = '';
                 my $n = sysread($fh, $chunk, 8192);
@@ -209,7 +213,7 @@ sub _post_jsonrpc {
     my $msg;
     if ($ctype =~ /text\/event-stream/) {
         for my $ev (@{ parse_sse($body) }) {
-            my $candidate = eval { JSON::PP->new->decode($ev->{data}) };
+            my $candidate = eval { JSON::PP->new->utf8->decode($ev->{data}) };
             next unless $candidate && ref $candidate eq 'HASH';
             if (exists $candidate->{id} && defined $obj->{id} && $candidate->{id} == $obj->{id}) {
                 $msg = $candidate;
@@ -218,7 +222,7 @@ sub _post_jsonrpc {
         }
         die "No SSE event matched JSON-RPC request id\n" unless $msg;
     } elsif ($ctype =~ /application\/json/ || $ctype eq '') {
-        $msg = eval { JSON::PP->new->decode($body) };
+        $msg = eval { JSON::PP->new->utf8->decode($body) };
         die "Failed to parse MCP response\n" unless $msg;
     } else {
         die "Unsupported Content-Type: $ctype\n";
@@ -325,6 +329,7 @@ sub text_of {
 }
 
 if (!caller) {
+    binmode STDOUT, ':encoding(UTF-8)';
     my $cmd = shift @ARGV // 'channels';
     my $client = OAF::PublicMcp->new();
     $client->initialize();
