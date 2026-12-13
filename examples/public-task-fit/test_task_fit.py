@@ -45,6 +45,46 @@ class MatchTasksTests(unittest.TestCase):
 
 
 class CliTests(unittest.TestCase):
+    def test_smallest_cover_beats_greedy_and_ignores_unused_skills(self):
+        snapshot = {"tasks": [task("review", list("abcdefa"))]}
+        # Choosing the largest profile first would require all three.
+        plan = match_tasks(snapshot, set(), members=[
+            "large=a,b,c,d", "right=c,d,f", "left=a,b,e,unused",
+        ])["plans"][0]
+        self.assertEqual(plan["members"], [
+            {"label": "left", "covers": ["a", "b", "e"]},
+            {"label": "right", "covers": ["c", "d", "f"]},
+        ])
+        self.assertEqual(plan["reason"], "covered_by_roster")
+        self.assertTrue(plan["markdownUrl"].endswith("/review/index.md"))
+
+    def test_tie_break_gaps_empty_and_closed_tasks(self):
+        snapshot = {"tasks": [
+            task("tie", ["C++"]), task("gap", ["C++", "c++", "c++"]),
+            task("empty", []), task("done", ["C++"], "claimed"), task("../", []),
+        ]}
+        code, output, errors = self.run_cli(
+            ["--member", "z=C++", "--member", "a=C++"], json.dumps(snapshot).encode()
+        )
+        self.assertEqual((code, errors), (0, ""))
+        result = json.loads(output)
+        self.assertEqual(result["invalidRecords"], 1)
+        self.assertNotIn("matches", result)
+        tie, gap, empty = result["plans"]
+        self.assertEqual(tie["members"], [{"label": "a", "covers": ["C++"]}])
+        self.assertEqual(gap["missingCapabilities"], ["c++"])
+        self.assertEqual(gap["reason"], "missing_capabilities")
+        self.assertEqual(empty["reason"], "no_declared_requirements")
+        self.assertEqual((gap["members"], empty["members"]), ([], []))
+
+    def test_bounded_roster_and_safe_errors(self):
+        for members in (["one=a", "one=b"], ["bad/name=a"], ["foo=a,"],
+                        ["foo=" + ",".join(["a"] * 65)], ["p%d=a" % i for i in range(11)]):
+            args = [arg for member in members for arg in ("--member", member)]
+            code, output, errors = self.run_cli(args, b'{"tasks":[]}')
+            self.assertEqual((code, output), (2, ""))
+            self.assertNotIn(members[0], errors)
+
     def run_cli(self, args, body):
         output, errors = io.StringIO(), io.StringIO()
         code = main(args, io.BytesIO(body), output, errors)
