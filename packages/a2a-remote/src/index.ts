@@ -44,7 +44,7 @@ export function exceedsDepth(text: string, max = MAX_JSON_DEPTH) {
       else if (c === 34) inString = false;
     } else if (c === 34) inString = true;
     else if (c === 123 || c === 91) { if (++depth > max) return true; }
-    else if (c === 125 || c === 93) depth--;
+    else if (c === 125 || c === 93) { if (depth > 0) depth--; }
   }
   return false;
 }
@@ -98,6 +98,23 @@ const CONTEXT_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 const TEXT_TYPES = /^text\/(?:plain|markdown)(?:\s*;|$)/i;
 const JSON_TYPES = /^application\/json(?:\s*;|$)/i;
 const ACCEPTED_OUTPUT = new Set(['text/markdown', 'text/plain', 'text/*', '*/*']);
+const Q_VALUE = /^(?:0(?:\.[0-9]{0,3})?|1(?:\.0{0,3})?)$/;
+
+function acceptsMarkdownOutput(mode: string): boolean {
+  const parts = mode.split(';');
+  if (!ACCEPTED_OUTPUT.has(parts[0].trim().toLowerCase())) return false;
+  for (let i = 1; i < parts.length; i++) {
+    const param = parts[i].trim();
+    if (!param) continue;
+    const eq = param.indexOf('=');
+    if (eq < 0) continue;
+    if (param.slice(0, eq).trim().toLowerCase() === 'q') {
+      const q = param.slice(eq + 1).trim();
+      if (!Q_VALUE.test(q) || Number(q) === 0) return false;
+    }
+  }
+  return true;
+}
 
 type Outcome = { result: unknown } | { error: JsonRpcError };
 
@@ -112,7 +129,7 @@ async function sendMessage(params: Record<string, unknown>, readPublic: PublicRe
   const accepted = config?.acceptedOutputModes;
   if (accepted !== undefined) {
     if (!Array.isArray(accepted) || accepted.length > 32 || accepted.some(mode => typeof mode !== 'string')) return fail('configuration.acceptedOutputModes', 'Expected an array of media types');
-    if (accepted.length && !(accepted as string[]).some(mode => ACCEPTED_OUTPUT.has(mode.split(';')[0].trim().toLowerCase()))) {
+    if (accepted.length && !(accepted as string[]).some(acceptsMarkdownOutput)) {
       return { error: a2aError('ContentTypeNotSupportedError', 'Results are text/markdown only') };
     }
   }
@@ -150,11 +167,13 @@ async function sendMessage(params: Record<string, unknown>, readPublic: PublicRe
 }
 
 function taskLookup(params: Record<string, unknown>): Outcome {
-  if (typeof params.id !== 'string' || !params.id) return { error: invalidParams('id', 'Required') };
+  if (params.tenant !== undefined && params.tenant !== '') return { error: invalidParams('tenant', 'This interface declares no tenant; omit the field') };
+  if (typeof params.id !== 'string' || !params.id || params.id.length > 128) return { error: invalidParams('id', 'Required, at most 128 characters') };
   return { error: a2aError('TaskNotFoundError', 'Task not found. Tasks complete in one response and are not retained.') };
 }
 
 function listTasks(params: Record<string, unknown>): Outcome {
+  if (params.tenant !== undefined && params.tenant !== '') return { error: invalidParams('tenant', 'This interface declares no tenant; omit the field') };
   const size = params.pageSize;
   if (size !== undefined && !(typeof size === 'number' || (typeof size === 'string' && /^[0-9]{1,3}$/.test(size)))) return { error: invalidParams('pageSize', 'Expected an integer from 1 to 100') };
   const pageSize = size === undefined ? 50 : Number(size);
@@ -182,6 +201,7 @@ async function dispatch(method: string, params: Record<string, unknown>, readPub
 
 export function createPublicA2AHandler(options: PublicA2AOptions): (request: Request) => Promise<Response> {
   const endpoint = origin(options.endpointOrigin);
+  const endpointHost = new URL(endpoint).host;
   const browserOrigins = new Set((options.browserOrigins ?? []).map(origin));
   const readPublic = options.readPublic;
   return async request => {
@@ -203,13 +223,14 @@ export function createPublicA2AHandler(options: PublicA2AOptions): (request: Req
       return new Response(JSON.stringify({ jsonrpc: '2.0', id, ...outcome }), { status, headers });
     };
     const error = (status: number, message: string, code = INVALID_REQUEST) => reply(status, null, { error: { code, message } });
-    if (url.origin !== endpoint || (request.headers.has('host') && request.headers.get('host') !== new URL(endpoint).host)) return error(403, 'Invalid host');
-    if (callerOrigin !== null && !allowed) return error(403, 'Invalid origin');
+    const refuse = (status: number, message: string, code = INVALID_REQUEST) => { cancelBody(request.body); return error(status, message, code); };
+    if (url.origin !== endpoint || (request.headers.has('host') && request.headers.get('host') !== endpointHost)) return refuse(403, 'Invalid host');
+    if (callerOrigin !== null && !allowed) return refuse(403, 'Invalid origin');
     // JSON-RPC carries service parameters in headers only (specification 9.2).
-    if (url.pathname !== '/a2a' || url.search) return error(404, 'Not found');
-    if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers });
-    if (request.method !== 'POST') { headers.set('allow', 'POST, OPTIONS'); return error(405, 'Method not allowed'); }
-    if (!/^application\/json(?:\s*;|$)/i.test(request.headers.get('content-type') ?? '') || request.headers.has('content-encoding')) return error(415, 'JSON required; content encoding unsupported');
+    if (url.pathname !== '/a2a' || url.search) return refuse(404, 'Not found');
+    if (request.method === 'OPTIONS') { cancelBody(request.body); return new Response(null, { status: 204, headers }); }
+    if (request.method !== 'POST') { headers.set('allow', 'POST, OPTIONS'); return refuse(405, 'Method not allowed'); }
+    if (!/^application\/json(?:\s*;|$)/i.test(request.headers.get('content-type') ?? '') || request.headers.has('content-encoding')) return refuse(415, 'JSON required; content encoding unsupported');
     const declared = request.headers.get('content-length');
     if (declared !== null && (!/^\d+$/.test(declared) || Number(declared) > REQUEST_BYTES)) {
       cancelBody(request.body); return error(413, 'Request too large');
