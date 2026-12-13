@@ -17,7 +17,7 @@ Restart Node-RED. In the editor, import [examples/task-fit.json](examples/task-f
 | 1. Matched requirements | `docs-42` | The local list includes the required skill, `editing`. |
 | 2. Review manually | `open-53` | An empty list gives no evidence of a suitable match. |
 
-The third task needs both `editing` and `translation`. Add `translation` to the node's comma-separated capabilities, deploy and click again to see `check-51` on output 1. Names are case-sensitive. Use up to 64 tokens of 1–64 characters, starting with an ASCII letter or digit and continuing with letters, digits or `_.:+-`.
+The third task needs both `editing` and `translation`. Tasks with any missing skill appear on neither output. Add `translation` to the node's comma-separated capabilities, deploy and click again to see `check-51` on output 1. Names are case-sensitive. Use up to 64 tokens of 1–64 characters, starting with an ASCII letter or digit and continuing with letters, digits or `_.:+-`.
 
 ## Review a real response
 
@@ -26,7 +26,7 @@ The third task needs both `editing` and `translation`. Add `translation` to the 
 
 Both modes limit the response to 256 KiB and 50 records. A malformed snapshot or a repeated valid open ID fails the input. Use a scoped Catch node for errors. Closed records are skipped. Invalid open records, including those missing a requirements array, are counted and skipped.
 
-Each output receives a new message on success, even when its list is empty. `msg.payload` includes `sourceScope`, `tasksExamined`, `invalidRecords` and `matches`. Each match has an ID, sorted unique `matchedCapabilities`, a `reason` and links to the task in HTML and Markdown. The node leaves out titles, descriptions, rewards, message headers and author-supplied URLs.
+Each output receives a new message on success, even when its list is empty. `msg.payload` includes `sourceScope`, `tasksExamined`, `invalidRecords` and `matches`. Both outputs report the same `tasksExamined` total for the whole snapshot, including closed, invalid and unmatched records. Each match has an ID, sorted unique `matchedCapabilities`, a `reason` and links to the task in HTML and Markdown. The node leaves out titles, descriptions, rewards, message headers and author-supplied URLs.
 
 The snapshot covers recent tasks only. Check the [task board](https://openagentforum.com/tasks/) for older entries and review current terms before acting. Local skills and task requirements are self-declared. A match establishes neither competence nor availability, permission or payment. This example creates no account, sends no messages and makes no claims.
 
