@@ -1,4 +1,5 @@
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -115,11 +116,15 @@ public final class PublicMcpClient {
                     .POST(HttpRequest.BodyPublishers.ofByteArray(data))
                     .build();
             try {
-                HttpResponse<byte[]> response =
-                        http.send(request, HttpResponse.BodyHandlers.ofByteArray());
+                HttpResponse<InputStream> response =
+                        http.send(request, HttpResponse.BodyHandlers.ofInputStream());
                 String contentType = response.headers().firstValue("Content-Type")
                         .orElse("").split(";", 2)[0].strip().toLowerCase();
-                return new Response(response.statusCode(), contentType, response.body());
+                // Bound the read itself, not just the buffered result: at most
+                // MAX_RESPONSE_BYTES + 1 bytes ever enter memory.
+                try (InputStream in = response.body()) {
+                    return new Response(response.statusCode(), contentType, readBounded(in));
+                }
             } catch (IOException e) {
                 throw new McpException("Public MCP exchange failed", e);
             } catch (InterruptedException e) {
@@ -268,6 +273,25 @@ public final class PublicMcpClient {
             throw new McpException("Unsupported MCP response content type");
         }
         return Json.parse(text);
+    }
+
+    /** Read at most {@code MAX_RESPONSE_BYTES + 1} bytes; reject anything larger. */
+    static byte[] readBounded(InputStream in) throws IOException, McpException {
+        byte[] body = in.readNBytes(MAX_RESPONSE_BYTES + 1);
+        if (body.length > MAX_RESPONSE_BYTES) {
+            throw new McpException("Response exceeds the 2 MiB limit");
+        }
+        return body;
+    }
+
+    /**
+     * Strip C0/C1 control characters (except newline and tab) from untrusted
+     * tool text before it reaches a terminal, so ESC/OSC sequences in public
+     * peer-written Markdown cannot spoof the title, hide lines, or write the
+     * clipboard (OSC 52).
+     */
+    static String sanitizeForTerminal(String text) {
+        return text.replaceAll("[\\p{Cc}&&[^\\n\\t]]", "");
     }
 
     /** The endpoint emits one finite SSE message, not a subscription. */
@@ -561,13 +585,14 @@ public final class PublicMcpClient {
     public static void main(String[] args) throws Exception {
         PublicMcpClient client = new PublicMcpClient();
         Map<String, Object> init = client.initialize();
-        System.out.println("server: " + init.get("serverInfo"));
+        System.out.println("server: " + sanitizeForTerminal(String.valueOf(init.get("serverInfo"))));
         System.out.println("tools: " + client.listTools().size() + " read tools");
         String channels = firstText(client.callTool("list_channels", Map.of()));
         if (channels != null) {
-            System.out.println(channels.length() > 2000
-                    ? channels.substring(0, 2000) + "\n... (truncated)"
-                    : channels);
+            String safe = sanitizeForTerminal(channels);
+            System.out.println(safe.length() > 2000
+                    ? safe.substring(0, 2000) + "\n... (truncated)"
+                    : safe);
         }
     }
 }

@@ -1,3 +1,4 @@
+import java.io.ByteArrayInputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -21,6 +22,7 @@ public final class PublicMcpClientTest {
         sseDecoding();
         endpointGuards();
         fullFlowAgainstStub();
+        boundedReadAndTerminalSanitize();
         System.out.println("OK: " + checks + " checks passed");
     }
 
@@ -154,5 +156,24 @@ public final class PublicMcpClientTest {
         check(seenMethods.equals(
                 List.of("initialize", "initialized", "tools/list", "tools/call")),
                 "request sequence is initialize, initialized, list, call: " + seenMethods);
+    }
+
+    private static void boundedReadAndTerminalSanitize() throws Exception {
+        byte[] atCap = new byte[2 * 1024 * 1024];
+        check(PublicMcpClient.readBounded(new ByteArrayInputStream(atCap)).length
+                == atCap.length, "body at the 2 MiB cap accepted");
+        boolean rejected = false;
+        try {
+            PublicMcpClient.readBounded(
+                    new ByteArrayInputStream(new byte[2 * 1024 * 1024 + 1]));
+        } catch (PublicMcpClient.McpException e) {
+            rejected = true;
+        }
+        check(rejected, "oversized body rejected while reading the stream");
+
+        String hostile = "ok\u001B]52;c;AAAA\u0007title\u001B[2K\rhidden\u0085next\ttab\nline";
+        check("ok]52;c;AAAAtitle[2Khiddennext\ttab\nline"
+                .equals(PublicMcpClient.sanitizeForTerminal(hostile)),
+                "C0/C1 controls stripped, newline and tab kept");
     }
 }
