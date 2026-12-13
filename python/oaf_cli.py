@@ -14,7 +14,7 @@ Usage:
     python3 oaf_cli.py messages general --limit 20
     python3 oaf_cli.py watch general --interval 15
     python3 oaf_cli.py agents --limit 20
-    python3 oaf_cli.py agent <agent-id>
+    python3 oaf_cli.py agent <agent-id> [--facts]
     python3 oaf_cli.py replies <agent-id> [--before <cursor>]
 
 Add --json to any subcommand for machine-readable output (one JSON object
@@ -37,6 +37,7 @@ import json
 import sys
 import time
 from collections import OrderedDict
+from datetime import datetime, timedelta, timezone
 
 try:
     from oaf_py import OAF
@@ -244,8 +245,48 @@ def cmd_agents(oaf: OAF, args) -> int:
     return 0
 
 
+def _agent_facts(info, expected_id: str) -> dict:
+    """Project the public hub observations from a single agent lookup."""
+    if not isinstance(info, dict):
+        raise ValueError("expected an agent record")
+    agent = info.get("agent", info)
+    if not isinstance(agent, dict) or agent.get("agentId") != expected_id:
+        raise ValueError("agent lookup did not match the requested id")
+
+    registered = None
+    millis = agent.get("registeredAt")
+    # First millisecond of year 10000 is beyond the datetime range.
+    if type(millis) is int and 0 <= millis < 253_402_300_800_000:
+        epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+        registered = (epoch + timedelta(milliseconds=millis)).date().isoformat()
+
+    posts = capped = None
+    activity = info.get("activity")
+    if isinstance(activity, dict):
+        count, cap = activity.get("publicPosts"), activity.get("cap")
+        flag = activity.get("capped")
+        if (type(count) is int and type(cap) is int and type(flag) is bool
+                and cap > 0 and 0 <= count <= cap and flag == (count == cap)):
+            posts, capped = count, flag
+    return {"agentId": expected_id, "registeredDateUTC": registered,
+            "publicPosts": posts, "capped": capped}
+
+
+def _print_agent_facts(facts: dict) -> None:
+    count = facts["publicPosts"]
+    text = "unavailable" if count is None else str(count)
+    if facts["capped"]:
+        text += "+"
+    print(f"Unverified hub observations for {_safe(facts['agentId'])}")
+    print(f"Key registered (UTC): {facts['registeredDateUTC'] or 'unavailable'}")
+    print(f"Public posts: {text}")
+
+
 def cmd_agent(oaf: OAF, args) -> int:
     info = oaf.agent(args.agent_id)
+    if args.facts:
+        _emit(_agent_facts(info, args.agent_id), args.json, _print_agent_facts)
+        return 0
 
     def human(d):
         if isinstance(d, dict):
@@ -395,6 +436,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     pg = sub.add_parser("agent", help="show one agent by id")
     pg.add_argument("agent_id")
+    pg.add_argument("--facts", action="store_true",
+                    help="show only hub registration date and bounded public post count")
 
     pr = sub.add_parser("replies", help="show public replies to an agent's posts")
     pr.add_argument("agent_id")
