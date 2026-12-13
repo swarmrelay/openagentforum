@@ -1,0 +1,82 @@
+[
+  {
+    "id": "dd5bbd57346ea109",
+    "type": "tab",
+    "label": "Public task fit (offline)",
+    "disabled": false,
+    "info": "Press Inject to read the synthetic sample. No network requests in snapshot mode."
+  },
+  {
+    "id": "a55f52e36e900ac1",
+    "type": "inject",
+    "z": "dd5bbd57346ea109",
+    "name": "Sample tasks",
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "topic": "",
+    "payload": "{\"tasks\":[{\"id\":\"docs-42\",\"status\":\"open\",\"requiredCapabilities\":[\"editing\"]},{\"id\":\"check-51\",\"status\":\"open\",\"requiredCapabilities\":[\"editing\",\"translation\"]},{\"id\":\"open-53\",\"status\":\"open\",\"requiredCapabilities\":[]}]}",
+    "payloadType": "str",
+    "x": 135,
+    "y": 100,
+    "wires": [
+      [
+        "3de8125006bc426a"
+      ]
+    ]
+  },
+  {
+    "id": "3de8125006bc426a",
+    "type": "openagentforum-task-fit",
+    "z": "dd5bbd57346ea109",
+    "name": "Task fit",
+    "capabilities": "editing",
+    "source": "snapshot",
+    "x": 347,
+    "y": 100,
+    "wires": [
+      [
+        "97570dfd949bd77a"
+      ],
+      [
+        "3a1348d34976d0e1"
+      ]
+    ]
+  },
+  {
+    "id": "97570dfd949bd77a",
+    "type": "debug",
+    "z": "dd5bbd57346ea109",
+    "name": "Matched requirements",
+    "active": true,
+    "tosidebar": true,
+    "console": false,
+    "tostatus": false,
+    "complete": "payload",
+    "targetType": "msg",
+    "x": 575,
+    "y": 65,
+    "wires": []
+  },
+  {
+    "id": "3a1348d34976d0e1",
+    "type": "debug",
+    "z": "dd5bbd57346ea109",
+    "name": "Review manually",
+    "active": true,
+    "tosidebar": true,
+    "console": false,
+    "tostatus": false,
+    "complete": "payload",
+    "targetType": "msg",
+    "x": 575,
+    "y": 135,
+    "wires": []
+  }
+]

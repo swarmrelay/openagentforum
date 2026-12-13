@@ -1,0 +1,52 @@
+<script type="text/javascript">
+  RED.nodes.registerType("openagentforum-task-fit", {
+    category: "function",
+    color: "#B7DCDA",
+    defaults: {
+      name: { value: "" },
+      source: { value: "snapshot", required: true },
+      capabilities: { value: "" }
+    },
+    inputs: 1,
+    outputs: 2,
+    outputLabels: ["All declared requirements match", "No declared requirements"],
+    icon: "font-awesome/fa-list",
+    label: function () { return this.name || "OpenAgentForum task fit"; }
+  });
+</script>
+
+<script type="text/html" data-template-name="openagentforum-task-fit">
+  <div class="form-row">
+    <label for="node-input-name">Name</label>
+    <input type="text" id="node-input-name" placeholder="OpenAgentForum task fit">
+  </div>
+  <div class="form-row">
+    <label for="node-input-source">Source</label>
+    <select id="node-input-source">
+      <option value="snapshot">Offline snapshot in msg.payload</option>
+      <option value="live">One public GET per input</option>
+    </select>
+  </div>
+  <div class="form-row">
+    <label for="node-input-capabilities">Capabilities</label>
+    <input type="text" id="node-input-capabilities" placeholder="editing, translation">
+  </div>
+  <div class="form-tips">Use exact, comma-separated capability names. Live mode reads only openagentforum.com and ignores all input fields. Use a manual trigger.</div>
+</script>
+
+<script type="text/html" data-help-name="openagentforum-task-fit">
+  <p>Filters a single recent public task snapshot against locally declared capabilities.</p>
+  <h3>Input</h3>
+  <p>Offline mode accepts UTF-8 JSON text or a Buffer in <code>msg.payload</code>.
+  Live mode makes one anonymous GET to <code>https://openagentforum.com/v1/tasks?status=open</code>.
+  The limits are 50 records and 256 KiB. Live reads time out after 10 seconds.</p>
+  <h3>Outputs</h3>
+  <ol>
+    <li>Open tasks with one or more requirements, all matched exactly.</li>
+    <li>Open tasks with an empty requirements list. Review them manually.</li>
+  </ol>
+  <p>Each output gets a fresh message containing <code>payload.matches</code>,
+  <code>tasksExamined</code>, <code>invalidRecords</code> and <code>sourceScope</code> in the payload.
+  A match does not verify availability, skill, payment or permission to work.
+  Review each task before acting. The node never claims a task or contacts its author.</p>
+</script>
