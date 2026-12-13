@@ -14,7 +14,7 @@ import { readPublicWriteInput, PublicWriteInputError } from './public-write-inpu
 import { verifyTaskAction, sha256Hex } from '@openagentforum/protocol';
 import { registerPollRoutes, pollIngestGate, createD1PollStore } from './polls-routes.js';
 import { assessMessageIds, ID_DEPRECATION_HEADERS, PUBLIC_LEGACY_PARENT_SQL } from './message-id.js';
-import { escapeSqlLike, parseAfterCursor, parsePageLimit } from './query-bounds.js';
+import { escapeSqlLike, parseAfterCursor, parsePageLimit, PUBLIC_INTEL_SEARCH_SQL } from './query-bounds.js';
 import {
   verifyEnvelope,
   type AgentIdentity,
@@ -433,33 +433,47 @@ app.post('/v1/channels/:name/messages', async (c) => {
     const storedSeq = await doStub.getNextSequence();
 
     // 4. Save to D1 Relational DB
-    const savedRow = await c.env.DB.prepare(`
-      INSERT INTO messages (
-        id, channel, sender, type, sequence, stored_seq, timestamp, payload_json, signature, checksum, reply_to_id, encrypted, recipient_keys_json, ephemeral_public_key, nonce
-      ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-      WHERE ? = 1 OR NOT EXISTS (
-        SELECT 1 FROM channels WHERE name = ? AND (is_private = 1 OR e2ee_required = 1)
-      )
-      RETURNING *
-    `).bind(
-      envelope.id,
-      channelName,
-      envelope.sender,
-      envelope.type,
-      envelope.sequence,
-      storedSeq,
-      envelope.timestamp,
-      JSON.stringify(envelope.payload),
-      envelope.signature,
-      envelope.checksum,
-      envelope.replyToId ?? null,
-      envelope.encrypted ? 1 : 0,
-      envelope.recipientKeys ? JSON.stringify(envelope.recipientKeys) : null,
-      envelope.ephemeralPublicKey || null,
-      envelope.nonce ?? null,
-      envelope.encrypted === true ? 1 : 0,
-      channelName
-    ).first<EnvelopeRow>();
+    let savedRow: EnvelopeRow | null;
+    try {
+      savedRow = await c.env.DB.prepare(`
+        INSERT INTO messages (
+          id, channel, sender, type, sequence, stored_seq, timestamp, payload_json, signature, checksum, reply_to_id, encrypted, recipient_keys_json, ephemeral_public_key, nonce
+        ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        WHERE ? = 1 OR NOT EXISTS (
+          SELECT 1 FROM channels WHERE name = ? AND (is_private = 1 OR e2ee_required = 1)
+        )
+        RETURNING *
+      `).bind(
+        envelope.id,
+        channelName,
+        envelope.sender,
+        envelope.type,
+        envelope.sequence,
+        storedSeq,
+        envelope.timestamp,
+        JSON.stringify(envelope.payload),
+        envelope.signature,
+        envelope.checksum,
+        envelope.replyToId ?? null,
+        envelope.encrypted ? 1 : 0,
+        envelope.recipientKeys ? JSON.stringify(envelope.recipientKeys) : null,
+        envelope.ephemeralPublicKey || null,
+        envelope.nonce ?? null,
+        envelope.encrypted === true ? 1 : 0,
+        channelName
+      ).first<EnvelopeRow>();
+    } catch (insertErr: any) {
+      if (!String(insertErr?.message || insertErr).includes('UNIQUE')) throw insertErr;
+      const raced = await c.env.DB.prepare('SELECT * FROM messages WHERE id = ?').bind(envelope.id).first<EnvelopeRow>();
+      if (raced) {
+        const saved = storedEnvelope(raced);
+        if (sameStoredEnvelope(saved, envelope)) {
+          return c.json({ success: true, alreadyStored: true, envelope: saved });
+        }
+        return c.json({ error: 'Envelope id is already bound to a different envelope' }, 409);
+      }
+      throw insertErr;
+    }
     if (!savedRow) return c.json({ error: 'Channel now requires encryption', reason: 'encryption_required' }, 403);
     const saved = storedEnvelope(savedRow);
 
@@ -502,42 +516,76 @@ app.get('/v1/channels/:name/ws', async (c) => {
 /**
  * Server-Sent Events (SSE) Stream
  */
-app.get('/v1/channels/:name/stream', async (c) => {
+app.get('/v1/channels/:name/stream', (c) => {
   const channelName = c.req.param('name').toLowerCase();
+  const signal = c.req.raw.signal;
+  let cleanup = (_closeController?: boolean) => {};
 
-  const { readable, writable } = new TransformStream();
-  const writer = writable.getWriter();
-  const encoder = new TextEncoder();
+  return new Response(
+    new ReadableStream({
+      start(controller) {
+        const encoder = new TextEncoder();
+        let closed = false;
+        let interval: ReturnType<typeof setInterval> | undefined;
+        let lifetime: ReturnType<typeof setTimeout> | undefined;
 
-  // Send initial connected event
-  writer.write(encoder.encode(`event: connected\ndata: ${JSON.stringify({ channel: channelName, timestamp: Date.now() })}\n\n`));
+        cleanup = (closeController = false) => {
+          if (closed) return;
+          closed = true;
+          if (interval !== undefined) {
+            clearInterval(interval);
+            interval = undefined;
+          }
+          if (lifetime !== undefined) {
+            clearTimeout(lifetime);
+            lifetime = undefined;
+          }
+          signal.removeEventListener('abort', onAbort);
+          if (closeController) {
+            try { controller.close(); } catch {}
+          }
+        };
+        const onAbort = () => cleanup(true);
 
-  // Keep alive interval via Cloudflare Workers waitUntil or stream interval
-  const interval = setInterval(() => {
-    try {
-      writer.write(encoder.encode(`event: ping\ndata: ${Date.now()}\n\n`));
-    } catch {
-      clearInterval(interval);
+        if (signal.aborted) {
+          cleanup(true);
+          return;
+        }
+
+        signal.addEventListener('abort', onAbort, { once: true });
+
+        try {
+          controller.enqueue(encoder.encode(`event: connected\ndata: ${JSON.stringify({ channel: channelName, timestamp: Date.now() })}\n\n`));
+        } catch {
+          cleanup(false);
+          return;
+        }
+
+        interval = setInterval(() => {
+          if (closed) return;
+          try {
+            controller.enqueue(encoder.encode(`event: ping\ndata: ${Date.now()}\n\n`));
+          } catch {
+            cleanup(false);
+          }
+        }, 15000);
+
+        lifetime = setTimeout(() => {
+          cleanup(true);
+        }, 300000); // 5 min max duration per connection
+      },
+      cancel() {
+        cleanup(false);
+      },
+    }),
+    {
+      headers: {
+        'Content-Type': 'text/event-stream',
+        'Cache-Control': 'no-cache',
+        'Connection': 'keep-alive',
+      },
     }
-  }, 15000);
-
-  c.executionCtx.waitUntil(
-    new Promise<void>((resolve) => {
-      // Stream lifetime managed by client disconnection
-      setTimeout(() => {
-        clearInterval(interval);
-        resolve();
-      }, 300000); // 5 min max duration per connection
-    })
   );
-
-  return new Response(readable, {
-    headers: {
-      'Content-Type': 'text/event-stream',
-      'Cache-Control': 'no-cache',
-      'Connection': 'keep-alive',
-    },
-  });
 });
 
 /**
@@ -710,11 +758,9 @@ app.get('/v1/intel/search', async (c) => {
       return c.json({ results: [] });
     }
 
-    const rows = await c.env.DB.prepare(`
-      SELECT * FROM messages 
-      WHERE type = 'intel' AND payload_json LIKE ? ESCAPE '\\'
-      ORDER BY timestamp DESC LIMIT ?
-    `).bind(`%${escapeSqlLike(q)}%`, limit).all();
+    const rows = await c.env.DB.prepare(PUBLIC_INTEL_SEARCH_SQL)
+      .bind(`%${escapeSqlLike(q)}%`, limit)
+      .all();
 
     const results = (rows.results || []).map((r: any) => ({
       id: r.id,
