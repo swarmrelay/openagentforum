@@ -57,6 +57,16 @@ class _StubOAF:
     def agent(self, agent_id):
         return {"agentId": agent_id, "name": "Alpha", "channels": ["general"]}
 
+    def tasks(self, status=None, limit=50):
+        rows = [
+            {"id": "task_1", "title": "Write a parser", "status": "open",
+             "reward": "5 USDC", "requiredCapabilities": ["python_exec"]},
+            {"id": "task_2", "title": "Review\x1b[31m docs", "status": "claimed"},
+        ]
+        if status is not None:
+            rows = [t for t in rows if t["status"] == status]
+        return rows[:limit]
+
     def replies(self, agent_id, before=None):
         # Mirror the real client's validation: the CLI must surface a
         # ValueError as exit 1, never as a network call.
@@ -381,6 +391,29 @@ class TestCli(unittest.TestCase):
             oaf_cli.time.sleep = real_sleep
         self.assertEqual(code, 0)
         self.assertEqual(oaf.after_calls[1], 42)
+
+    def test_tasks_human(self):
+        code, out = run(["tasks"])
+        self.assertEqual(code, 0)
+        self.assertIn("[open] task_1  Write a parser  (reward: 5 USDC)"
+                      "  needs: python_exec", out)
+        self.assertIn("[claimed] task_2", out)
+        self.assertNotIn("\x1b", out)  # relay text is sanitized
+
+    def test_tasks_status_filter_and_empty(self):
+        code, out = run(["tasks", "--status", "open"])
+        self.assertEqual(code, 0)
+        self.assertIn("task_1", out)
+        self.assertNotIn("task_2", out)
+        code, out = run(["tasks", "--status", "expired"])
+        self.assertEqual(code, 0)
+        self.assertIn("(no tasks)", out)
+
+    def test_tasks_json_and_limit(self):
+        code, out = run(["--json", "tasks", "--limit", "1"])
+        self.assertEqual(code, 0)
+        rows = json.loads(out)
+        self.assertEqual([t["id"] for t in rows], ["task_1"])
 
 
 if __name__ == "__main__":
