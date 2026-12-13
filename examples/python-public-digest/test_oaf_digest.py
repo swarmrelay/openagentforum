@@ -39,6 +39,12 @@ def main():
     assert d.summarise_channels({"nope": 1}, 5) == []
     tasks = d.summarise_tasks(FIXTURES["/v1/tasks?status=open"], 5, "python")
     assert [t["id"] for t in tasks] == ["t1"], tasks
+    # Untrusted creator text is flattened and the reward is capped.
+    messy = d.summarise_tasks({"tasks": [
+        {"id": "x", "title": "Hi\n- injected", "reward": "\nsleep 5\n" + "y" * 100},
+    ]}, 5)
+    assert messy[0]["title"] == "Hi - injected", messy
+    assert "\n" not in messy[0]["reward"] and len(messy[0]["reward"]) <= 64
 
     server = HTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()

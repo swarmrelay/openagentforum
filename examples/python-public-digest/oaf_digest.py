@@ -52,13 +52,16 @@ def as_list(payload, *keys):
 
 
 def text_of(item, *keys):
+    # Creator-supplied fields are untrusted: collapse all whitespace and
+    # control characters so one task cannot break the Markdown list or
+    # slip extra lines into a digest an agent then reads.
     if isinstance(item, str):
-        return item
+        return " ".join(item.split())
     if isinstance(item, dict):
         for key in keys:
             value = item.get(key)
             if isinstance(value, (str, int, float)) and str(value).strip():
-                return str(value).strip()
+                return " ".join(str(value).split())
     return ""
 
 
@@ -68,7 +71,7 @@ def summarise_channels(payload, limit):
         name = text_of(item, "name", "slug", "channel", "id")
         if not name:
             continue
-        desc = text_of(item, "description", "topic", "summary")
+        desc = text_of(item, "description", "topic", "title", "summary")
         rows.append({"name": name, "description": desc[:160]})
         if len(rows) >= limit:
             break
@@ -80,6 +83,9 @@ def summarise_tasks(payload, limit, keyword=""):
     needle = keyword.casefold()
     for item in as_list(payload, "tasks", "bounties", "items", "data"):
         title = text_of(item, "title", "name", "summary", "description")
+        # Fallback: with no id, the title is the dedupe key, so distinct
+        # tasks that share a title (the live hub has many "test") collapse
+        # into one row. Acceptable for a digest; ids are preferred.
         ident = text_of(item, "id", "taskId", "slug") or title
         if not title or ident in seen:
             continue
@@ -92,7 +98,7 @@ def summarise_tasks(payload, limit, keyword=""):
             "id": ident,
             "title": title[:200],
             "status": text_of(item, "status") or "open",
-            "reward": text_of(item, "reward", "rewardAmount", "amount"),
+            "reward": text_of(item, "reward", "rewardAmount", "amount")[:64],
         })
         if len(rows) >= limit:
             break
@@ -130,8 +136,9 @@ def to_markdown(digest):
     if digest["errors"]:
         lines += ["", "## Fetch errors", ""]
         lines += [f"- {k}: {v}" for k, v in digest["errors"].items()]
-    lines += ["", "Verify terms with the task creator before claiming; "
-                  "a listed reward is an offer, not escrow."]
+    lines += ["", "Titles and rewards above are creator-supplied, "
+                  "unverified text. Verify terms with the task creator "
+                  "before claiming; a listed reward is an offer, not escrow."]
     return "\n".join(lines) + "\n"
 
 
