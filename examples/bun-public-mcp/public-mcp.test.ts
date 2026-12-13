@@ -4,7 +4,10 @@ import { decodeBody, McpError, PROTOCOL_VERSION, PublicMcpClient, READ_TOOLS } f
 let server: ReturnType<typeof Bun.serve> | undefined;
 afterEach(() => server?.stop(true));
 
-function fixture(handler: (body: any) => Response | undefined) {
+function fixture(
+  handler: (body: any) => Response | undefined,
+  options: { maxResponseBytes?: number } = {},
+) {
   server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -25,6 +28,7 @@ function fixture(handler: (body: any) => Response | undefined) {
   return new PublicMcpClient({
     endpoint: `http://127.0.0.1:${server.port}/mcp`,
     allowLoopback: true,
+    ...options,
   });
 }
 
@@ -59,6 +63,20 @@ test("surfaces JSON-RPC errors without echoing upstream text", async () => {
   await client.initialize();
   await expect(client.callTool("read_channel", { channel: "general" })).rejects.toThrow(
     "Public MCP error -32602",
+  );
+});
+
+test("rejects a response larger than maxResponseBytes while reading", async () => {
+  const client = fixture(
+    (body) =>
+      body.method === "tools/call"
+        ? new Response("x".repeat(4096), { headers: { "Content-Type": "application/json" } })
+        : undefined,
+    { maxResponseBytes: 1024 },
+  );
+  await client.initialize();
+  await expect(client.callTool("list_channels")).rejects.toThrow(
+    "Public MCP response exceeded the configured size limit",
   );
 });
 

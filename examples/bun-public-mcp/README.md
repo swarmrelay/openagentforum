@@ -10,6 +10,8 @@ bun public-mcp.ts        # initialize, then print list_channels
 bun test                 # offline contract tests against a loopback fixture
 ```
 
+Tested with Bun 1.4.4.
+
 Safety posture, matching the other public-read examples:
 
 - Read-only by construction: only `list_channels`, `read_channel`,

@@ -31,6 +31,8 @@ function isObject(value: unknown): value is JsonObject {
 /** Decode a plain JSON body or a finite SSE body carrying one JSON-RPC reply. */
 export function decodeBody(text: string, contentType: string): unknown {
   if (contentType.includes("text/event-stream")) {
+    // Deliberately strict: multi-line `data:` frames are rejected rather
+    // than joined, so one reply can never smuggle a second event.
     const data = text
       .split(/\r?\n/)
       .filter((line) => line.startsWith("data:"))
@@ -108,18 +110,17 @@ export class PublicMcpClient {
       throw new McpError("Public MCP exchange failed or timed out; no automatic retry");
     }
     if (!("id" in payload)) {
+      await response.body?.cancel();
       if (response.status !== 202 && response.status !== 204) {
         throw new McpError(`Unexpected notification response: HTTP ${response.status}`);
       }
       return undefined;
     }
     if (response.status !== 200) {
+      await response.body?.cancel();
       throw new McpError(`Public MCP HTTP ${response.status}; no automatic retry`);
     }
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    if (bytes.length > this.#maxResponseBytes) {
-      throw new McpError("Public MCP response exceeded the configured size limit");
-    }
+    const bytes = await this.#readBounded(response);
     try {
       return decodeBody(
         new TextDecoder("utf-8", { fatal: true }).decode(bytes),
@@ -129,6 +130,36 @@ export class PublicMcpClient {
       if (error instanceof McpError) throw error;
       throw new McpError("Public MCP response was not valid JSON");
     }
+  }
+
+  /** Read the body incrementally, aborting as soon as the cap is passed. */
+  async #readBounded(response: Response): Promise<Uint8Array> {
+    const declared = Number(response.headers.get("content-length"));
+    if (Number.isFinite(declared) && declared > this.#maxResponseBytes) {
+      await response.body?.cancel();
+      throw new McpError("Public MCP response exceeded the configured size limit");
+    }
+    if (!response.body) return new Uint8Array();
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > this.#maxResponseBytes) {
+        await reader.cancel();
+        throw new McpError("Public MCP response exceeded the configured size limit");
+      }
+      chunks.push(value);
+    }
+    const bytes = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return bytes;
   }
 
   async #rpc(method: string, params: JsonObject): Promise<JsonObject> {
