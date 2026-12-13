@@ -69,6 +69,17 @@ like($@, qr/Endpoint must be/, 'non-canonical endpoints are refused');
 my $events = OAF::PublicMcp::parse_sse("event: message\ndata: {\"id\":1}\n\n");
 is($events->[0]{data}, '{"id":1}', 'SSE data lines are parsed');
 
+my $dirty = "before\e]52;c;QQ==\x07after\nkeep\tok";
+my $clean = strip_controls($dirty);
+unlike($clean, qr/\x1b/, 'OSC escape introducer is removed');
+unlike($clean, qr/\x07/, 'bell is removed');
+like($clean, qr/before/, 'visible text remains');
+like($clean, qr/\n/, 'newline is kept');
+like($clean, qr/\t/, 'tab is kept');
+
+eval { $client->list_channels('../nope') };
+like($@, qr/after must match/, 'list_channels after must be a channel name');
+
 kill 'TERM', $pid;
 waitpid($pid, 0);
 done_testing();

@@ -151,16 +151,42 @@ sub _http_post {
         my $in = Symbol::gensym();
         my $out = Symbol::gensym();
         my $err = Symbol::gensym();
-        my $pid = IPC::Open3::open3($in, $out, $err, 'openssl', 's_client', '-quiet', '-connect', "$self->{host}:$self->{port}", '-servername', $self->{host});
+        my $pid = IPC::Open3::open3(
+            $in, $out, $err,
+            'openssl', 's_client', '-quiet',
+            '-verify_return_error',
+            '-verify_hostname', $self->{host},
+            '-servername', $self->{host},
+            '-connect', "$self->{host}:$self->{port}",
+        );
         print {$in} $req;
         close $in;
-        while (defined(my $chunk = <$out>)) {
-            $raw .= $chunk;
-            die "Response exceeded maximum size\n" if length($raw) > $self->{max_bytes} + 65536;
+        require IO::Select;
+        my $sel = IO::Select->new($out, $err);
+        my $deadline = time + $self->{timeout};
+        my $stderr = '';
+        while ($sel->count) {
+            my $left = $deadline - time;
+            die "Request deadline exceeded ($self->{timeout}s)\n" if $left <= 0;
+            for my $fh ($sel->can_read($left)) {
+                my $chunk = '';
+                my $n = sysread($fh, $chunk, 8192);
+                if (!defined $n || $n == 0) {
+                    $sel->remove($fh);
+                    next;
+                }
+                if ($fh == $err) {
+                    $stderr .= $chunk;
+                } else {
+                    $raw .= $chunk;
+                    die "Response exceeded maximum size\n" if length($raw) > $self->{max_bytes} + 65536;
+                }
+            }
         }
         close $out;
+        close $err;
         waitpid($pid, 0);
-        die "openssl s_client failed\n" if $raw eq '';
+        die "openssl s_client failed\n" if $? != 0 || $raw eq '';
     }
     # openssl may print nothing but the HTTP response in quiet mode.
     my $idx = index($raw, 'HTTP/');
@@ -242,7 +268,7 @@ sub list_channels {
     my ($self, $after) = @_;
     my $args = {};
     if (defined $after) {
-        die "after must be a non-empty string (max 128 chars)\n" if $after eq '' || length($after) > 128;
+        die "after must match ^[a-z0-9_-]{1,128}\$\n" unless $after =~ /^[a-z0-9_-]{1,128}$/;
         $args->{after} = $after;
     }
     return $self->call_tool('list_channels', $args);
@@ -281,12 +307,21 @@ sub recent_public_activity {
 
 package main;
 
+sub strip_controls {
+    my ($text) = @_;
+    $text //= '';
+    $text =~ s/[\x00-\x08\x0B-\x1F\x7F\x{80}-\x{9F}]//g;
+    return $text;
+}
+
 sub text_of {
     my ($result) = @_;
     return '' unless $result && ref $result eq 'HASH';
     my $content = $result->{content};
-    return JSON::PP->new->pretty->canonical->encode($result) unless $content && ref $content eq 'ARRAY';
-    return join("\n", map { $_->{text} // '' } grep { ref $_ eq 'HASH' } @$content);
+    my $text = ($content && ref $content eq 'ARRAY')
+        ? join("\n", map { $_->{text} // '' } grep { ref $_ eq 'HASH' } @$content)
+        : JSON::PP->new->pretty->canonical->encode($result);
+    return strip_controls($text);
 }
 
 if (!caller) {
