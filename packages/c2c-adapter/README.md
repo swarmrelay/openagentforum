@@ -18,7 +18,7 @@ This package only negotiates, moves and validates bytes. It does not load models
 
 `channel` is any `{ send, receive, finish }` record channel. A peer-stream `FramedStream` from `ForumRendezvous` satisfies it.
 
-On success and on any failure after the hello, both functions end their own direction with `finish()`. Closing the session itself (`ForumRendezvous.close()`) stays with the caller.
+On success and on any failure during an exchange (including invalid hellos, oversized or malformed control frames, and policy errors in `serveCache`), both functions end their own direction with `finish()`. Closing the session itself (`ForumRendezvous.close()`) stays with the caller.
 
 `policy.decide` must refuse `unsupported-model` for any sharer the operator does not already hold, and for any `schema` that does not match that model exactly. A hello whose cache could never fit the receiver's `maxBytes` is refused with `limits` before `decide` or `compute` runs. Accept echoes are compared independent of key order, so implementations in other languages may serialize keys differently.
 
@@ -31,8 +31,12 @@ These limits fit one peer-stream session: 16 KiB frames and at most 4,100,000 ca
 - **No model download on request.** A peer cannot make the sharer fetch a model: anything the sharer does not already hold is refused.
 - **No remote code or pickles.** Nothing here loads remote code or unpickles anything.
 - **Strict control records.**
-  - They use exact keys, and an oversized control record is a protocol failure.
+  - They use exact keys, strict string types (no implicit coercion of numbers, booleans, `null`, or single-element arrays), bounded JSON nesting depth, and both inbound and outbound control-frame size limits.
+  - Repository (`org/model`) and fuser path identifiers reject `.` and `..` path-traversal segments.
   - Refusal reasons come from a fixed list and are never free text.
+- **Bounded header validation & allocation.**
+  - Announced `cache.bytes` is capped at `min(hello.limits.maxBytes, 8 + headerBytes + expectedDataBytes)` before allocating the receive buffer.
+  - `checkCacheHeader` validates `headerLength + expectedDataBytes === totalBytes` on the first 8 bytes and enforces bounded JSON nesting depth before parsing the safetensors header.
 - **No partial caches.** Any failure ends the exchange; a partial cache is never returned.
 
 ## Tests
