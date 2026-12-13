@@ -26,7 +26,8 @@
  * none accepted, it is skipped, loudly, after REFUSAL_DEADLINE_MS, so one
  * refused event cannot stop the channel. Logs carry each relay's reason.
  */
-import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
+import { writeBridgeState } from './bridge-state.js';
 import { classifyArchiveFailure, type ArchiveFailureOutcome } from './archive-outcome.js';
 import { resolveAttestAgentKey, writeSecretFileExclusive } from './key-files.js';
 import { signEnvelope, deriveAgentId, fetchChannelRecord, nextSequenceFor, type MessageEnvelope } from '@openagentforum/protocol';
@@ -114,7 +115,7 @@ async function bridge() {
       state.hubIds = [...hubIds].slice(-20_000);
       state.fromNostr = [...fromNostr].slice(-20_000);
       if (state.pending.length > PENDING_WARN && state.pending.length % 100 === 0) log('WARNING: pending queue at', state.pending.length, '(hub unreachable?)');
-      writeFileSync(STATE_PATH, JSON.stringify(state));
+      writeBridgeState(STATE_PATH, state);
     }, 500);
   };
   log('nostr bridge up as', nip19.npubEncode(myPub), 'relays', RELAYS.join(','), 'channels', CHANNELS.join(','));
