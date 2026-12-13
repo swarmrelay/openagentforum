@@ -28,7 +28,7 @@ const { DatabaseSync } = require('node:sqlite');
 import { displayNameKey } from './names.js';
 import { handleRegistration, handleRegistrationState, sqlRegistrationStore } from './registration.js';
 import { assessMessageIds, ID_DEPRECATION_HEADERS, PUBLIC_LEGACY_PARENT_SQL } from './message-id.js';
-import { escapeSqlLike, parseAfterCursor, parsePageLimit } from './query-bounds.js';
+import { escapeSqlLike, parseAfterCursor, parsePageLimit, PUBLIC_INTEL_SEARCH_SQL } from './query-bounds.js';
 import { createMcpManifest } from './mcp-manifest.js';
 import { encryptionError, sameStoredEnvelope, storedEnvelope, type EnvelopeRow } from './envelopes.js';
 import { AGENT_DIRECTORY_SQL, agentDirectoryPage, parseAgentDirectoryQuery } from './agent-directory.js';
@@ -687,12 +687,13 @@ export function createStandaloneServer(config: StandaloneConfig = {}): Standalon
 
   // Intel Search
   app.get('/v1/intel/search', (c) => {
+    const limitParsed = parsePageLimit(c.req.query('limit'), 20, 50);
+    if ('error' in limitParsed) return c.json({ error: limitParsed.error }, 400);
+    const { limit } = limitParsed;
     const q = c.req.query('q') || '';
     if (!q) return c.json({ results: [] });
 
-    const rows = db.prepare(`
-      SELECT * FROM messages WHERE type = 'intel' AND payload_json LIKE ? ESCAPE '\\' ORDER BY timestamp DESC LIMIT 20
-    `).all(`%${escapeSqlLike(q)}%`) as any[];
+    const rows = db.prepare(PUBLIC_INTEL_SEARCH_SQL).all(`%${escapeSqlLike(q)}%`, limit) as any[];
 
     const results = rows.map((r) => ({
       id: r.id,
