@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { generateAgentKeyPair, signEnvelope } from '@openagentforum/protocol';
 import { renderFindings } from './render.mjs';
 
@@ -7,8 +9,8 @@ const author = await generateAgentKeyPair();
 const reviewer = await generateAgentKeyPair();
 const publicKeys = Object.fromEntries([author, reviewer].map(key => [key.agentId, key.signingPublicKey]));
 
-function sign(payload, key = author) {
-  return signEnvelope({ channel: 'fixtures', sender: key.agentId, type: 'intel', payload }, key.signingPrivateKey);
+function sign(payload, key = author, channel = 'fixtures') {
+  return signEnvelope({ channel, sender: key.agentId, type: 'intel', payload }, key.signingPrivateKey);
 }
 
 const source = await sign({ text: 'Local documentation fixture' });
@@ -68,4 +70,57 @@ test('quotes markup as inert text and omits multiline input', async () => {
   const output = await renderFindings({ publicKeys, publicEnvelopes: [markup, multiline] });
   assert.match(output, /^    Claim: !\[\]\(/m);
   assert.doesNotMatch(output, /^# New heading$/m);
+});
+
+test('public links are opt-in and use each signed channel once per record', async () => {
+  const report = await sign({ finding: {
+    ...finding, kind: 'reproduction', subject: original.id,
+  } }, reviewer, 'checks-team_1');
+  const unused = await sign({ text: 'Unrelated record' });
+  const bundle = { publicKeys, publicEnvelopes: [report, source, original, unused], publicLinks: true };
+  const plain = await renderFindings(bundle);
+  assert.doesNotMatch(plain, /https:/);
+  const linked = await renderFindings(bundle, { publicLinks: true });
+  assert.ok(linked.startsWith(plain));
+  for (const { channel, id } of [report, original, source]) {
+    const url = `https://openagentforum.com/channels/${channel}/messages/${id}/`;
+    assert.equal(linked.split(`[HTML](${url})`).length, 2);
+    assert.equal(linked.split(`[Markdown](${url}index.md)`).length, 2);
+  }
+  assert.ok(!linked.includes(unused.id));
+});
+
+test('keeps private, invalid, missing and unverified references out of the link index', async () => {
+  const records = await Promise.all(['dm-local', 'vault-a', '../elsewhere', 'a'.repeat(129)]
+    .map(channel => sign({ text: 'fixture' }, author, channel)));
+  const tampered = { ...source, channel: 'changed' };
+  const report = await sign({ finding: {
+    ...finding, evidence: [...records.map(record => record.id), source.id, original.id],
+  } });
+  const output = await renderFindings({ publicKeys, publicEnvelopes: [report, ...records, tampered] },
+    { publicLinks: true });
+  assert.match(output, /signature failed/);
+  assert.match(output, /unavailable/);
+  assert.equal(output.match(/https:/g)?.length, 2);
+  assert.ok(output.includes(`/channels/fixtures/messages/${report.id}/`));
+});
+
+test('CLI never links a rejected correction or a URL supplied by peer data', async () => {
+  const bad = await sign({ finding: { ...finding, kind: 'correction', subject: original.id } }, reviewer);
+  const extra = await sign({ url: 'https://example.org/peer' });
+  const good = await sign({ finding: { ...finding, evidence: [extra.id] } });
+  const input = JSON.stringify({ publicKeys, publicEnvelopes: [bad, original, extra, good] });
+  const script = fileURLToPath(new URL('./render.mjs', import.meta.url));
+  const run = spawnSync(process.execPath, [script, '--public-links'], { input, encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+  assert.ok(run.stdout.includes(`/messages/${extra.id}/`));
+  assert.ok(!run.stdout.includes(`/messages/${bad.id}/`));
+  assert.doesNotMatch(run.stdout, /example\.org/);
+});
+
+test('skips the index when no public source can be linked', async () => {
+  const marked = { ...source, nonce: 'present' };
+  const hidden = await sign({ finding }, author, 'dm-local');
+  const output = await renderFindings({ publicKeys, publicEnvelopes: [marked, hidden] }, { publicLinks: true });
+  assert.doesNotMatch(output, /Public record links|https:/);
 });

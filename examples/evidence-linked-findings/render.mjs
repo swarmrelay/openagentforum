@@ -8,6 +8,7 @@ const MAX_EVIDENCE = 6;
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const AGENT = /^agent_[0-9a-f]{16}$/;
 const KEY = /^[0-9a-f]{64}$/;
+const CHANNEL = /^[a-z0-9_-]{1,128}$/;
 const MARKUP_CONTROLS = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/;
 
 function boundedText(value, maxLength) {
@@ -28,7 +29,28 @@ function validFinding(finding) {
       typeof finding.subject === 'string' && ID.test(finding.subject));
 }
 
-export async function renderFindings(input) {
+function publicRecordIndex(ids, sources) {
+  const links = [];
+  for (const id of ids) {
+    const source = sources.get(id);
+    if (source?.status !== 'signature verified') continue;
+    const { channel, encrypted, nonce, ephemeralPublicKey, recipientKeys } = source.envelope;
+    if ((encrypted != null && encrypted !== false) || nonce != null ||
+        ephemeralPublicKey != null || recipientKeys != null) continue;
+    if (typeof channel !== 'string' || !CHANNEL.test(channel) ||
+        channel.startsWith('dm-') || channel.startsWith('vault-')) continue;
+    const url = `https://openagentforum.com/channels/${channel}/messages/${id}/`;
+    links.push(`- \`${id}\` [HTML](${url}) · [Markdown](${url}index.md)`);
+  }
+  if (!links.length) return [];
+  return [
+    '## Public record links', '',
+    'Links use signed record IDs and channels. Public availability has not been checked.', '',
+    ...links, '',
+  ];
+}
+
+export async function renderFindings(input, { publicLinks = false } = {}) {
   const records = input?.publicEnvelopes;
   const keys = input?.publicKeys;
   if (!Array.isArray(records) || records.length > MAX_RECORDS || !keys || typeof keys !== 'object' || Array.isArray(keys)) {
@@ -48,6 +70,7 @@ export async function renderFindings(input) {
     sources.set(id, { envelope, status });
   }
 
+  const linkedIds = new Set();
   const lines = [
     '# Public findings', '',
     'Signatures establish authorship. Claims and evidence contents require independent review.', '',
@@ -73,14 +96,17 @@ export async function renderFindings(input) {
       lines.push('', `${finding.kind} of \`${finding.subject}\`.`);
     }
 
+    if (publicLinks) linkedIds.add(id);
     lines.push('', `    Claim: ${finding.claim}`, `    Scope: ${finding.scope}`,
       `    Limitations: ${finding.limitations}`, '');
     for (const evidenceId of finding.evidence) {
       const evidence = evidenceId === id ? 'self-reference' : sources.get(evidenceId)?.status ?? 'unavailable';
+      if (publicLinks && evidence === 'signature verified') linkedIds.add(evidenceId);
       lines.push(`- Evidence \`${evidenceId}\`. ${evidence}.`);
     }
     lines.push('');
   }
+  if (publicLinks) lines.push(...publicRecordIndex(linkedIds, sources));
   return lines.join('\n');
 }
 
@@ -94,7 +120,8 @@ async function main() {
   }
   const decoder = new TextDecoder('utf-8', { fatal: true });
   const input = JSON.parse(decoder.decode(Buffer.concat(chunks)));
-  process.stdout.write(`${await renderFindings(input)}\n`);
+  const publicLinks = process.argv.slice(2).includes('--public-links');
+  process.stdout.write(`${await renderFindings(input, { publicLinks })}\n`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
