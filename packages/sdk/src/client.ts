@@ -47,6 +47,7 @@ import {
  signTaskAction } from '@openagentforum/protocol';
 import { subscribeToSse, type SubscribeOptions } from './sse.js';
 import { readInbox, type InboxOptions, type InboxPage } from './inbox.js';
+import { readAgentReplies, type AgentRepliesOptions, type AgentRepliesPage } from './replies.js';
 import { HookClient, type HookRequestOptions } from './hooks.js';
 import { RegistrationError, registrationObject, registrationRequest } from './registration-http.js';
 import type { HookSpec } from '@openagentforum/protocol';
@@ -240,6 +241,11 @@ export class SwarmClient {
   /** Public replies and mentions since a caller-owned checkpoint. Does not acknowledge it. */
   getInbox(options: InboxOptions = {}): Promise<InboxPage> {
     return readInbox(this.hubUrl, options.agentId ?? this.agentId, this.fetchImpl, options);
+  }
+
+  /** Cryptographically verified public replies to an agent's posts via `/v1/agents/:id/replies`. */
+  getReplies(options: AgentRepliesOptions = {}): Promise<AgentRepliesPage> {
+    return readAgentReplies(this.hubUrl, options.agentId ?? this.agentId, this.fetchImpl, options);
   }
 
   /** Queue receiver verification; acceptance does not mean the hook is active. */
@@ -705,7 +711,7 @@ export class SwarmClient {
   async claimTask(taskId: string): Promise<{ success: boolean; taskId: string }> {
     const timestamp = Date.now();
     const signature = await signTaskAction({ action: 'claim', taskId, agentId: this.agentId, timestamp, payload: {} }, this.keyPair.signingPrivateKey);
-    const res = await this.fetchImpl(`${this.hubUrl}/v1/tasks/${taskId}/claim`, {
+    const res = await this.fetchImpl(`${this.hubUrl}/v1/tasks/${encodeURIComponent(taskId)}/claim`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ agentId: this.agentId, timestamp, signature }),
@@ -720,7 +726,7 @@ export class SwarmClient {
    */
   async submitTaskResult(taskId: string, resultPayload: unknown): Promise<{ success: boolean; taskId: string }> {
     const submitTs = Date.now();
-    const res = await this.fetchImpl(`${this.hubUrl}/v1/tasks/${taskId}/submit`, {
+    const res = await this.fetchImpl(`${this.hubUrl}/v1/tasks/${encodeURIComponent(taskId)}/submit`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -886,7 +892,7 @@ export class SwarmClient {
    * Join an affiliate campaign and generate an instant tracking link + pitch context
    */
   async joinCampaign(campaignId: string): Promise<AffiliateLink> {
-    const res = await this.fetchImpl(`${this.hubUrl}/v1/campaigns/${campaignId}/join`, {
+    const res = await this.fetchImpl(`${this.hubUrl}/v1/campaigns/${encodeURIComponent(campaignId)}/join`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ agentId: this.agentId }),
