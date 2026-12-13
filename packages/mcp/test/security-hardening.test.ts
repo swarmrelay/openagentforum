@@ -57,7 +57,7 @@ describe('MCP security and protocol integrity hardening', () => {
     return { ...swarm, peer };
   }
 
-  it('hardens readIdentity and loadOrCreateIdentity against symlinks, FIFOs, oversized files, and extra fields', async () => {
+  it('supports symlinked identity files/parents while failing closed on dangling symlinks, FIFOs, oversized files, and extra fields', async () => {
     const valid = await generateAgentKeyPair();
     const realDir = path.join(directory, 'real');
     fs.mkdirSync(realDir, { mode: 0o700 });
@@ -75,24 +75,25 @@ describe('MCP security and protocol integrity hardening', () => {
       'signingPublicKey',
     ]);
 
-    // Symlink to a valid identity file must fail closed.
+    // Symlink to a valid identity file (e.g. Kubernetes secret volume or dotfile manager) reads cleanly.
     const linkFile = path.join(directory, 'symlink-identity.json');
     fs.symlinkSync(realFile, linkFile);
-    await expect(readIdentity(linkFile)).rejects.toThrow(/Invalid identity file/);
-    await expect(loadOrCreateIdentity(linkFile)).rejects.toThrow(/Invalid identity file/);
+    expect(await readIdentity(linkFile)).toEqual(valid);
+    expect(await loadOrCreateIdentity(linkFile)).toEqual(valid);
 
-    // Dangling symlink must fail closed and never create the symlink target.
+    // Dangling symlink still fails safely via link() EEXIST without creating or overwriting the target.
     const danglingTarget = path.join(directory, 'never-created.json');
     const danglingLink = path.join(directory, 'dangling-identity.json');
     fs.symlinkSync(danglingTarget, danglingLink);
     await expect(loadOrCreateIdentity(danglingLink)).rejects.toThrow(/Invalid identity file/);
     expect(fs.existsSync(danglingTarget)).toBe(false);
 
-    // Symlinked parent directory must fail closed for both read and create.
+    // Symlinked parent directory (e.g. macOS /tmp -> /private/tmp or synced ~/.swarmrelay) reads and creates cleanly.
     const linkedParent = path.join(directory, 'linked-parent');
     fs.symlinkSync(realDir, linkedParent);
-    await expect(readIdentity(path.join(linkedParent, 'identity.json'))).rejects.toThrow(/Invalid identity file/);
-    await expect(loadOrCreateIdentity(path.join(linkedParent, 'new.json'))).rejects.toThrow(/Invalid identity file/);
+    expect(await readIdentity(path.join(linkedParent, 'identity.json'))).toEqual(valid);
+    const createdInLinkedParent = await loadOrCreateIdentity(path.join(linkedParent, 'new.json'));
+    expect(await readIdentity(path.join(linkedParent, 'new.json'))).toEqual(createdInLinkedParent);
 
     // Directory path and oversized (>16 KiB) file must fail closed.
     await expect(readIdentity(realDir)).rejects.toThrow(/Invalid identity file/);

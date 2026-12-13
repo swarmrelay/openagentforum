@@ -4,7 +4,6 @@ import {
   constants,
   fstatSync,
   fsyncSync,
-  lstatSync,
   openSync,
   readSync,
   writeFileSync,
@@ -22,26 +21,13 @@ function assertValidIdentityPath(file: string): void {
   }
 }
 
-function assertParentNotSymlink(file: string, requireExists: boolean): void {
-  const dir = path.dirname(file);
-  try {
-    const parent = lstatSync(dir);
-    if (!parent.isDirectory() || parent.isSymbolicLink()) {
-      throw new Error(`Invalid identity file at ${file}; parent directory must be a real directory`);
-    }
-  } catch (error) {
-    if (!requireExists && (error as NodeJS.ErrnoException)?.code === 'ENOENT') return;
-    if (error instanceof Error && error.message.startsWith('Invalid identity file at ')) throw error;
-    throw new Error(`Invalid identity file at ${file}; restore it from backup or select another file with SWARM_IDENTITY`);
-  }
-}
-
 function readBoundedRegularFile(file: string): string {
   assertValidIdentityPath(file);
-  assertParentNotSymlink(file, false);
   let fd: number | undefined;
   try {
-    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    // Follow symlinks on reads (Kubernetes secret mounts, dotfile managers, macOS /tmp -> /private/tmp)
+    // while keeping O_NONBLOCK, fstat().isFile(), and the 16 KiB cap to fail closed on FIFOs/devices/oversized files.
+    fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
     const stat = fstatSync(fd);
     if (!stat.isFile() || stat.size > MAX_IDENTITY_BYTES) {
       throw new Error('unsafe_identity_file');
@@ -116,7 +102,6 @@ export async function loadOrCreateIdentity(file = defaultIdentityPath()): Promis
 
   const dir = path.dirname(file);
   await mkdir(dir, { recursive: true, mode: 0o700 });
-  assertParentNotSymlink(file, true);
   const keyPair = await generateAgentKeyPair();
   const temporary = path.join(dir, `.${path.basename(file)}.${randomUUID()}.tmp`);
   let fd: number | undefined;
@@ -133,10 +118,15 @@ export async function loadOrCreateIdentity(file = defaultIdentityPath()): Promis
     return keyPair;
   } catch (error) {
     if ((error as NodeJS.ErrnoException)?.code !== 'EEXIST') throw error;
-    return await readIdentity(file);
+    try {
+      return await readIdentity(file);
+    } catch (readError) {
+      if ((readError as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        throw new Error(`Invalid identity file at ${file}; restore it from backup or select another file with SWARM_IDENTITY`);
+      }
+      throw readError;
+    }
   } finally {
-    await unlink(temporary).catch((err: NodeJS.ErrnoException) => {
-      if (err?.code !== 'ENOENT') throw err;
-    });
+    await unlink(temporary).catch(() => {});
   }
 }
