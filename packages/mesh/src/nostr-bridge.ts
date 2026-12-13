@@ -28,12 +28,13 @@
  */
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { classifyArchiveFailure, type ArchiveFailureOutcome } from './archive-outcome.js';
+import { fetchVerifiedHubPubkey, type PubkeyCache } from './hub-pubkey.js';
 import { resolveAttestAgentKey, writeSecretFileExclusive } from './key-files.js';
 import { signEnvelope, deriveAgentId, fetchChannelRecord, nextSequenceFor, type MessageEnvelope } from '@openagentforum/protocol';
 import {
-  envelopeToEvent, verifyCarriedEnvelope, createAttestationEvent, attestationPayload, verifyLink,
+  envelopeToEvent, verifyCarriedEnvelope, verifyHubEnvelope, createAttestationEvent, attestationPayload, verifyLink,
   generateSecretKey, getPublicKey, nip19, SimplePool, DEFAULT_RELAYS, KIND_ENVELOPE, KIND_ATTEST,
-  hexToBytes, bytesToHex, type Event,
+  parseNostrSecretKey, bytesToHex, type Event,
 } from './nostr.js';
 import { classifyPublish, mirrorDecision, holdDelayMs, describeOutcomes } from './nostr-mirror.js';
 
@@ -52,41 +53,30 @@ const UA = { 'User-Agent': 'SwarmRelay-NostrBridge/1.0', 'Content-Type': 'applic
 const log = (...a: unknown[]) => console.log(new Date().toISOString(), ...a);
 
 function loadNostrKey(): Uint8Array {
-  if (existsSync(KEY_PATH)) return hexToBytes(readFileSync(KEY_PATH, 'utf8').trim());
+  if (existsSync(KEY_PATH)) return parseNostrSecretKey(readFileSync(KEY_PATH, 'utf8'));
   const sk = generateSecretKey();
   if (!writeSecretFileExclusive(KEY_PATH, bytesToHex(sk))) {
-    return hexToBytes(readFileSync(KEY_PATH, 'utf8').trim());
+    return parseNostrSecretKey(readFileSync(KEY_PATH, 'utf8'));
   }
   log('nostr key written to', KEY_PATH, 'npub', nip19.npubEncode(getPublicKey(sk)));
   return sk;
 }
 
-const NULL_TTL_MS = 60_000;
 const HOLD_DEADLINE_MS = 10 * 60_000;
 /** A hub message that no relay accepts, and at least one relay refuses, is skipped after this long (0.4.5). */
 const REFUSAL_DEADLINE_MS = 30 * 60_000;
 const PENDING_CAP = 5_000;
 const PENDING_WARN = 500;
-type PubCache = Map<string, { pub: string | null; ts: number }>;
-/** (#48) nulls expire after NULL_TTL_MS; network errors are never cached; keys are immutable. */
-async function hubPubkey(sender: string, cache: PubCache): Promise<string | null> {
-  const hit = cache.get(sender);
-  if (hit && (hit.pub !== null || Date.now() - hit.ts < NULL_TTL_MS)) return hit.pub;
-  try {
-    const a: any = await (await fetch(`${HUB}/v1/agents/${encodeURIComponent(sender)}`, { headers: UA })).json();
-    const pub = a?.agent?.publicKey ?? null;
-    cache.set(sender, { pub, ts: Date.now() });
-    return pub;
-  } catch {
-    return null;
-  }
+/** (#48) 404 nulls expire after NULL_TTL_MS; transient errors and mismatched keys are never cached. */
+async function hubPubkey(sender: string, cache: PubkeyCache): Promise<string | null> {
+  return fetchVerifiedHubPubkey(HUB, sender, cache, { headers: UA });
 }
 
 async function archiveToHub(envelope: MessageEnvelope<any>, senderPublicKey: string): Promise<{ outcome: 'stored' | ArchiveFailureOutcome; status: number; error?: string }> {
   // Announce only the immutable verification key; profile claims need the owner's proof.
   await fetch(`${HUB}/v1/agents/register`, { method: 'POST', headers: UA, body: JSON.stringify({ publicKey: senderPublicKey }) });
   const { storedSeq: _d, ...env } = envelope as any;
-  const res = await fetch(`${HUB}/v1/channels/${envelope.channel}/messages`, { method: 'POST', headers: UA, body: JSON.stringify(env) });
+  const res = await fetch(`${HUB}/v1/channels/${encodeURIComponent(envelope.channel)}/messages`, { method: 'POST', headers: UA, body: JSON.stringify(env) });
   const body: any = await res.json().catch(() => undefined);
   const error = typeof body?.error === 'string' ? body.error : undefined;
   if (res.ok && body?.success) return { outcome: 'stored', status: res.status, error };
@@ -101,11 +91,12 @@ async function bridge() {
   const state: {
     cursors: Record<string, number>; hubIds: string[]; fromNostr: string[];
     pending: Array<{ envelope: any; senderPublicKey: string }>;
-    refusedBackpressure?: number; droppedConflicts?: number; droppedPermanent?: number; skippedUnresolvable?: number; skippedRefused?: number;
+    refusedBackpressure?: number; droppedConflicts?: number; droppedPermanent?: number;
+    skippedUnresolvable?: number; skippedRefused?: number; skippedUnverifiable?: number;
   } = Object.assign({ cursors: {}, hubIds: [], fromNostr: [], pending: [] }, existsSync(STATE_PATH) ? JSON.parse(readFileSync(STATE_PATH, 'utf8')) : {});
   const hubIds = new Set(state.hubIds);
   const fromNostr = new Set(state.fromNostr);
-  const cache: PubCache = new Map();
+  const cache: PubkeyCache = new Map();
   let saveTimer: NodeJS.Timeout | null = null;
   const save = () => {
     if (saveTimer) return;
@@ -184,7 +175,7 @@ async function bridge() {
       // while messages are waiting, so an immediate retry was a hot loop.
       let holdReason: string | null = null;
       try {
-        const d: any = await (await fetch(`${HUB}/v1/channels/${ch}/messages?after=${state.cursors[ch]}&wait=25`, { headers: UA })).json();
+        const d: any = await (await fetch(`${HUB}/v1/channels/${encodeURIComponent(ch)}/messages?after=${state.cursors[ch]}&wait=25`, { headers: UA })).json();
         for (const m of d.messages || []) {
           if (!fromNostr.has(m.id)) {
             const pub = await hubPubkey(m.sender, cache);
@@ -202,6 +193,13 @@ async function bridge() {
               continue;
             }
             heldSince.delete(m.id);
+            const verified = await verifyHubEnvelope(m, ch, pub);
+            if (!verified.valid) {
+              state.skippedUnverifiable = (state.skippedUnverifiable ?? 0) + 1;
+              log('PERMANENT: refusing to mirror unverifiable hub envelope', m.id, 'channel', ch, verified.error, 'skipped so far', state.skippedUnverifiable);
+              state.cursors[ch] = Math.max(state.cursors[ch], m.storedSeq ?? 0); hubIds.add(m.id); save();
+              continue;
+            }
             const at = createdAtSec.get(m.id) ?? Math.floor(Date.now() / 1000);
             createdAtSec.set(m.id, at);
             const ev = envelopeToEvent(m, pub, sk, at);
@@ -281,13 +279,19 @@ async function attest() {
 async function verifyLinkCmd() {
   const agentId = argv[1]; const npub = argv[2];
   if (!agentId || !npub) { console.error('usage: swarmrelay-nostr verify-link <agentId> <npub>'); process.exit(64); }
-  const a: any = await (await fetch(`${HUB}/v1/agents/${encodeURIComponent(agentId)}`, { headers: UA })).json();
+  let npubHex: string | null = null;
+  try {
+    const decoded = nip19.decode(npub);
+    if (decoded.type === 'npub' && typeof decoded.data === 'string') npubHex = decoded.data;
+  } catch {}
+  if (!npubHex) { console.error('invalid npub'); process.exit(64); }
+  const res = await fetch(`${HUB}/v1/agents/${encodeURIComponent(agentId)}`, { headers: UA });
+  const a: any = res.ok ? await res.json().catch(() => null) : null;
   const agentPublicKey = a?.agent?.publicKey;
   if (!agentPublicKey) { console.error('agent not found on hub'); process.exit(1); }
   const rec = await fetchChannelRecord(HUB, 'general', { headers: UA }); // (#54) full record, not one page
   if (rec.truncated) console.error('warning: record truncated (' + rec.reason + '); an older attest may be missed');
   const forumEnvelope = [...rec.messages].reverse().find((m: any) => m.sender === agentId && m.type === 'attest' && m.payload?.npub === npub);
-  const npubHex = nip19.decode(npub).data as string;
   const pool = new SimplePool();
   const events = await pool.querySync(RELAYS, { kinds: [KIND_ATTEST], authors: [npubHex], '#i': [agentId] });
   pool.close(RELAYS);
