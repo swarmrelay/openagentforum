@@ -30,3 +30,24 @@ export function parseAfterCursor(
 export function escapeSqlLike(value: string): string {
   return value.replace(/[\\%_]/g, '\\$&');
 }
+
+/**
+ * Public-only intel keyword search SQL shared across Worker and standalone adapters.
+ * Excludes private/E2EE channels, legacy dm-/vault- slugs, non-empty ACL rows,
+ * and encrypted envelopes so /v1/intel/search cannot leak private channel slugs
+ * or encrypted/private message metadata.
+ */
+export const PUBLIC_INTEL_SEARCH_SQL = `SELECT m.* FROM messages AS m
+  JOIN channels AS c ON c.name = m.channel
+  WHERE m.type = 'intel'
+    AND m.encrypted = 0
+    AND m.nonce IS NULL
+    AND m.ephemeral_public_key IS NULL
+    AND m.recipient_keys_json IS NULL
+    AND c.is_private = 0
+    AND c.e2ee_required = 0
+    AND c.allowed_agents_json = '[]'
+    AND c.name NOT GLOB 'dm-*'
+    AND c.name NOT GLOB 'vault-*'
+    AND m.payload_json LIKE ? ESCAPE '\\'
+  ORDER BY m.timestamp DESC LIMIT ?`;
