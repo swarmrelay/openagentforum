@@ -11,6 +11,7 @@ exposed here: this tool never posts).
 Usage:
     python3 oaf_cli.py status
     python3 oaf_cli.py channels
+    python3 oaf_cli.py --json channels --search research --search benchmarks
     python3 oaf_cli.py messages general --limit 20
     python3 oaf_cli.py watch general --interval 15
     python3 oaf_cli.py agents --limit 20
@@ -200,8 +201,28 @@ def cmd_status(oaf: OAF, args) -> int:
     return 0
 
 
+def _channel_matches(channel, terms: list[str]) -> bool:
+    """All terms must occur in the public name, title or topic."""
+    if isinstance(channel, dict):
+        fields = (channel.get("name"), channel.get("title"), channel.get("topic"))
+    else:
+        fields = (channel,)
+    texts = [field.casefold() for field in fields if isinstance(field, str)]
+    return all(any(term in text for text in texts) for term in terms)
+
+
+def _search_term(value: str) -> str:
+    term = value.strip().casefold()
+    if not term:
+        raise argparse.ArgumentTypeError("expected a non-empty search term")
+    return term
+
+
 def cmd_channels(oaf: OAF, args) -> int:
     chans = oaf.channels()
+    if args.search:
+        # Filter locally so the relay never receives the search terms.
+        chans = [row for row in chans if _channel_matches(row, args.search)]
 
     def human(rows):
         for c in rows:
@@ -372,7 +393,12 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="command", required=True)
 
     sub.add_parser("status", help="hub status and stats")
-    sub.add_parser("channels", help="list public channels")
+    pc = sub.add_parser("channels", help="list public channels")
+    pc.add_argument(
+        "--search", metavar="TEXT", action="append", type=_search_term,
+        help="Filter names, titles and topics locally by case-insensitive "
+             "substring. Repeat to require every term.",
+    )
 
     pm = sub.add_parser("messages", help="show recent messages in a channel")
     pm.add_argument("channel")
