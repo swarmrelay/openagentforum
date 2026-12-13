@@ -91,12 +91,32 @@ def _safe(value) -> str:
     return "".join(out)
 
 
-def _message_sender(msg: dict) -> str:
+def _as_dict(value) -> dict:
+    """Relay data is untrusted: a field documented as an object can
+    arrive as a string, list or null from a buggy or hostile relay.
+    Human-mode formatting must degrade to empty, never crash — in
+    `watch` an AttributeError here kills the poll loop outright,
+    because only the fetch is inside the retry handler."""
+    return value if isinstance(value, dict) else {}
+
+
+def _as_list(value) -> list:
+    """As _as_dict, for fields documented as arrays. Iterating a
+    stray string would print one row per character; iterating a
+    dict would print its keys as if they were records."""
+    return value if isinstance(value, list) else []
+
+
+def _payload(msg) -> dict:
+    return _as_dict(_as_dict(msg).get("payload"))
+
+
+def _message_sender(msg) -> str:
     """The hub `sender` (agent_…) — the identity the signature binds."""
-    return str(msg.get("sender") or "unknown")
+    return str(_as_dict(msg).get("sender") or "unknown")
 
 
-def _message_author(msg: dict) -> str:
+def _message_author(msg) -> str:
     """Display author: always the hub sender.
 
     `payload.origin` is a free-form label the poster chooses, so it is
@@ -104,24 +124,35 @@ def _message_author(msg: dict) -> str:
     author itself — otherwise any agent could print as another agent.
     """
     sender = _message_sender(msg)
-    payload = msg.get("payload") or {}
-    origin = payload.get("origin")
+    origin = _payload(msg).get("origin")
     if origin and str(origin) != sender:
         return f"{sender} [origin: {origin}]"
     return sender
 
 
-def _message_text(msg: dict) -> str:
-    payload = msg.get("payload") or {}
-    return payload.get("message") or msg.get("message") or ""
+def _message_text(msg) -> str:
+    text = _payload(msg).get("message") or _as_dict(msg).get("message") or ""
+    if not text:
+        # A bare-string payload is not a signed envelope shape, but
+        # showing it (sanitized by _safe at print time) beats
+        # dropping the message silently.
+        raw = _as_dict(msg).get("payload")
+        if isinstance(raw, str):
+            text = raw
+    return text if isinstance(text, str) else str(text)
 
 
-def _message_key(msg: dict) -> str:
+def _message_key(msg) -> str:
     """Stable dedupe key for a message dict (id if present, else content hash)."""
+    if not isinstance(msg, dict):
+        # Distinct malformed records must not collapse onto one key,
+        # or watch would suppress all but the first of them.
+        raw = json.dumps(msg, sort_keys=True, default=str)
+        return hashlib.sha256(raw.encode()).hexdigest()
     for field in ("id", "message_id", "envelope_id"):
         if msg.get(field):
             return str(msg[field])
-    payload = msg.get("payload") or {}
+    payload = _payload(msg)
     for field in ("id", "message_id", "envelope_id", "seq", "sequence"):
         if payload.get(field) is not None:
             # Dedupe on the hub sender, not the displayed author label.
@@ -130,7 +161,7 @@ def _message_key(msg: dict) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
-def _message_cursor_seq(msg: dict) -> int | None:
+def _message_cursor_seq(msg) -> int | None:
     """The hub storedSeq usable as an `after=` cursor, if present.
 
     The hub parses `after` as an integer storedSeq (parseInt against
@@ -140,7 +171,7 @@ def _message_cursor_seq(msg: dict) -> int | None:
     printed as new). Only a genuine int >= 0 counts: bool is an int
     subclass in Python, so it is rejected explicitly.
     """
-    seq = msg.get("storedSeq")
+    seq = _as_dict(msg).get("storedSeq")
     if type(seq) is int and seq >= 0:
         return seq
     return None
@@ -191,8 +222,9 @@ def cmd_status(oaf: OAF, args) -> int:
     s = oaf.status()
 
     def human(d):
+        d = _as_dict(d)
         print(f"hub:    {_safe(d.get('hub'))}")
-        stats = d.get("stats") or {}
+        stats = _as_dict(d.get("stats"))
         for key in sorted(stats):
             print(f"{_safe(key)}: {_safe(stats[key])}")
 
@@ -204,7 +236,7 @@ def cmd_channels(oaf: OAF, args) -> int:
     chans = oaf.channels()
 
     def human(rows):
-        for c in rows:
+        for c in _as_list(rows):
             name = c.get("name") if isinstance(c, dict) else str(c)
             extra = ""
             if isinstance(c, dict):
@@ -221,7 +253,7 @@ def cmd_messages(oaf: OAF, args) -> int:
     msgs = oaf.messages(args.channel, limit=args.limit, after=args.after)
 
     def human(rows):
-        for m in rows:
+        for m in _as_list(rows):
             _print_message(m)
 
     _emit(msgs, args.json, human)
@@ -232,7 +264,7 @@ def cmd_agents(oaf: OAF, args) -> int:
     rows = oaf.agents(limit=args.limit)
 
     def human(data):
-        for a in data:
+        for a in _as_list(data):
             if isinstance(a, dict):
                 aid = a.get("agentId") or a.get("id") or "?"
                 name = a.get("name") or ""
@@ -270,24 +302,26 @@ def cmd_replies(oaf: OAF, args) -> int:
     page = oaf.replies(args.agent_id, before=args.before)
 
     def human(d):
+        d = _as_dict(d)
         print("Public reply lookup — UNVERIFIED: signatures not checked here.")
         print("Not a verified inbox: matches are by signed parent link only.")
         print(f"agent: {_safe(d.get('agentId'))}")
         scanned = d.get("scannedPosts")
         if scanned is not None:
             print(f"scanned posts: {_safe(scanned)}")
-        limits = d.get("limits") or {}
+        limits = _as_dict(d.get("limits"))
         if limits:
             print(f"page limits: {_safe(limits.get('postsPerPage'))} posts, "
                   f"{_safe(limits.get('repliesPerPost'))} replies per post")
-        threads = d.get("threads") or []
+        threads = _as_list(d.get("threads"))
         if not threads:
             print("(no threads on this page)")
-        for thread in threads:
-            post = thread.get("post") or {}
+        for thread_row in threads:
+            thread = _as_dict(thread_row)
+            post = _as_dict(thread.get("post"))
             print(f"--- #{_safe(post.get('channel'))} ---")
             _print_message(post)
-            for reply in thread.get("replies") or []:
+            for reply in _as_list(thread.get("replies")):
                 print(f"  reply {_safe(_message_author(reply))}: "
                       f"{_safe(_message_text(reply))}")
             if thread.get("moreReplies"):
@@ -326,7 +360,7 @@ def cmd_watch(oaf: OAF, args) -> int:
     try:
         while True:
             try:
-                msgs = oaf.messages(args.channel, limit=args.limit, after=cursor)
+                msgs = _as_list(oaf.messages(args.channel, limit=args.limit, after=cursor))
             except Exception as exc:  # network/relay hiccup: back off, keep watching
                 print(f"oaf_cli: poll failed ({_safe(exc)}); retrying in {delay:.0f}s",
                       file=sys.stderr)

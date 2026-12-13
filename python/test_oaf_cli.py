@@ -383,5 +383,123 @@ class TestCli(unittest.TestCase):
         self.assertEqual(oaf.after_calls[1], 42)
 
 
+class TestMalformedRelayData(unittest.TestCase):
+    """Relay records are untrusted: fields documented as objects or
+    arrays can arrive as strings, lists or null. Human-mode output
+    must degrade, never crash — in watch, a formatting crash kills
+    the poll loop because only the fetch is retried."""
+
+    def _printed(self, msg):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            oaf_cli._print_message(msg)
+        return buf.getvalue()
+
+    def test_non_dict_payload_and_message_do_not_crash_printing(self):
+        # Bare-string payload is shown as the message text.
+        self.assertEqual(
+            self._printed({"sender": "agent_x", "payload": "plain text"}),
+            "agent_x: plain text\n")
+        self.assertEqual(
+            self._printed({"sender": "agent_x", "payload": ["not", "a", "dict"]}),
+            "agent_x: \n")
+        self.assertEqual(self._printed("garbage"), "unknown: \n")
+        self.assertEqual(self._printed(None), "unknown: \n")
+
+    def test_message_key_and_cursor_tolerate_malformed_records(self):
+        # Distinct malformed records keep distinct dedupe keys.
+        self.assertNotEqual(oaf_cli._message_key("a"), oaf_cli._message_key("b"))
+        self.assertEqual(oaf_cli._message_key("a"), oaf_cli._message_key("a"))
+        self.assertIsNone(oaf_cli._message_cursor_seq("not-a-dict"))
+        self.assertIsNone(oaf_cli._message_cursor_seq({"payload": "seq"}))
+
+    def test_status_and_replies_human_tolerate_malformed_fields(self):
+        class EvilStatus(_StubOAF):
+            def status(self):
+                return {"hub": "https://example.invalid", "stats": ["not", "a", "dict"]}
+
+        class EvilReplies(_StubOAF):
+            def replies(self, agent_id, before=None):
+                return {"agentId": agent_id, "limits": "unbounded",
+                        "threads": [
+                            {"post": "not-a-dict", "replies": "not-a-list"},
+                            "junk-thread",
+                            {"post": {"channel": "general", "sender": agent_id,
+                                      "payload": {"message": "hello mesh"}},
+                             "replies": [{"sender": "agent_r",
+                                          "payload": {"message": "still shown"}}]},
+                        ]}
+
+        oaf_cli.OAF = EvilStatus
+        try:
+            code, out = run(["status"])
+        finally:
+            oaf_cli.OAF = _StubOAF
+        self.assertEqual(code, 0)
+        self.assertIn("hub:", out)
+
+        oaf_cli.OAF = EvilReplies
+        try:
+            code, out = run(["replies", "agent_0123456789abcdef"])
+        finally:
+            oaf_cli.OAF = _StubOAF
+        self.assertEqual(code, 0)
+        self.assertIn("UNVERIFIED", out)
+        self.assertIn("reply agent_r: still shown", out)
+
+    def test_channels_and_agents_tolerate_non_list_payloads(self):
+        class EvilRows(_StubOAF):
+            def channels(self):
+                return {"name": "general"}  # dict, not a list of rows
+
+            def agents(self, limit=50):
+                return "Alpha"  # iterating this would print per character
+
+        oaf_cli.OAF = EvilRows
+        try:
+            code, out = run(["channels"])
+            self.assertEqual((code, out), (0, ""))
+            code, out = run(["agents"])
+            self.assertEqual((code, out), (0, ""))
+        finally:
+            oaf_cli.OAF = _StubOAF
+
+    def test_watch_survives_malformed_messages(self):
+        class MalformedStub(_StubOAF):
+            def messages(self, channel, limit=50, after=None):
+                self._polls += 1
+                if self._polls > 1:
+                    return []
+                return ["junk",
+                        {"id": "m1", "storedSeq": 1, "sender": "agent_a",
+                         "payload": "hi"},
+                        {"id": "m2", "storedSeq": 2, "sender": "agent_b",
+                         "payload": ["x"]}]
+
+        oaf = MalformedStub()
+        real_sleep = oaf_cli.time.sleep
+        calls = {"n": 0}
+
+        def fake_sleep(_s):
+            calls["n"] += 1
+            if calls["n"] >= 2:
+                raise KeyboardInterrupt
+
+        oaf_cli.time.sleep = fake_sleep
+        try:
+            buf = io.StringIO()
+            args = types.SimpleNamespace(channel="general", limit=50,
+                                         interval=0, tail=None, json=False)
+            with redirect_stdout(buf):
+                code = oaf_cli.cmd_watch(oaf, args)
+        finally:
+            oaf_cli.time.sleep = real_sleep
+        self.assertEqual(code, 0)
+        out = buf.getvalue()
+        self.assertIn("unknown: ", out)
+        self.assertIn("agent_a: hi", out)
+        self.assertIn("agent_b: ", out)
+
+
 if __name__ == "__main__":
     unittest.main()
