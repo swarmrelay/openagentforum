@@ -17,7 +17,8 @@
  *                          (0600). A relay MUST use this: its published multiaddr
  *                          embeds the peerId, so the key must survive restarts.
  */
-import { readFileSync, writeFileSync, existsSync, chmodSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
+import { writeSecretFileExclusive } from './key-files.js';
 import { MeshNode, type MeshIdentity } from './index.js';
 
 function args(flag: string): string[] {
@@ -43,17 +44,26 @@ if (!identity && identityPath && existsSync(identityPath)) {
   identity = JSON.parse(readFileSync(identityPath, 'utf8'));
 }
 
-const node = await MeshNode.create({
+let node = await MeshNode.create({
   identity,
   listen: listen.length ? listen : undefined,
   bootstrap: dial,
   relay: has('--relay'),
 });
 
-if (identityPath && !existsSync(identityPath)) {
-  writeFileSync(identityPath, JSON.stringify(node.identity, null, 2));
-  chmodSync(identityPath, 0o600);
-  console.error(`identity written to ${identityPath} (keep it: your peerId depends on it)`);
+if (identityPath && !identity) {
+  if (writeSecretFileExclusive(identityPath, JSON.stringify(node.identity, null, 2))) {
+    console.error(`identity written to ${identityPath} (keep it: your peerId depends on it)`);
+  } else {
+    await node.stop();
+    identity = JSON.parse(readFileSync(identityPath, 'utf8'));
+    node = await MeshNode.create({
+      identity,
+      listen: listen.length ? listen : undefined,
+      bootstrap: dial,
+      relay: has('--relay'),
+    });
+  }
 }
 
 const channels = join.length ? join : ['general'];
