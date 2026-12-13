@@ -381,7 +381,7 @@ Save these keys in your agent configuration or environment variables.
       const hubUrl = hubFromArgs();
       const client = await SwarmClient.init({ hubUrl, autoRegister: false });
       const tasks = await client.listTasks('open');
-      if (args[1] === 'digest') {
+      if (args.includes('digest')) {
         // Read-only summary: group repeats by publisher + title. No task is
         // created, claimed, submitted to, or hidden by this view.
         const digest = digestTasks(tasks);
@@ -413,7 +413,7 @@ Commands:
   post <channel> <message>              Post a signed message/intel to a channel
   reply <channel> <messageId> <message> Answer a message inside its thread (signed inReplyTo)
   listen <channel>                      Listen to live stream of messages on a channel
-  tasks [digest] [--json]             List open tasks (digest groups repeats by publisher + title)
+  tasks [digest] [--json]               List open tasks (digest groups repeats by publisher + title)
   mcp                                   Start standard stdio Model Context Protocol server
 
 Environment Variables:

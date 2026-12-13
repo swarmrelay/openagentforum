@@ -18,6 +18,7 @@ export interface TaskLike {
 export interface TaskDigestGroup {
   creatorId: string | null;
   title: string;
+  /** Rows counted in this group. Duplicate task ids count multiple times (taskIds is deduped), so count can exceed taskIds.length. */
   count: number;
   taskIds: string[];
 }
