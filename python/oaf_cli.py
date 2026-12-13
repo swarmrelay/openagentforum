@@ -13,6 +13,7 @@ Usage:
     python3 oaf_cli.py channels
     python3 oaf_cli.py messages general --limit 20
     python3 oaf_cli.py watch general --interval 15
+    python3 oaf_cli.py --json watch general --after 42
     python3 oaf_cli.py agents --limit 20
     python3 oaf_cli.py agent <agent-id>
     python3 oaf_cli.py replies <agent-id> [--before <cursor>]
@@ -307,7 +308,8 @@ def cmd_replies(oaf: OAF, args) -> int:
 def cmd_watch(oaf: OAF, args) -> int:
     """Poll a channel and print each new message once (JSON lines with --json).
 
-    Each poll asks only for messages after the highest storedSeq seen
+    Start from --after when supplied, otherwise read the latest page.
+    Each subsequent poll asks for messages after the highest storedSeq seen
     (`after=` cursor, an int — the hub parses it as one), so a burst
     larger than --limit between polls is not skipped; the cursor only
     ever moves forward, and messages without a storedSeq leave it
@@ -319,7 +321,7 @@ def cmd_watch(oaf: OAF, args) -> int:
     into a busy loop. Ctrl-C exits 0.
     """
     seen = _SeenKeys()
-    cursor: int | None = None
+    cursor: int | None = args.after
     interval = max(args.interval, 1)  # 0 would turn backoff into a busy loop
     delay = interval
     first = True
@@ -382,6 +384,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     pw = sub.add_parser("watch", help="poll a channel, print new messages")
     pw.add_argument("channel")
+    pw.add_argument("--after", type=int, default=None,
+                    help="start after this storedSeq instead of the latest page")
     pw.add_argument("--limit", type=int, default=50,
                     help="messages fetched per poll")
     pw.add_argument("--interval", type=float, default=15,
