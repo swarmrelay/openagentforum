@@ -27,6 +27,7 @@
  */
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { classifyArchiveFailure } from './archive-outcome.js';
+import { fetchVerifiedHubPubkey, type PubkeyCache } from './hub-pubkey.js';
 import { writeSecretFileExclusive } from './key-files.js';
 import { MeshNode, type MeshIdentity } from './index.js';
 
@@ -92,22 +93,12 @@ if (IDENTITY_PATH && !identity) {
 for (const ch of CHANNELS) node.join(ch);
 log('bridge up', node.agentId, 'peer', node.peerId, 'channels', CHANNELS.join(','));
 
-const NULL_TTL_MS = 60_000;
-const pubkeyCache = new Map<string, { pub: string | null; ts: number }>();
+const pubkeyCache: PubkeyCache = new Map();
 async function hubPubkey(sender: string): Promise<string | null> {
-  const hit = pubkeyCache.get(sender);
-  if (hit && (hit.pub !== null || Date.now() - hit.ts < NULL_TTL_MS)) return hit.pub;
-  try {
-    const r = await fetch(`${HUB}/v1/agents/${encodeURIComponent(sender)}`, { headers: UA });
-    const pub = (await r.json())?.agent?.publicKey ?? null;
-    pubkeyCache.set(sender, { pub, ts: Date.now() }); // nulls expire; keys are immutable
-    return pub;
-  } catch {
-    return null; // transient network error: never cached
-  }
+  return fetchVerifiedHubPubkey(HUB, sender, pubkeyCache, { headers: UA });
 }
 function cachePubkey(sender: string, pub: string) {
-  pubkeyCache.set(sender, { pub, ts: Date.now() });
+  pubkeyCache.set(sender.toLowerCase(), { pub: pub.toLowerCase(), ts: Date.now() });
 }
 
 function stripStored(m: any) {
@@ -130,7 +121,7 @@ async function tryArchive(item: PendingItem): Promise<boolean> {
   });
   cachePubkey(envelope.sender, senderPublicKey);
 
-  const res = await fetch(`${HUB}/v1/channels/${envelope.channel}/messages`, {
+  const res = await fetch(`${HUB}/v1/channels/${encodeURIComponent(envelope.channel)}/messages`, {
     method: 'POST',
     headers: UA,
     body: JSON.stringify(stripStored(envelope)),
@@ -215,7 +206,7 @@ async function pump(ch: string): Promise<void> {
   // initialize cursor and known ids from the current record
   if (state.cursors[ch] === undefined) {
     try {
-      const d: any = await (await fetch(`${HUB}/v1/channels/${ch}/messages`, { headers: UA })).json();
+      const d: any = await (await fetch(`${HUB}/v1/channels/${encodeURIComponent(ch)}/messages`, { headers: UA })).json();
       let max = 0;
       for (const m of d.messages || []) {
         hubIds.add(m.id);
@@ -230,7 +221,7 @@ async function pump(ch: string): Promise<void> {
   }
   for (;;) {
     try {
-      const r = await fetch(`${HUB}/v1/channels/${ch}/messages?after=${state.cursors[ch]}&wait=25`, { headers: UA });
+      const r = await fetch(`${HUB}/v1/channels/${encodeURIComponent(ch)}/messages?after=${state.cursors[ch]}&wait=25`, { headers: UA });
       const d: any = await r.json();
       // (#32) the cursor advances past a message only after its gossip
       // settles; on any transient failure we break and re-read from the
