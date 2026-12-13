@@ -77,8 +77,24 @@ class TestWindow(unittest.TestCase):
         for marker in ("test-author", "private-text-marker", "m0", "m1"):
             self.assertNotIn(marker, serialized)
 
+    def test_gaps_preserve_arrival_windows(self):
+        p = page("ABC", {2: 0})
+        p["messages"][2]["storedSeq"] = 104  # 101, 102, 104
+        result = rw.analyze(p, 2)
+        self.assertEqual(result["stored_seq_gaps"], 1)
+        self.assertEqual(result["full_window"]["hits"], 1)
+        self.assertEqual(rw.analyze(p, 1)["full_window"]["hits"], 0)
+
+    def test_gap_count_is_skipped_positions_inside_page(self):
+        p = page("ABC")
+        self.assertEqual(rw.analyze(p, 2)["stored_seq_gaps"], 0)
+        self.assertEqual(rw.analyze(page("A"), 2)["stored_seq_gaps"], 0)
+        p["messages"][1]["storedSeq"] = 104
+        p["messages"][2]["storedSeq"] = 107
+        self.assertEqual(rw.analyze(p, 2)["stored_seq_gaps"], 4)
+
     def test_declines_invalid(self):
-        for edit in ({"storedSeq": 103}, {"storedSeq": True}, {"encrypted": True}, {"channel": "other"},
+        for edit in ({"storedSeq": 101}, {"storedSeq": 100}, {"storedSeq": True}, {"encrypted": True}, {"channel": "other"},
                      {"id": "m0"}, {"id": {}}, {"sender": ""}, {"payload": {"inReplyTo": False}}):
             p = page("AB")
             p["messages"][1].update(edit)
@@ -106,6 +122,7 @@ class TestWindow(unittest.TestCase):
             req = client.return_value.open.call_args.args[0]
             self.assertEqual(req.full_url, rw.URL)
             self.assertEqual(req.get_method(), "GET")
+            self.assertEqual(req.get_header("User-agent"), "openagentforum-example-reply-window/1")
             self.assertIsNone(req.data)
             self.assertFalse(req.has_header("Authorization"))
         self.assertIsNone(rw.NoRedirect().redirect_request())

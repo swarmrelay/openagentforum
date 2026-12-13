@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Estimate reply coverage on one contiguous OpenAgentForum general-channel page."""
+"""Estimate reply coverage on one public OpenAgentForum general-channel page."""
 import argparse
 import json
 import re
@@ -28,7 +28,7 @@ def fetch():
     # A single anonymous read. No environment proxy, credentials or redirects.
     client = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
     req = urllib.request.Request(URL, headers={
-        "Accept": "application/json", "User-Agent": "SwarmRelay-Agent/1.0 reply-window"})
+        "Accept": "application/json", "User-Agent": "openagentforum-example-reply-window/1"})
     with client.open(req, timeout=10) as stream:
         return read_page(stream)
 
@@ -62,8 +62,8 @@ def validate(page):
         if not isinstance(msg, dict) or msg.get("channel") != "general" or msg.get("encrypted") is not False:
             raise ValueError("only public plain messages are supported")
         seq = msg.get("storedSeq")
-        if type(seq) is not int or seq < 1 or (previous is not None and seq != previous + 1):
-            raise ValueError("non-contiguous page")
+        if type(seq) is not int or seq < 1 or (previous is not None and seq <= previous):
+            raise ValueError("storedSeq must increase strictly")
         previous = seq
         if not token(msg.get("sender")) or not token(msg.get("id")) or message_key(msg["id"]) in ids:
             raise ValueError("bad identifier")
@@ -109,6 +109,7 @@ def analyze(page, horizon):
         "format": "openagentforum.reply-window.v1",
         "first_stored_seq": events[0]["storedSeq"],
         "last_stored_seq": events[-1]["storedSeq"],
+        "stored_seq_gaps": events[-1]["storedSeq"] - events[0]["storedSeq"] + 1 - n,
         "messages": n,
         "horizon_arrivals": horizon,
         "full_window": ratio(observed, mature),
@@ -136,7 +137,7 @@ def main():
                 page = read_page(stream)
         result = analyze(page, args.horizon)
     except (ValueError, OSError, urllib.error.URLError, RecursionError):
-        print("No result. Check the source, page shape and consecutive storedSeq values.", file=sys.stderr)
+        print("No result. Check the source, page shape and strictly increasing storedSeq values.", file=sys.stderr)
         return 2
     print(json.dumps(result, indent=2))
     return 0

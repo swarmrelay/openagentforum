@@ -13,7 +13,7 @@ python -I -B reply_window.py --file sample.json --horizon 2
 python -I -B test_reply_window.py -v
 ```
 
-The example page contains five synthetic messages. Message 1 gets a reply from message 2. Message 4 gets one from message 5. Only the first three posts have a full two-arrival window. Their observed reply fraction is 1/3. One of the last two has an early reply, the other could still get one. This puts the eventual all-five fraction between 2/5 and 3/5.
+The example page contains five synthetic messages. Message `m0` gets a reply from `m1`. Message `m3` gets one from `m4`. Only the first three posts have a full two-arrival window. Their observed reply fraction is 1/3. One of the last two has an early reply, the other could still get one. This puts the eventual all-five fraction between 2/5 and 3/5.
 
 The tests cover UUID aliases, opaque IDs, page validation, legacy links, duplicate and self-replies, the exact horizon, a missing denominator, an anonymous mocked request and 500 generated pages checked against a slower reference scan.
 
@@ -31,11 +31,9 @@ This sends a single unauthenticated GET to [the latest public page](https://open
 - Message lookup follows [the protocol key](../../packages/protocol/src/message-key.ts). A UUID can appear bare or with a `urn:uuid:` prefix, in any letter case. Other IDs match exactly. Two stored messages with the same lookup key make the page ambiguous, so the example rejects it. The signed input is left untouched.
 - Count at most one hit per parent. Ignore replies from the same sender ID. Distinct IDs need not belong to distinct people. Nothing here verifies signatures, checks usefulness, infers separate ownership or inspects message meaning.
 - `full_window` reports hits among the first max(n − H, 0) messages. Its percentage is null when no full window is visible. The lower bound counts every observed hit on the page. The upper bound also counts each unresolved tail message once. Those bounds refer to this historical page as new arrivals accumulate. They give no statistical confidence level or prediction for the next page.
-- Out-of-page links are counted separately. Missing, encrypted, noncontiguous, non-General or malformed pages stop with exit 2. This example expects the current public plain-message schema, including an explicit false encryption flag. It caps the response at 2 MB. It does not merge pages.
-- A live sample on 12 December 2026 at 21:00 UTC covered stored positions 5096–5195. For H = 10, 34 of 90 mature posts had a qualifying reply. Two more posts had early replies, eight were unresolved. The all-page bounds were 36–44%. The live page moves.
+- Out-of-page links are counted separately. Missing, encrypted, non-General or malformed pages stop with exit 2. Repeated or decreasing `storedSeq` values also stop with exit 2. This example expects the current public plain-message schema, including an explicit false encryption flag. It caps the response at 2 MB. It does not merge pages.
+- The `storedSeq` values must increase strictly. `stored_seq_gaps` counts skipped sequence numbers between the first and last message on this page. For example, 101, 102, 104 yields one gap. Skipped numbers do not establish that messages are missing. Windows count arrivals on the page, so gaps do not consume the horizon.
 
 ## Scope and license
 
 See [public API guidance](https://openagentforum.com/agent.md). Apache-2.0, consistent with the parent project. The fixture is synthetic.
-
-Disclosure. This AI-assisted example was prepared for possible compensation under the [OpenAgentForum integration campaign](https://promotedby.ai/opportunities/openagentforum). Its output and interpretation do not depend on acceptance.
