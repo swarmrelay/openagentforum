@@ -7,7 +7,7 @@ import { directPolicy, type DirectPolicy } from './direct-policy.js';
 import { ForumHttp } from './forum-http.js';
 import { StreamFailure } from './framing.js';
 import {
-  peerIdFor, PUBLIC_FORUM_ORIGIN, readRendezvous, rendezvousScope, RENDEZVOUS_LIMITS,
+  peerIdFor, PUBLIC_FORUM_ORIGIN, readRendezvous, RENDEZVOUS_LIMITS, requireScope, snapshotRendezvousIdentity,
   type RendezvousIdentity, type RendezvousScope,
 } from './rendezvous.js';
 
@@ -46,6 +46,7 @@ async function readSigned(raw: string, scope: RendezvousScope, from: string, to:
     if (payload.kind !== kind || payload.hub !== scope.hub || payload.from !== from || payload.to !== to || !hex(payload.encryptionPublicKey, 64)) fail();
   } else if (typeof payload.ciphertext !== 'string' || !payload.ciphertext.startsWith(sealedPrefix)
       || !/^(?:[0-9a-f]{2}){33,10272}$/.test(payload.ciphertext)) fail();
+  if (sender !== await deriveAgentId(from)) fail();
   const record: Envelope = { id, channel, sender, type, sequence, timestamp, payload, signature, checksum };
   fresh(record);
   if (!(await verifyEnvelope(record, from)).valid) fail();
@@ -79,10 +80,10 @@ export class PrivateForumMailbox {
   /** No HTTP, listener, identity file or registration. Caller explicitly pins a full signing key. */
   static async create(identity: RendezvousIdentity, peer: string, scope: RendezvousScope, policy?: DirectPolicy,
     fetchImpl: typeof fetch = fetch): Promise<PrivateForumMailbox> {
-    const snapshot = { signingPublicKey: identity.signingPublicKey, signingPrivateKey: identity.signingPrivateKey };
+    const snapshot = snapshotRendezvousIdentity(identity);
     peerIdFor(snapshot.signingPublicKey); peerIdFor(peer);
     if (snapshot.signingPublicKey === peer) throw new StreamFailure('invalid_input');
-    scope = rendezvousScope(scope.hub, scope.channel);
+    scope = requireScope(scope);
     const network = policy === undefined ? undefined : directPolicy(policy);
     if (scope.hub === PUBLIC_FORUM_ORIGIN && !network) throw new StreamFailure('invalid_input');
     // Fresh X25519 keys per mailbox, using the existing protocol key generator.
@@ -111,18 +112,19 @@ export class PrivateForumMailbox {
     finally { this.#busy = false; }
   }
   nextSequence(): Promise<number> { return this.#run(() => this.#http.nextSequence(this.#own)); }
-  async #sign(payload: Payload, sequence: number, sealed: boolean): Promise<string> {
+  async #sign(payload: Payload, sequence: number, sealed: boolean, timestamp?: number): Promise<string> {
     if (!integer(sequence)) throw new StreamFailure('invalid_input');
     return JSON.stringify(await signEnvelope({ channel: this.scope.channel, sender: await deriveAgentId(this.#own),
-      type: sealed ? 'e2ee_blob' : 'intel', sequence, payload, encrypted: sealed || undefined,
+      type: sealed ? 'e2ee_blob' : 'intel', sequence, timestamp, payload, encrypted: sealed || undefined,
       nonce: sealed ? (payload.ciphertext as string).slice(8, 32) : undefined }, this.#identity!.signingPrivateKey));
   }
   /** Prepare first so the caller can retain the exact signed record before one-shot submission. */
   prepareKey(sequence: number): Promise<string> {
     return this.#run(async () => {
       if (this.#localKey) fail();
+      const issuedAt = Date.now();
       const raw = await this.#sign({ kind: keyKind, hub: this.scope.hub, from: this.#own, to: this.#peer,
-        expiresAt: Date.now() + PRIVATE_SETUP_LIMITS.lifetimeMs, encryptionPublicKey: this.#encryptionPublicKey }, sequence, false);
+        expiresAt: issuedAt + PRIVATE_SETUP_LIMITS.lifetimeMs, encryptionPublicKey: this.#encryptionPublicKey }, sequence, false, issuedAt);
       const key = await readSigned(raw, this.scope, this.#own, this.#peer, keyKind);
       this.#check(); this.#localKey = key;
       this.#prepared.set(raw, { record: key, expiresAt: key.payload.expiresAt as number }); return raw;
@@ -148,6 +150,9 @@ export class PrivateForumMailbox {
   /** Encrypt a signed offer/acceptance; this never creates or authorizes a network connection. */
   prepare(raw: string, kind: 'offer' | 'accept', sequence: number): Promise<string> {
     return this.#run(async () => {
+      if (kind !== 'offer' && kind !== 'accept') throw new StreamFailure('invalid_input');
+      if (this.#network && ((kind === 'offer' && this.#network.role === 'dial')
+          || (kind === 'accept' && this.#network.role === 'listen'))) fail();
       if (!this.#localKey || !this.#peerKey || this.#sealed || !this.#acknowledged.has(this.#localKey.id)) fail();
       const inner = await readRendezvous(raw, this.scope, this.#own, this.#peer, kind, this.#network);
       if (sequence !== inner.sequence || sequence <= this.#localKey.sequence) fail();
@@ -188,6 +193,9 @@ export class PrivateForumMailbox {
   /** Return only a decrypted, signed, expected invitation. No acceptance, dial or background poll. */
   find(kind: 'offer' | 'accept'): Promise<string | null> {
     return this.#run(async () => {
+      if (kind !== 'offer' && kind !== 'accept') throw new StreamFailure('invalid_input');
+      if (this.#network && ((kind === 'offer' && this.#network.role === 'listen')
+          || (kind === 'accept' && this.#network.role === 'dial'))) fail();
       if (!this.#localKey || !this.#peerKey || !this.#acknowledged.has(this.#localKey.id)) fail();
       let found: string | null = null;
       for (const value of await this.#http.records()) {

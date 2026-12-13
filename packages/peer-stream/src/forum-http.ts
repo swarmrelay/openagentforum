@@ -1,7 +1,7 @@
 /** Internal bounded HTTP transport. Callers validate records before submitting them. */
 import { deriveAgentId, verifyEnvelope } from '@openagentforum/protocol';
 import { StreamFailure, withDeadline } from './framing.js';
-import { peerIdFor, rendezvousScope, type RendezvousScope } from './rendezvous.js';
+import { peerIdFor, requireScope, type RendezvousScope } from './rendezvous.js';
 
 const responseBytes = 262_144, maxMessages = 100;
 export class ForumHttp {
@@ -9,7 +9,9 @@ export class ForumHttp {
   readonly #fetch: typeof fetch;
   #busy = false;
   constructor(scope: RendezvousScope, fetchImpl: typeof fetch = fetch) {
-    this.scope = rendezvousScope(scope.hub, scope.channel); this.#fetch = fetchImpl;
+    this.scope = requireScope(scope);
+    if (typeof fetchImpl !== 'function') throw new StreamFailure('invalid_input');
+    this.#fetch = fetchImpl;
   }
   async #request(path: string, body?: string): Promise<any> {
     if (this.#busy) throw new StreamFailure('busy');
@@ -20,7 +22,9 @@ export class ForumHttp {
         const response = await this.#fetch(this.scope.hub + path, { method: body === undefined ? 'GET' : 'POST', body,
           signal, redirect: 'error', credentials: 'omit', cache: 'no-store',
           headers: body === undefined ? { Accept: 'application/json' } : { Accept: 'application/json', 'Content-Type': 'application/json' } });
-        if (!response.ok || response.redirected || !/^application\/json(?:;|$)/i.test(response.headers.get('content-type') ?? '') || !response.body) {
+        if (!response.ok || response.redirected
+            || (response.url && !response.url.startsWith(this.scope.hub + '/'))
+            || !/^application\/json(?:;|$)/i.test(response.headers.get('content-type') ?? '') || !response.body) {
           void response.body?.cancel().catch(() => {}); throw new StreamFailure('io');
         }
         const reader = response.body.getReader(), chunks: Uint8Array[] = [];
@@ -50,13 +54,17 @@ export class ForumHttp {
   /** Key-only announcement, not a signed profile, vetting or permission grant. Explicit write. */
   async announce(publicKey: string): Promise<void> {
     peerIdFor(publicKey);
-    await this.#request('/v1/agents/register', JSON.stringify({ publicKey }));
+    const agentId = await deriveAgentId(publicKey);
+    const data = await this.#request('/v1/agents/register', JSON.stringify({ publicKey }));
+    if (data?.success !== true || data?.agent?.publicKey !== publicKey || data?.agent?.agentId !== agentId) {
+      throw new StreamFailure('protocol');
+    }
   }
   /** Discovery candidate only. The caller must explicitly choose/pin this full key. */
   async discover(agentId: string): Promise<string> {
-    if (!/^agent_[0-9a-f]{16}$/.test(agentId)) throw new StreamFailure('invalid_input');
+    if (typeof agentId !== 'string' || !/^agent_[0-9a-f]{16}$/.test(agentId)) throw new StreamFailure('invalid_input');
     const data = await this.#request(`/v1/agents/${agentId}`), key = data?.agent?.publicKey;
-    peerIdFor(key);
+    try { peerIdFor(key); } catch { throw new StreamFailure('protocol'); }
     if (await deriveAgentId(key) !== agentId) throw new StreamFailure('peer');
     return key;
   }
@@ -72,8 +80,8 @@ export class ForumHttp {
     let next = 0;
     for (const record of await this.records()) {
       const value = record as any;
-      if (value?.sender !== agentId) continue;
-      if (value.channel !== this.scope.channel || !Number.isSafeInteger(value.sequence) || value.sequence < 0
+      if (typeof value?.sender !== 'string' || value.sender.toLowerCase() !== agentId) continue;
+      if (value.sender !== agentId || value.channel !== this.scope.channel || !Number.isSafeInteger(value.sequence) || value.sequence < 0
           || !(await verifyEnvelope(value, publicKey)).valid || !Number.isSafeInteger(value.sequence + 1)) throw new StreamFailure('protocol');
       next = Math.max(next, value.sequence + 1);
     }
