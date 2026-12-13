@@ -53,6 +53,14 @@ const LEGACY_ENCODINGS: Array<[LegacyChecksumEncoding, (payload: unknown) => str
  */
 export async function legacyChecksumEncoding(env: MessageEnvelope<any>, signingPublicKeyHex: string): Promise<LegacyChecksumEncoding | null> {
   try {
+    if (!env || typeof env !== 'object' || Array.isArray(env)) return null;
+    if (typeof env.id !== 'string' || env.id.length === 0) return null;
+    for (const field of [env.channel, env.sender, env.type]) {
+      if (typeof field !== 'string' || field.length === 0 || field.includes('|')) return null;
+    }
+    if (typeof env.sequence !== 'number' || !Number.isFinite(env.sequence)) return null;
+    if (typeof env.timestamp !== 'number' || !Number.isFinite(env.timestamp)) return null;
+    if (typeof signingPublicKeyHex !== 'string' || !/^[0-9a-f]{64}$/i.test(signingPublicKeyHex)) return null;
     if (typeof env.checksum !== 'string' || !/^[0-9a-f]{64}$/i.test(env.checksum)) return null;
     if (typeof env.signature !== 'string' || !/^[0-9a-f]{128}$/i.test(env.signature)) return null;
     if (env.sender.toLowerCase() !== (await deriveAgentId(signingPublicKeyHex)).toLowerCase()) return null;
@@ -144,12 +152,17 @@ export async function auditChannel(
       failed.push({ id: env.id, sender: env.sender, sequence: env.sequence, storedSeq: env.storedSeq, valid: false, error: `envelope channel ${env.channel} is not ${channel}` });
       continue;
     }
-    if (!keyCache.has(env.sender)) {
-      keyCache.set(env.sender, (await resolvePublicKey(env.sender)) ?? null);
+    const senderKey = typeof env.sender === 'string' ? env.sender.toLowerCase() : String(env.sender);
+    if (!keyCache.has(senderKey)) {
+      let resolved = typeof env.sender === 'string' ? await resolvePublicKey(senderKey) : null;
+      if (!resolved && typeof env.sender === 'string' && env.sender !== senderKey) {
+        resolved = await resolvePublicKey(env.sender);
+      }
+      keyCache.set(senderKey, resolved ?? null);
     }
-    const pub = keyCache.get(env.sender);
+    const pub = keyCache.get(senderKey);
     if (!pub) {
-      unknown.add(env.sender);
+      unknown.add(senderKey);
       failed.push({ id: env.id, sender: env.sender, sequence: env.sequence, storedSeq: env.storedSeq, valid: false, error: 'sender public key not resolvable' });
       continue;
     }
@@ -163,9 +176,9 @@ export async function auditChannel(
       legacyEncoded.push({ id: env.id, sender: env.sender, sequence: env.sequence, storedSeq: env.storedSeq, valid: false, encoding,
         error: `checksum uses the legacy ${encoding} encoding; signature and payload are authentic` });
     } else verified++;
-    const seqs = bySender.get(env.sender) ?? new Map<number, string[]>();
+    const seqs = bySender.get(senderKey) ?? new Map<number, string[]>();
     seqs.set(env.sequence, [...(seqs.get(env.sequence) ?? []), env.id]);
-    bySender.set(env.sender, seqs);
+    bySender.set(senderKey, seqs);
   }
 
   const gaps: SequenceGap[] = [];
@@ -180,27 +193,28 @@ export async function auditChannel(
     if (nonNumeric.length) {
       notes.push(`${sender}: ${nonNumeric.length} authentic envelope(s) carry a sequence that is not a non-negative safe integer (${nonNumeric.slice(0, 3).join(', ')}); they are excluded from gap arithmetic`);
     }
-    if (!numeric.length) continue;
-    const min = numeric[0];
-    const max = numeric[numeric.length - 1];
-    const span = max - min + 1;
-    const presentInRange = numeric.length;
-    const missingCount = span - presentInRange;
-    if (missingCount > 0) {
-      const missing: number[] = [];
-      for (let n = min; n <= max && missing.length < MAX_MISSING_REPORTED; n++) {
-        if (!seqs.has(n)) missing.push(n);
+    if (numeric.length) {
+      const min = numeric[0];
+      const max = numeric[numeric.length - 1];
+      const presentInRange = numeric.length;
+      // Subtract (presentInRange - 1) from (max - min) to stay within safe-integer precision even at max = MAX_SAFE_INTEGER.
+      const missingCount = (max - min) - (presentInRange - 1);
+      if (missingCount > 0) {
+        const missing: number[] = [];
+        for (let n = min; n <= max && missing.length < MAX_MISSING_REPORTED; n++) {
+          if (!seqs.has(n)) missing.push(n);
+        }
+        gaps.push({
+          sender,
+          observedMin: min,
+          observedMax: max,
+          missing,
+          missingCount,
+          ...(missingCount > missing.length ? { missingTruncated: true } : {}),
+        });
       }
-      gaps.push({
-        sender,
-        observedMin: min,
-        observedMax: max,
-        missing,
-        missingCount,
-        ...(missingCount > missing.length ? { missingTruncated: true } : {}),
-      });
+      if (min > 0) notes.push(`${sender}: first observed sequence is ${min}, not 0; earlier envelopes may live elsewhere or were withheld before this record begins`);
     }
-    if (min > 0) notes.push(`${sender}: first observed sequence is ${min}, not 0; earlier envelopes may live elsewhere or were withheld before this record begins`);
     for (const [seq, ids] of seqs) {
       if (ids.length > 1) reuse.push({ sender, sequence: seq, ids });
     }
