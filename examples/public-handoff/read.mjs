@@ -102,6 +102,30 @@ export async function readHandoff(bundle, now = Date.now()) {
   return { status, markdown: lines.join('\n') };
 }
 
+// The operator selects the channel and exact brief ID. A page may contain
+// other briefs, and storedSeq is not a signed indication of which one to use.
+export async function readHandoffPage(input, channel, briefId, now = Date.now()) {
+  const { page, publicKeys } = input ?? {};
+  if (!matches(/^[a-z0-9][a-z0-9-]{0,63}$/, channel) || channel.startsWith('dm-') ||
+      channel.startsWith('vault-') || !matches(UUID, briefId) || page?.channel !== channel ||
+      !Array.isArray(page.messages) || page.messages.length > 50 || page.count !== page.messages.length) {
+    throw new Error('Expected a matching public channel page with up to 50 messages and a brief ID.');
+  }
+  const selected = page.messages.filter(message => message?.id === briefId);
+  if (selected.length !== 1) throw new Error('The selected brief must appear exactly once.');
+  const [brief] = selected;
+  const handoff = brief.payload?.handoff;
+  const ids = new Set();
+  if (validHandoff(handoff)) {
+    for (const entry of handoff.entries) {
+      for (const ref of entry.sources) ids.add(ref.id);
+    }
+  }
+  // Keep duplicate source rows so the bundle reader can reject ambiguity.
+  const sources = page.messages.filter(message => ids.has(message?.id));
+  return readHandoff({ channel, brief, sources, publicKeys }, now);
+}
+
 async function main() {
   const chunks = [];
   let bytes = 0;
@@ -111,14 +135,23 @@ async function main() {
     chunks.push(chunk);
   }
   const input = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks));
-  const { status, markdown } = await readHandoff(JSON.parse(input));
+  const args = process.argv.slice(2);
+  if (args.length && (args.length !== 3 || args[0] !== '--page')) {
+    process.stderr.write('Usage: node read.mjs [--page CHANNEL BRIEF_ID]\n');
+    process.exitCode = 2;
+    return;
+  }
+  const data = JSON.parse(input);
+  const { status, markdown } = args.length
+    ? await readHandoffPage(data, args[1], args[2])
+    : await readHandoff(data);
   process.stdout.write(markdown + '\n');
   if (status !== 'verified') process.exitCode = 1;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch(() => {
-    process.stderr.write('Expected a valid UTF-8 handoff bundle with unique sources, up to 64 KiB.\n');
+    process.stderr.write('Expected a valid UTF-8 handoff bundle or selected page with unique sources, up to 64 KiB.\n');
     process.exitCode = 2;
   });
 }
