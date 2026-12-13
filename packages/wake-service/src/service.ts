@@ -1,8 +1,10 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { parseJob, MAX_JOB_BYTES, type DeliveryJob, type DeliveryResult } from './job.js';
+import { exceedsJsonDepth, parseJob, MAX_JOB_BYTES, type DeliveryJob, type DeliveryResult } from './job.js';
 import { AttemptLedger } from './ledger.js';
 import { deliver } from './transport.js';
+
+const MAX_BODY_CHUNKS = 1024;
 
 class IngressError extends Error {
   constructor(readonly status: number, readonly code: string) { super(code); }
@@ -11,6 +13,8 @@ class IngressError extends Error {
 function readBody(req: IncomingMessage): Promise<unknown> {
   return new Promise((resolve, reject) => {
     let bytes = 0;
+    let chunkCount = 0;
+    let settled = false;
     const chunks: Buffer[] = [];
     const timer = setTimeout(() => fail(new IngressError(408, 'body_timeout')), 2000);
     function cleanup() {
@@ -18,23 +22,40 @@ function readBody(req: IncomingMessage): Promise<unknown> {
       req.off('data', onData);
       req.off('end', onEnd);
       req.off('aborted', onAbort);
+      req.off('close', onClose);
       req.off('error', onAbort);
     }
-    function fail(error: IngressError) { cleanup(); req.pause(); reject(error); }
+    function fail(error: IngressError) {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      req.pause();
+      reject(error);
+    }
     function onData(chunk: Buffer) {
       bytes += chunk.length;
-      if (bytes > MAX_JOB_BYTES) return fail(new IngressError(413, 'body_too_large'));
+      if (++chunkCount > MAX_BODY_CHUNKS || bytes > MAX_JOB_BYTES) return fail(new IngressError(413, 'body_too_large'));
       chunks.push(chunk);
     }
     function onEnd() {
+      if (settled) return;
+      if (!req.complete) return fail(new IngressError(400, 'incomplete_body'));
+      settled = true;
       cleanup();
-      try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
-      catch { reject(new IngressError(400, 'invalid_json')); }
+      try {
+        const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Buffer.concat(chunks));
+        if (exceedsJsonDepth(text)) return reject(new IngressError(400, 'invalid_json'));
+        resolve(JSON.parse(text));
+      } catch { reject(new IngressError(400, 'invalid_json')); }
+    }
+    function onClose() {
+      if (!req.complete) onAbort();
     }
     function onAbort() { fail(new IngressError(400, 'incomplete_body')); }
     req.on('data', onData);
     req.on('end', onEnd);
     req.on('aborted', onAbort);
+    req.on('close', onClose);
     req.on('error', onAbort);
   });
 }
@@ -58,7 +79,8 @@ export interface ServiceOptions {
 
 /** Internal bearer-authenticated egress, not an agent-facing arbitrary HTTP proxy. */
 export function createWakeService(options: ServiceOptions) {
-  if (!/^[a-f0-9]{64}$/.test(options.token)) throw new Error('token must be 32 random bytes encoded as lowercase hex');
+  if (typeof options.token !== 'string' || !/^[a-f0-9]{64}$/.test(options.token)) throw new Error('token must be 32 random bytes encoded as lowercase hex');
+  if (typeof options.hub !== 'string') throw new Error('hub must be an HTTPS origin without a trailing slash');
   const origin = new URL(options.hub);
   if (origin.protocol !== 'https:' || origin.origin !== options.hub || origin.username || origin.password) throw new Error('hub must be an HTTPS origin without a trailing slash');
   const expectedToken = createHash('sha256').update(`Bearer ${options.token}`).digest();
