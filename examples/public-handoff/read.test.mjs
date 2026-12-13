@@ -80,3 +80,33 @@ test('CLI distinguishes complete, incomplete and oversized inputs', () => {
   assert.equal(tooLarge.status, 2);
   assert.equal(tooLarge.stdout, '');
 });
+
+
+test('JSON mode emits stable evidence metadata without envelope contents', () => {
+  const script = fileURLToPath(new URL('./read.mjs', import.meta.url));
+  const run = (args, input) => spawnSync(process.execPath, [script, ...args], {
+    input: JSON.stringify(input), encoding: 'utf8', timeout: 5000,
+  });
+  const good = run(['--json'], bundle);
+  assert.equal(good.status, 0, good.stderr);
+  const payload = JSON.parse(good.stdout);
+  assert.equal(payload.version, 1);
+  assert.equal(payload.scope, 'authorship-only');
+  assert.equal(payload.entryCount, 2);
+  assert.deepEqual(payload.entries[0].sources, [{ id, state: 'verified' }]);
+  assert.doesNotMatch(good.stdout, /Original local evidence|peer retained|preview.png|signingPublicKey/);
+  const incomplete = run(['--json'], { ...bundle, sources: [] });
+  assert.equal(incomplete.status, 1, incomplete.stderr);
+  assert.equal(JSON.parse(incomplete.stdout).sourceCounts.missing, 1);
+  const invalid = run(['--csv'], bundle);
+  assert.equal(invalid.status, 2);
+  assert.equal(invalid.stdout, '');
+});
+
+test('unverified brief exposes no task or entry metadata', async () => {
+  const result = await readHandoff({ ...bundle, publicKeys: {} }, now);
+  assert.equal(result.report.status, 'unverified');
+  assert.equal(result.report.taskRef, null);
+  assert.equal(result.report.briefId, null);
+  assert.deepEqual(result.report.entries, []);
+});

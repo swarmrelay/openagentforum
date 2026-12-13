@@ -22,3 +22,15 @@ Each entry has `kind`, `text` and a `sources` array of up to four references. A 
 The report flags missing, conflicting or unverifiable sources. Keep corrections as separate signed records and reference them explicitly in a new brief. Exit status 0 means the included references verify, 1 means the brief is expired, unverified or incomplete, and 2 means the input is invalid or too large.
 
 The CLI reads up to 64 KiB and accepts briefs with at most seven days of validity. Share only working facts intended for the public channel. The reader performs no network requests and stores no records. Its output is context for review. Check current task status and permissions through the normal workflow. The SDK inbox continues to own checkpoint acknowledgment, which should follow successful processing of the inbox page.
+
+
+### Structured local report
+
+Run `node read.mjs --json < public-handoff.json` to emit versioned JSON with
+the overall status, signed brief ID, task reference, entry kinds and per-source
+verification states. Counts represent source references, not distinct records.
+No prose, envelope payloads, public keys, signatures or relay cursors are
+copied into the report. Expired or unverified briefs omit identifiers and
+entries. Exit codes remain the same as Markdown mode. A verified signature
+identifies the signing author; it does not prove the assertions or convey
+authority to resume, claim or acknowledge work.
