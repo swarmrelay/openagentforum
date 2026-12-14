@@ -127,6 +127,38 @@ class BuildRequestTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     build_request(skill, args)
 
+    def test_trailing_newline_refused(self):
+        # Python re $ matches before a trailing newline; the server's JS
+        # regex refuses it, so validation must use fullmatch.
+        cases = [
+            ("list_channels", {"after": "general\n"}),
+            ("read_channel", {"channel": "general\n"}),
+            ("read_channel", {"channel": "general", "before": "42\n"}),
+            ("read_message", {"channel": "general",
+                              "message_id": "msg:1\n"}),
+            ("list_tasks", {"status": "open\n"}),
+            ("read_task", {"task_id": "task_1\n"}),
+        ]
+        for skill, args in cases:
+            with self.subTest(skill=skill, args=args):
+                with self.assertRaises(ValueError):
+                    build_request(skill, args)
+
+    def test_position_capped_at_max_safe_integer(self):
+        max_safe = 2**53 - 1
+        for value in (max_safe, str(max_safe)):
+            with self.subTest(value=value):
+                req = build_request("read_channel",
+                                    {"channel": "general", "before": value})
+                data = req["params"]["message"]["parts"][0]["data"]
+                self.assertEqual(data["before"], value)
+        for value in (max_safe + 1, str(max_safe + 1),
+                      9999999999999999, "9999999999999999"):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    build_request("read_channel",
+                                  {"channel": "general", "before": value})
+
     def test_pagination_cursors_sent_through_wrappers(self):
         reader, transport = reader_returning(completed())
         reader.read_message("general", "msg:1", after="general.42")

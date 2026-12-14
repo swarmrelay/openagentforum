@@ -48,6 +48,8 @@ TASK_STATUS = re.compile(r"^(?:open|claimed|completed|all)$")
 TASK_CURSOR = re.compile(r"^[A-Za-z0-9_-]{1,384}$")
 BOOKMARK = re.compile(r"^v1\.[0-9a-f]{32}\.(?:0|[1-9][0-9]{0,15})$")
 POSITION = re.compile(r"^[1-9][0-9]{0,15}$")
+# The server also refuses positions above Number.MAX_SAFE_INTEGER.
+MAX_SAFE_POSITION = 2**53 - 1
 REPLY_CURSOR = re.compile(r"^[a-z0-9_-]{1,128}\.[1-9][0-9]{0,15}$")
 
 # skill -> {argument: (pattern, required)}
@@ -113,14 +115,19 @@ def _validate_arguments(skill, arguments):
         pattern = params[name][0]
         if pattern is POSITION:
             # The server accepts a JSON number or a POSITION string; mirror
-            # both, refusing 0 and anything out of the pattern's range.
+            # both, refusing 0 and anything out of the pattern's range or
+            # above Number.MAX_SAFE_INTEGER. fullmatch (not match) so a
+            # trailing newline cannot slip past the pattern's $ anchor,
+            # which the server's JS regex refuses.
             if type(value) is int:
-                if value < 1 or not POSITION.match(str(value)):
+                if not 1 <= value <= MAX_SAFE_POSITION:
                     raise ValueError("before must be a positive position")
                 continue
-            if not isinstance(value, str) or not POSITION.match(value):
+            if (not isinstance(value, str)
+                    or not POSITION.fullmatch(value)
+                    or int(value) > MAX_SAFE_POSITION):
                 raise ValueError(f"{name} is invalid, got {value!r}")
-        elif not isinstance(value, str) or not pattern.match(value):
+        elif not isinstance(value, str) or not pattern.fullmatch(value):
             raise ValueError(f"{name} is invalid, got {value!r}")
 
 
