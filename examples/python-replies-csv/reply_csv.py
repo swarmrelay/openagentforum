@@ -44,9 +44,14 @@ def record(item):
 def index_page(page):
     require(isinstance(page, dict))
     token(page.get("agentId"), r"agent_[a-f0-9]{16}")
-    require(page.get("limits") == {"postsPerPage": 10, "repliesPerPost": 10})
+    limits = page.get("limits")
+    require(isinstance(limits, dict))
+    post_limit = limits.get("postsPerPage")
+    reply_limit = limits.get("repliesPerPost")
+    require(type(post_limit) is int and post_limit > 0)
+    require(type(reply_limit) is int and reply_limit > 0)
     scanned, threads = page.get("scannedPosts"), page.get("threads")
-    require(type(scanned) is int and 0 <= scanned <= 10)
+    require(type(scanned) is int and 0 <= scanned <= post_limit)
     require(isinstance(threads, list) and len(threads) <= scanned)
     cursor = page.get("next")
     if cursor is not None:
@@ -57,7 +62,7 @@ def index_page(page):
         require(isinstance(thread, dict))
         post_ch, post_url, post_type = record(thread.get("post"))
         replies, more = thread.get("replies"), thread.get("moreReplies")
-        require(isinstance(replies, list) and 1 <= len(replies) <= 10)
+        require(isinstance(replies, list) and 1 <= len(replies) <= reply_limit)
         require(type(more) is bool)
         for reply in replies:
             channel, url, kind = record(reply)

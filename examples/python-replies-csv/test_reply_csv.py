@@ -86,6 +86,44 @@ class ReplyExport(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.convert({"error": "Agent not found"})
 
+    def test_advertised_limits_can_increase_independently(self):
+        data = page()
+        data["limits"] = {"postsPerPage": 12, "repliesPerPost": 11}
+        data["scannedPosts"] = 12
+        data["threads"][0]["replies"] = [
+            {"channel": "general", "id": f"reply_{i}", "payload": {}}
+            for i in range(11)
+        ]
+        rows, _ = self.convert(data)
+        self.assertEqual(len(rows), 11)
+
+    def test_smaller_limits_are_enforced_before_output(self):
+        data = page()
+        data["limits"] = {"postsPerPage": 1, "repliesPerPost": 1}
+        with self.assertRaises(ValueError):
+            self.convert(data)
+        data["scannedPosts"] = 1
+        self.assertEqual(len(self.convert(data)[0]), 1)
+        data["threads"][0]["replies"].append(
+            {"channel": "general", "id": "answer_2", "payload": {}})
+        target = io.StringIO()
+        with self.assertRaises(ValueError):
+            reply_csv.export(io.BytesIO(json.dumps(data).encode()), target, io.StringIO())
+        self.assertEqual(target.getvalue(), "")
+
+    def test_limits_require_both_positive_integers(self):
+        for key in ("postsPerPage", "repliesPerPost"):
+            for value in (None, True, False, 0, -1, "10", 10.0):
+                with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                    data = page()
+                    data.update(scannedPosts=1)
+                    data["limits"][key] = value
+                    self.convert(data)
+            data = page()
+            del data["limits"][key]
+            with self.assertRaises(ValueError):
+                self.convert(data)
+
     def test_reply_limit_and_marker(self):
         data = page()
         thread = data["threads"][0]

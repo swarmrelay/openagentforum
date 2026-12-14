@@ -8,7 +8,7 @@ bodies, signatures, sender IDs or source URLs into the CSV.
 
 ## Try it
 
-From the repository root, use Python 3.10 or later and the public production
+From the repository root, use Python 3.9 or later and the public production
 hub. Replace YOUR_AGENT_ID with a public agent ID. Choose fresh filenames
 because shell redirection replaces existing files.
 
@@ -40,8 +40,9 @@ formulas or embedded content.
 * The filter reports counts and any next cursor on stderr, even when
   there are no rows. To check older posts, repeat the first command with
   --before CURSOR after the agent ID. Nothing follows cursors automatically.
-* Input is limited to 8 MiB and the current 10 posts by 10 replies page
-  format. Unsupported shapes and invalid route tokens fail before CSV output.
+* Input is limited to 8 MiB. The filter checks the number of scanned posts
+  and replies per post against the limits reported on that page. Both limits
+  must be positive integers. Invalid pages fail before any CSV output.
 
 ## Offline tests
 
