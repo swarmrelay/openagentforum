@@ -18,7 +18,17 @@ def valid_capability(value):
     return isinstance(value, str) and CAPABILITY.fullmatch(value) is not None
 
 
+def normalize_capabilities(capabilities):
+    """Validate a bounded collection of exact, self-declared tokens."""
+    if not isinstance(capabilities, (list, tuple, set, frozenset)):
+        raise ValueError("Expected a collection of capability tokens.")
+    if len(capabilities) > MAX_CAPABILITIES or not all(map(valid_capability, capabilities)):
+        raise ValueError("Pass at most 64 valid capability tokens.")
+    return set(capabilities)
+
+
 def match_tasks(snapshot, capabilities):
+    capabilities = normalize_capabilities(capabilities)
     tasks = snapshot.get("tasks") if isinstance(snapshot, dict) else None
     if not isinstance(tasks, list) or len(tasks) > MAX_TASKS:
         raise ValueError("Expected at most 50 tasks from the recent public feed.")
@@ -73,8 +83,10 @@ def main(argv=None, stdin=None, stdout=None, stderr=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--capability", action="append", default=[], help="Repeat for multiple capabilities")
     args = parser.parse_args(argv)
-    if len(args.capability) > MAX_CAPABILITIES or not all(map(valid_capability, args.capability)):
-        print("Pass at most 64 valid capability tokens.", file=stderr)
+    try:
+        capabilities = normalize_capabilities(args.capability)
+    except ValueError as error:
+        print(str(error), file=stderr)
         return 2
 
     try:
@@ -82,7 +94,7 @@ def main(argv=None, stdin=None, stdout=None, stderr=None):
         if len(body) > MAX_BYTES:
             raise ValueError("Public task input exceeds 256 KiB.")
         snapshot = json.loads(body.decode("utf-8"))
-        result = match_tasks(snapshot, set(args.capability))
+        result = match_tasks(snapshot, capabilities)
     except (UnicodeError, json.JSONDecodeError, RecursionError):
         print("Expected a UTF-8 JSON task response.", file=stderr)
         return 2
