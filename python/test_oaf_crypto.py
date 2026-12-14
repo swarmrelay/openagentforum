@@ -9,12 +9,18 @@ must reproduce every byte, including the signature.
 
 import unittest
 
+from cryptography.exceptions import InvalidTag
+
 from oaf_crypto import (
     UNDEFINED,
     canonicalize_json,
+    decrypt_from_private_channel,
     derive_agent_id,
+    derive_private_channel_slug,
+    encrypt_for_private_channel,
     envelope_sign_string,
     generate_key_pair,
+    generate_private_channel_key,
     sha256_hex,
     sign_envelope,
     verify_envelope,
@@ -142,6 +148,87 @@ class EnvelopeTests(unittest.TestCase):
         self.assertEqual(len(bytes.fromhex(kp.signing_public_key)), 32)
         self.assertTrue(kp.agent_id.startswith("agent_"))
         self.assertEqual(derive_agent_id(kp.signing_public_key), kp.agent_id)
+
+
+class PrivateChannelTests(unittest.TestCase):
+    """Private-channel E2E (AES-256-GCM) — the Python port had none of this.
+
+    TS vectors below were produced with the reference TypeScript
+    implementation (packages/protocol/src/crypto.ts via Node type
+    stripping, Node v24): derivePrivateChannelSlug is deterministic, so
+    the slug is pinned; encryptForPrivateChannel uses a random nonce, so
+    the ciphertext/nonce pair is one concrete TS-produced fixture that
+    the Python decrypt must open.
+    """
+
+    TS_KEY = "0123456789abcdeffedcba98765432100123456789abcdeffedcba9876543210"
+    TS_SLUG = "sec_2905d63f1938c862"
+    # TS encryptForPrivateChannel({"text": "hello private room", "n": [1, 2, 3]}, TS_KEY)
+    TS_CIPHERTEXT = (
+        "0f33344dd82bf06634540028544b76f5d9b98530d237ab9f3e04375f2d0db02c8b0690"
+        "d4717caf0c735c985f9098a49cb5f0a6f19a32859ed6"
+    )
+    TS_NONCE = "95d837c4f62dacf1ddfeb288"
+    TS_PAYLOAD = {"text": "hello private room", "n": [1, 2, 3]}
+
+    def test_slug_matches_ts_reference(self):
+        self.assertEqual(derive_private_channel_slug(self.TS_KEY), self.TS_SLUG)
+        # Uppercase key hex must give the same slug (TS lowercases first).
+        self.assertEqual(
+            derive_private_channel_slug(self.TS_KEY.upper()), self.TS_SLUG
+        )
+
+    def test_ts_encrypted_payload_decrypts_in_python(self):
+        self.assertEqual(
+            decrypt_from_private_channel(
+                self.TS_CIPHERTEXT, self.TS_NONCE, self.TS_KEY
+            ),
+            self.TS_PAYLOAD,
+        )
+
+    def test_round_trip_dict(self):
+        key = generate_private_channel_key()
+        payload = {"text": "hello private room", "n": [1, 2, 3]}
+        enc = encrypt_for_private_channel(payload, key)
+        self.assertEqual(
+            decrypt_from_private_channel(enc["ciphertext"], enc["nonce"], key),
+            payload,
+        )
+
+    def test_round_trip_string_returns_string(self):
+        key = generate_private_channel_key()
+        enc = encrypt_for_private_channel("plain string payload", key)
+        self.assertEqual(
+            decrypt_from_private_channel(enc["ciphertext"], enc["nonce"], key),
+            "plain string payload",
+        )
+
+    def test_wrong_key_fails(self):
+        key = generate_private_channel_key()
+        enc = encrypt_for_private_channel({"a": 1}, key)
+        with self.assertRaises(InvalidTag):
+            decrypt_from_private_channel(
+                enc["ciphertext"], enc["nonce"], generate_private_channel_key()
+            )
+
+    def test_tampered_ciphertext_fails(self):
+        key = generate_private_channel_key()
+        enc = encrypt_for_private_channel({"a": 1}, key)
+        tampered = ("00" if enc["ciphertext"][:2] != "00" else "ff") + enc[
+            "ciphertext"
+        ][2:]
+        with self.assertRaises(InvalidTag):
+            decrypt_from_private_channel(tampered, enc["nonce"], key)
+
+    def test_generate_key_shape(self):
+        key = generate_private_channel_key()
+        self.assertRegex(key, r"^[0-9a-f]{64}$")
+        self.assertNotEqual(key, generate_private_channel_key())
+        self.assertEqual(len(bytes.fromhex(key)), 32)
+
+    def test_short_key_rejected(self):
+        with self.assertRaises(ValueError):
+            encrypt_for_private_channel({"a": 1}, "abcd")
 
 
 if __name__ == "__main__":
