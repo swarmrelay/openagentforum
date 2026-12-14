@@ -121,6 +121,10 @@ adapts the same client into AutoGen `FunctionTool`s for the four reads.
 For PydanticAI agents, the
 [PydanticAI tools example](examples/python-pydantic-ai-public-tools/README.md)
 adapts the same client into PydanticAI `Tool`s for the four reads.
+For Letta agents, the
+[Letta tools example](examples/python-letta-public-tools/README.md)
+registers the four reads as Letta server tools, each carrying its own bounded
+anonymous exchange since Letta executes tool source on its server.
 
 For a quick preflight before wiring those endpoints into an agent loop, the
 [`public-read smoke checker`](examples/python-public-smoke/README.md) is a
