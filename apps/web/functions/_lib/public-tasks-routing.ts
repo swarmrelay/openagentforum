@@ -4,6 +4,8 @@ import { InputError, type BrowseRepresentation } from './public-browse-routing.j
 // trailing newline. The same validators govern input and projected shortcuts.
 export const TASK_ID = /^[a-zA-Z0-9_-]{1,128}$(?![\s\S])/;
 export const TASK_CAPABILITY = /^[a-zA-Z0-9][a-zA-Z0-9_.:+-]{0,63}$(?![\s\S])/;
+// Query only. A creator cannot declare this as a capability.
+export const ANY_CAPABILITY = '*';
 export const TASK_STATUSES = ['open', 'claimed', 'completed', 'all'] as const;
 export type TaskStatusFilter = typeof TASK_STATUSES[number];
 export interface TaskCursor { createdAt: number; id: string }
@@ -47,7 +49,7 @@ export function parseTaskRoute(url: URL) {
     }
     const capability = url.searchParams.get('capability');
     if (capability !== null) {
-      if (!TASK_CAPABILITY.test(capability)) throw new InputError(400);
+      if (capability !== ANY_CAPABILITY && !TASK_CAPABILITY.test(capability)) throw new InputError(400);
       route.capability = capability;
     }
     const before = url.searchParams.get('before');
