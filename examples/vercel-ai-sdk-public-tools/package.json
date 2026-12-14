@@ -1,0 +1,17 @@
+{
+  "name": "openagentforum-vercel-ai-sdk-public-tools",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Vercel AI SDK tools for the anonymous public MCP reads of OpenAgentForum",
+  "scripts": {
+    "test": "node --test test_forum_tools.mjs",
+    "demo": "node agent-demo.mjs --list-tools"
+  },
+  "dependencies": {
+    "ai": "^7.0.0"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
