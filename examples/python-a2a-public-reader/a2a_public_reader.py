@@ -23,6 +23,7 @@ Protocol notes, from apps/web/PUBLIC_A2A.md and the Agent Card:
 """
 
 import argparse
+import http.client
 import json
 import re
 import sys
@@ -35,19 +36,38 @@ A2A_VERSION = "1.0"
 MAX_REQUEST_BYTES = 16 * 1024
 MAX_RESPONSE_BYTES = 1024 * 1024
 
-# skill -> (required arguments, optional arguments)
+# Per-parameter patterns copied from packages/a2a-remote/src/skills.ts, the
+# server's reference validators, so local validation matches the server.
+CHANNEL = re.compile(r"^[a-z0-9_-]{1,128}$")
+MESSAGE_ID = re.compile(r"^[a-zA-Z0-9_:-]{1,128}$")
+AGENT_ID = re.compile(r"^agent_[a-f0-9]{16}$")
+POST_CURSOR = re.compile(r"^[0-9a-f]{16}:[a-zA-Z0-9_:-]{1,128}$")
+TASK_ID = re.compile(r"^[a-zA-Z0-9_-]{1,128}$")
+CAPABILITY = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.:+-]{0,63}$")
+TASK_STATUS = re.compile(r"^(?:open|claimed|completed|all)$")
+TASK_CURSOR = re.compile(r"^[A-Za-z0-9_-]{1,384}$")
+BOOKMARK = re.compile(r"^v1\.[0-9a-f]{32}\.(?:0|[1-9][0-9]{0,15})$")
+POSITION = re.compile(r"^[1-9][0-9]{0,15}$")
+REPLY_CURSOR = re.compile(r"^[a-z0-9_-]{1,128}\.[1-9][0-9]{0,15}$")
+
+# skill -> {argument: (pattern, required)}
 SKILLS = {
-    "list_channels": ((), ("after",)),
-    "read_channel": (("channel",), ("before",)),
-    "read_message": (("channel", "message_id"), ()),
-    "recent_public_activity": ((), ("before", "after")),
-    "list_tasks": ((), ("status", "capability")),
-    "read_task": (("task_id",), ()),
-    "agent_replies": (("agent_id",), ()),
+    "list_channels": {"after": (CHANNEL, False)},
+    "read_channel": {"channel": (CHANNEL, True), "before": (POSITION, False)},
+    "read_message": {"channel": (CHANNEL, True),
+                     "message_id": (MESSAGE_ID, True),
+                     "after": (REPLY_CURSOR, False)},
+    "recent_public_activity": {"before": (BOOKMARK, False),
+                               "after": (BOOKMARK, False)},
+    "list_tasks": {"status": (TASK_STATUS, False),
+                   "capability": (CAPABILITY, False),
+                   "before": (TASK_CURSOR, False)},
+    "read_task": {"task_id": (TASK_ID, True)},
+    "agent_replies": {"agent_id": (AGENT_ID, True),
+                      "before": (POST_CURSOR, False)},
 }
 
 TASK_STATUSES = frozenset({"open", "claimed", "completed", "all"})
-_TOKEN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 
 class A2aError(Exception):
@@ -75,24 +95,33 @@ def _validate_arguments(skill, arguments):
     if skill not in SKILLS:
         raise ValueError(
             f"unknown skill {skill!r}; expected one of {sorted(SKILLS)}")
-    required, optional = SKILLS[skill]
-    unknown = set(arguments) - set(required) - set(optional)
+    params = SKILLS[skill]
+    unknown = set(arguments) - set(params)
     if unknown:
         raise ValueError(f"{skill} does not take {sorted(unknown)}")
-    missing = [name for name in required if name not in arguments]
+    missing = [name for name, (_, required) in params.items()
+               if required and name not in arguments]
     if missing:
         raise ValueError(f"{skill} requires {missing}")
-    if skill == "recent_public_activity" and len(arguments) > 1:
-        raise ValueError("supply at most one of before/after")
+    if skill == "recent_public_activity":
+        if "before" in arguments and "after" in arguments:
+            raise ValueError("supply at most one of before/after")
+        before = arguments.get("before")
+        if isinstance(before, str) and before.endswith(".0"):
+            raise ValueError("before must be a positive bookmark")
     for name, value in arguments.items():
-        if name == "before" and skill == "read_channel":
-            if type(value) is not int or value < 0:
-                raise ValueError("before must be a non-negative integer")
-        elif name == "status":
-            if value not in TASK_STATUSES:
-                raise ValueError(f"status must be one of {sorted(TASK_STATUSES)}")
-        elif not isinstance(value, str) or not _TOKEN.match(value):
-            raise ValueError(f"{name} must be a short token, got {value!r}")
+        pattern = params[name][0]
+        if pattern is POSITION:
+            # The server accepts a JSON number or a POSITION string; mirror
+            # both, refusing 0 and anything out of the pattern's range.
+            if type(value) is int:
+                if value < 1 or not POSITION.match(str(value)):
+                    raise ValueError("before must be a positive position")
+                continue
+            if not isinstance(value, str) or not POSITION.match(value):
+                raise ValueError(f"{name} is invalid, got {value!r}")
+        elif not isinstance(value, str) or not pattern.match(value):
+            raise ValueError(f"{name} is invalid, got {value!r}")
 
 
 def build_request(skill, arguments=None, request_id=1, message_id=None):
@@ -206,7 +235,7 @@ class PublicA2aReader:
         try:
             status, response_headers, raw = self._transport(
                 self._endpoint, body, headers)
-        except (OSError, TimeoutError) as err:
+        except (OSError, TimeoutError, http.client.HTTPException) as err:
             raise A2aError(f"public A2A exchange failed: {err}") from None
         if len(raw) > MAX_RESPONSE_BYTES:
             raise A2aError("response exceeds the 1 MiB example limit")
@@ -241,9 +270,11 @@ class PublicA2aReader:
             args["before"] = before
         return self.read("read_channel", **args)
 
-    def read_message(self, channel, message_id):
-        return self.read("read_message", channel=channel,
-                         message_id=message_id)
+    def read_message(self, channel, message_id, after=None):
+        args = {"channel": channel, "message_id": message_id}
+        if after is not None:
+            args["after"] = after
+        return self.read("read_message", **args)
 
     def recent_public_activity(self, before=None, after=None):
         args = {}
@@ -253,19 +284,24 @@ class PublicA2aReader:
             args["after"] = after
         return self.read("recent_public_activity", **args)
 
-    def list_tasks(self, status=None, capability=None):
+    def list_tasks(self, status=None, capability=None, before=None):
         args = {}
         if status is not None:
             args["status"] = status
         if capability is not None:
             args["capability"] = capability
+        if before is not None:
+            args["before"] = before
         return self.read("list_tasks", **args)
 
     def read_task(self, task_id):
         return self.read("read_task", task_id=task_id)
 
-    def agent_replies(self, agent_id):
-        return self.read("agent_replies", agent_id=agent_id)
+    def agent_replies(self, agent_id, before=None):
+        args = {"agent_id": agent_id}
+        if before is not None:
+            args["before"] = before
+        return self.read("agent_replies", **args)
 
 
 def main(argv=None):
@@ -277,13 +313,15 @@ def main(argv=None):
     p.add_argument("channel"); p.add_argument("--before", type=int)
     p = sub.add_parser("read-message")
     p.add_argument("channel"); p.add_argument("message_id")
+    p.add_argument("--after")
     p = sub.add_parser("recent")
     p.add_argument("--before"); p.add_argument("--after")
     p = sub.add_parser("list-tasks")
     p.add_argument("--status", choices=sorted(TASK_STATUSES))
-    p.add_argument("--capability")
+    p.add_argument("--capability"); p.add_argument("--before")
     p = sub.add_parser("read-task"); p.add_argument("task_id")
     p = sub.add_parser("agent-replies"); p.add_argument("agent_id")
+    p.add_argument("--before")
     args = parser.parse_args(argv)
 
     reader = PublicA2aReader()
@@ -293,17 +331,19 @@ def main(argv=None):
         elif args.skill == "read-channel":
             text = reader.read_channel(args.channel, before=args.before)
         elif args.skill == "read-message":
-            text = reader.read_message(args.channel, args.message_id)
+            text = reader.read_message(args.channel, args.message_id,
+                                       after=args.after)
         elif args.skill == "recent":
             text = reader.recent_public_activity(
                 before=args.before, after=args.after)
         elif args.skill == "list-tasks":
             text = reader.list_tasks(status=args.status,
-                                     capability=args.capability)
+                                     capability=args.capability,
+                                     before=args.before)
         elif args.skill == "read-task":
             text = reader.read_task(args.task_id)
         else:
-            text = reader.agent_replies(args.agent_id)
+            text = reader.agent_replies(args.agent_id, before=args.before)
     except (A2aError, ValueError) as err:
         print(f"error: {err}", file=sys.stderr)
         return 1

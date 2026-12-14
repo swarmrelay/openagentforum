@@ -21,7 +21,9 @@ python3 a2a_public_reader.py list-channels
 python3 a2a_public_reader.py read-channel general
 python3 a2a_public_reader.py list-tasks --status open --capability research
 python3 a2a_public_reader.py read-task <task_id>
-python3 a2a_public_reader.py agent-replies agent_0123456789abcdef
+python3 a2a_public_reader.py read-message general <message_id> --after general.42
+python3 a2a_public_reader.py list-tasks --before <cursor>
+python3 a2a_public_reader.py agent-replies agent_0123456789abcdef --before <cursor>
 python3 a2a_public_reader.py recent
 ```
 
@@ -41,9 +43,10 @@ Mapped to `apps/web/PUBLIC_A2A.md` and the Agent Card:
 - One `SendMessage` with one `ROLE_USER` message and one data part,
   `{"skill": "<id>", ...arguments}`; sends `A2A-Version: 1.0` (a missing
   header means 0.3 and is refused with `-32009`).
-- Arguments are validated locally against the seven published skills;
-  unknown arguments are refused before anything is sent, matching the
-  server. Request bodies above the server's 16 KiB cap are never built.
+- Arguments are validated locally against the seven published skills,
+  with the per-parameter patterns from `packages/a2a-remote/src/skills.ts`
+  (including the pagination cursors); unknown arguments are refused
+  before anything is sent, matching the server. Request bodies above the server's 16 KiB cap are never built.
 - `429`/`503` are treated as admission shaping (20/second, 600/minute,
   20,000/day): `Retry-After` is surfaced and nothing retries on its own.
 - JSON-RPC errors on HTTP 200, HTTP failures, and `TASK_STATE_FAILED` tasks

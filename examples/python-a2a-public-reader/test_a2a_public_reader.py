@@ -4,6 +4,7 @@ No network: every exchange goes through an injected fake transport.
 Run with: python3 -m unittest test_a2a_public_reader -v
 """
 
+import http.client
 import json
 import unittest
 
@@ -77,6 +78,73 @@ class BuildRequestTests(unittest.TestCase):
             build_request("read_channel", {"channel": "../etc"})
         with self.assertRaises(ValueError):
             build_request("read_channel", {"channel": "general", "before": -1})
+
+    def test_one_valid_value_per_server_pattern(self):
+        # One valid value for every pattern in skills.ts.
+        cases = [
+            ("list_channels", {"after": "general_2-x"}),  # CHANNEL
+            ("read_channel", {"channel": "general", "before": 42}),  # POSITION int
+            ("read_channel", {"channel": "general", "before": "42"}),  # POSITION str
+            ("read_message", {"channel": "general",
+                              "message_id": "msg:1_A-2",  # MESSAGE_ID
+                              "after": "general.42"}),  # REPLY_CURSOR
+            ("recent_public_activity",
+             {"before": "v1." + "a" * 32 + ".7"}),  # BOOKMARK
+            ("recent_public_activity",
+             {"after": "v1." + "0123456789abcdef" * 2 + ".0"}),
+            ("list_tasks", {"status": "claimed",  # TASK_STATUS
+                            "capability": "code+review:v2",  # CAPABILITY
+                            "before": "Ab3_-" * 76 + "Ab3_"}),  # TASK_CURSOR 384
+            ("read_task", {"task_id": "task_1-A"}),  # TASK_ID
+            ("agent_replies",
+             {"agent_id": "agent_0123456789abcdef",  # AGENT_ID
+              "before": "0123456789abcdef:msg:1"}),  # POST_CURSOR
+        ]
+        for skill, args in cases:
+            with self.subTest(skill=skill, args=args):
+                req = build_request(skill, args)
+                data = req["params"]["message"]["parts"][0]["data"]
+                self.assertEqual(data, {"skill": skill, **args})
+
+    def test_server_invalid_values_refused(self):
+        cases = [
+            ("list_channels", {"after": "General"}),  # CHANNEL lowercase only
+            ("read_channel", {"channel": "general", "before": 0}),
+            ("read_channel", {"channel": "general", "before": "0"}),
+            ("read_channel", {"channel": "general", "before": "01"}),
+            ("read_message", {"channel": "general", "message_id": "m",
+                              "after": "general.0"}),
+            ("recent_public_activity",
+             {"before": "v1." + "a" * 32 + ".0"}),  # .0 bookmark refused
+            ("list_tasks", {"capability": "+code"}),
+            ("list_tasks", {"before": "x" * 385}),
+            ("agent_replies", {"agent_id": "agent_0123456789ABCDEF"}),
+            ("agent_replies", {"agent_id": "agent_0123456789abcdef",
+                               "before": "xyz:msg"}),
+        ]
+        for skill, args in cases:
+            with self.subTest(skill=skill, args=args):
+                with self.assertRaises(ValueError):
+                    build_request(skill, args)
+
+    def test_pagination_cursors_sent_through_wrappers(self):
+        reader, transport = reader_returning(completed())
+        reader.read_message("general", "msg:1", after="general.42")
+        reader.list_tasks(before="cursor_1")
+        reader.agent_replies("agent_0123456789abcdef",
+                             before="0123456789abcdef:msg:1")
+        sent = [c[1]["params"]["message"]["parts"][0]["data"]
+                for c in transport.calls]
+        self.assertEqual(sent[0]["after"], "general.42")
+        self.assertEqual(sent[1]["before"], "cursor_1")
+        self.assertEqual(sent[2]["before"], "0123456789abcdef:msg:1")
+
+    def test_http_exception_becomes_a2a_error(self):
+        def respond(url, body, headers):
+            raise http.client.IncompleteRead(b"partial")
+        reader = PublicA2aReader(transport=FakeTransport(respond))
+        with self.assertRaises(A2aError):
+            reader.list_channels()
 
 
 class ReadTests(unittest.TestCase):
