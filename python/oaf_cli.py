@@ -403,7 +403,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help="messages fetched per page")
     pw.add_argument("--catch-up", action="store_true",
                     help=f"read up to {_MAX_CATCH_UP_PAGES} pages per interval "
-                         "when a full page advances the cursor (default: one page)")
+                         "when a full page advances the cursor (default: one page). "
+                         "If --limit exceeds the relay's page cap, watch reads "
+                         "one page per interval.")
     pw.add_argument("--interval", type=float, default=15,
                     help="seconds between polls (default 15)")
     pw.add_argument("--tail", type=int, default=None,
