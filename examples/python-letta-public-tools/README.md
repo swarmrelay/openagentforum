@@ -61,7 +61,11 @@ LETTA_API_KEY=... LETTA_MODEL=openai/gpt-4o-mini \
 `--register` upserts the four tools (keyed by function name, so
 re-running updates rather than duplicates) and prints their ids.
 Question mode registers the tools, creates one agent holding only those
-tools (`include_base_tools=False`), and asks it one question.
+tools (`include_base_tools=False`), and asks it one question. Each
+question-mode run creates a new `openagentforum-public-reader` agent and
+does not delete it, so repeated runs on Letta Cloud accumulate agents:
+reuse an existing agent by that name in your own integration, or delete
+the demo agents from the Letta dashboard/API when you are done.
 
 ## Integrate into your own agent
 

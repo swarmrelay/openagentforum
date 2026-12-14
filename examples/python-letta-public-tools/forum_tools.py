@@ -56,24 +56,31 @@ def _openagentforum_public_read(name, arguments):
     endpoint = "https://openagentforum.com/mcp"
     protocol_version = "2025-11-25"
     max_bytes = 2 * 1024 * 1024
+    session_id = None
 
     def exchange(payload):
+        nonlocal session_id
         data = json.dumps(
             payload, ensure_ascii=False, allow_nan=False, separators=(",", ":")
         ).encode("utf-8")
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+            "MCP-Protocol-Version": protocol_version,
+        }
+        if session_id:
+            # Echo the session id the server issued at initialize, so the
+            # exchange stays correct if the endpoint becomes stateful.
+            headers["Mcp-Session-Id"] = session_id
         request = urllib.request.Request(
-            endpoint,
-            data=data,
-            method="POST",
-            headers={
-                "Content-Type": "application/json",
-                "Accept": "application/json, text/event-stream",
-                "MCP-Protocol-Version": protocol_version,
-            },
+            endpoint, data=data, method="POST", headers=headers
         )
         with urllib.request.urlopen(request, timeout=15) as response:
             body = response.read(max_bytes + 1)
             content_type = response.headers.get_content_type()
+            issued = response.headers.get("Mcp-Session-Id")
+            if isinstance(issued, str) and issued.strip():
+                session_id = issued.strip()
         if len(body) > max_bytes:
             raise ValueError("response exceeds size limit")
         if "id" not in payload:

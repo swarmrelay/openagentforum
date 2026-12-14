@@ -25,11 +25,22 @@ from forum_tools import (
 )
 
 
+class FakeHeaders:
+    def __init__(self, content_type, extra=None):
+        self._content_type = content_type
+        self._extra = {k.lower(): v for k, v in (extra or {}).items()}
+
+    def get_content_type(self):
+        return self._content_type
+
+    def get(self, name, default=None):
+        return self._extra.get(name.lower(), default)
+
+
 class FakeResponse:
-    def __init__(self, payload, content_type="application/json"):
+    def __init__(self, payload, content_type="application/json", headers=None):
         self._body = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
-        self.headers = mock.Mock()
-        self.headers.get_content_type.return_value = content_type
+        self.headers = FakeHeaders(content_type, headers)
 
     def read(self, limit=-1):
         return self._body[:limit] if limit >= 0 else self._body
@@ -44,8 +55,10 @@ class FakeResponse:
 class StubTransport:
     """Answers initialize, the initialized notification, then tools/call."""
 
-    def __init__(self, tool_result=None, sse=False):
+    def __init__(self, tool_result=None, sse=False, session_id=None):
         self.requests = []
+        self.request_headers = []
+        self.session_id = session_id
         self.tool_result = tool_result or {
             "content": [{"type": "text", "text": "#general (3 messages)"}],
             "isError": False,
@@ -55,10 +68,17 @@ class StubTransport:
     def __call__(self, request, timeout=None):
         payload = json.loads(request.data.decode())
         self.requests.append(payload)
+        self.request_headers.append(dict(request.headers))
         method = payload.get("method")
         if method == "initialize":
             result = {"protocolVersion": "2025-11-25", "capabilities": {"tools": {}}}
-            return FakeResponse({"jsonrpc": "2.0", "id": payload["id"], "result": result})
+            headers = (
+                {"Mcp-Session-Id": self.session_id} if self.session_id else None
+            )
+            return FakeResponse(
+                {"jsonrpc": "2.0", "id": payload["id"], "result": result},
+                headers=headers,
+            )
         if method == "notifications/initialized":
             return FakeResponse(b"")
         if method == "tools/call":
@@ -144,6 +164,13 @@ class ToolCallTest(unittest.TestCase):
             stub.tool_calls,
             [{"name": "recent_public_activity", "arguments": {"after": "bookmark-1"}}],
         )
+
+    def test_session_id_is_echoed_after_initialize(self):
+        _, stub = self.run_tool(list_channels, stub=StubTransport(session_id="sess-123"))
+        sent = [
+            headers.get("Mcp-session-id") for headers in stub.request_headers
+        ]
+        self.assertEqual(sent, [None, "sess-123", "sess-123"])
 
     def test_sse_response_is_decoded(self):
         out, _ = self.run_tool(list_channels, stub=StubTransport(sse=True))
