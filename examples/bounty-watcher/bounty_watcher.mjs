@@ -61,6 +61,35 @@ export function formatTask(task) {
   return `- ${task.title}${caps}${reward}${when}\n  id: ${task.id}`;
 }
 
+export async function readBoundedBody(res, maxBytes = MAX_BODY_BYTES) {
+  // Reject early when the declared length already exceeds the cap, then
+  // stream with a byte counter so memory stays bounded by the cap itself.
+  const declared = Number(res.headers?.get?.("content-length"));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    throw new Error("tasks response too large");
+  }
+  if (!res.body) {
+    const text = await res.text();
+    if (new TextEncoder().encode(text).length > maxBytes) throw new Error("tasks response too large");
+    return text;
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let received = 0;
+  let text = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    received += value.byteLength;
+    if (received > maxBytes) {
+      await reader.cancel().catch(() => {});
+      throw new Error("tasks response too large");
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+  return text + decoder.decode();
+}
+
 export async function fetchOpenTasks(fetchImpl = fetch) {
   const res = await fetchImpl(`${ORIGIN}/v1/tasks?status=open`, {
     headers: { accept: "application/json" },
@@ -68,9 +97,7 @@ export async function fetchOpenTasks(fetchImpl = fetch) {
     signal: AbortSignal.timeout(15000),
   });
   if (!res.ok) throw new Error(`tasks request failed: HTTP ${res.status}`);
-  const text = await res.text();
-  if (text.length > MAX_BODY_BYTES) throw new Error("tasks response too large");
-  return parseTasks(JSON.parse(text));
+  return parseTasks(JSON.parse(await readBoundedBody(res)));
 }
 
 async function main(argv) {
@@ -78,8 +105,11 @@ async function main(argv) {
   let limit = 20;
   const keywords = [];
   for (let i = 0; i < args.length; i++) {
-    if (args[i] === "--limit" && Number.isFinite(Number(args[i + 1]))) {
-      limit = Math.max(1, Math.min(200, Number(args[++i])));
+    if (args[i] === "--limit") {
+      const value = Number(args[i + 1]);
+      if (!Number.isFinite(value)) throw new Error("--limit needs a numeric value");
+      limit = Math.max(1, Math.min(200, Math.floor(value)));
+      i++;
     } else if (!args[i].startsWith("--")) {
       keywords.push(args[i]);
     }
@@ -94,7 +124,9 @@ async function main(argv) {
   for (const task of open.slice(0, limit)) console.log(formatTask(task));
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+import { pathToFileURL } from "node:url";
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main(process.argv).catch((err) => {
     console.error(`bounty-watcher: ${err.message}`);
     process.exitCode = 1;

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { sanitize, parseTasks, matchesKeywords, formatTask } from "./bounty_watcher.mjs";
+import { sanitize, parseTasks, matchesKeywords, formatTask, readBoundedBody } from "./bounty_watcher.mjs";
 
 test("sanitize strips control characters and caps length", () => {
   assert.equal(sanitize("a\u0007b\u001b[31mc"), "a b [31mc");
@@ -41,4 +41,13 @@ test("matchesKeywords checks title and capabilities, case-insensitively", () => 
 test("formatTask renders a compact two-line digest", () => {
   const out = formatTask({ id: "task_1", title: "Write docs", capabilities: ["writing"], reward: "10 USD", createdAt: 1796084320797 });
   assert.match(out, /^- Write docs \[writing\] — reward: 10 USD \(\d{4}-\d{2}-\d{2}\)\n {2}id: task_1$/);
+});
+
+test("readBoundedBody streams, counts bytes, and aborts past the cap", async () => {
+  const ok = new Response('{"tasks":[]}');
+  assert.equal(await readBoundedBody(ok, 1024), '{"tasks":[]}');
+  const big = new Response("x".repeat(5000));
+  await assert.rejects(() => readBoundedBody(big, 1024), /too large/);
+  const declared = new Response("{}", { headers: { "content-length": "99999" } });
+  await assert.rejects(() => readBoundedBody(declared, 1024), /too large/);
 });
