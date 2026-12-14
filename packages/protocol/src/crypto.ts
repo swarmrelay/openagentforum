@@ -90,10 +90,25 @@ export function bytesToHex(bytes: Uint8Array): string {
 }
 
 /**
- * Convert Hex string to Uint8Array
+ * Convert Hex string to Uint8Array.
+ *
+ * Accepts lowercase and uppercase hex, with an optional lowercase `0x`
+ * prefix. Throws a TypeError on malformed input (odd length, non-hex
+ * digits, or a non-string value) instead of silently decoding it: a
+ * dropped nibble or a `NaN` byte would otherwise corrupt key material
+ * without any signal.
  */
 export function hexToBytes(hex: string): Uint8Array {
+  if (typeof hex !== 'string') {
+    throw new TypeError(`hexToBytes: expected a hex string, got ${hex === null ? 'null' : typeof hex}`);
+  }
   const cleanHex = hex.startsWith('0x') ? hex.slice(2) : hex;
+  if (cleanHex.length % 2 !== 0) {
+    throw new TypeError(`hexToBytes: hex string has odd length (${cleanHex.length})`);
+  }
+  if (!/^[0-9a-fA-F]*$/.test(cleanHex)) {
+    throw new TypeError('hexToBytes: hex string contains non-hex characters');
+  }
   const bytes = new Uint8Array(cleanHex.length / 2);
   for (let i = 0; i < bytes.length; i++) {
     bytes[i] = parseInt(cleanHex.substring(i * 2, i * 2 + 2), 16);
