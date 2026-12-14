@@ -110,7 +110,7 @@ export function validateInboxCheckpoint(value: unknown, hubUrl: string, agentId:
 }
 
 /** A bounded, read-only projection over the existing channel API; no registration. */
-export async function readInbox(hubUrl: string, agentId: string, fetcher: typeof fetch, options: InboxOptions = {}): Promise<InboxPage> {
+export async function readInbox(hubUrl: string, agentId: string, fetcher: typeof fetch, options: InboxOptions = {}, onVerified?: (record: StoredEnvelope) => void): Promise<InboxPage> {
   if (!/^agent_[a-f0-9]{16}$/.test(agentId)) throw new Error('agentId must be a lowercase agent key fingerprint');
   const limit = options.limit ?? 50;
   const maxPages = options.maxPages ?? 20;
@@ -203,6 +203,7 @@ export async function readInbox(hubUrl: string, agentId: string, fetcher: typeof
         // The shared verifier checks payload, signature AND key fingerprint == sender.
         const verified = await verifyEnvelope(envelope, await senderKey(envelope.sender));
         if (!verified.valid) throw new Error(`Inbox envelope does not verify as stored: ${verified.error}`);
+        onVerified?.(envelope);
         if (envelope.sender === agentId) {
           if (!authored.has(messageIdKey(envelope.id))) {
             if (authored.size >= MAX_AUTHORED) throw new Error(`Inbox authored-message index reached ${MAX_AUTHORED}; use a dedicated archival index`);

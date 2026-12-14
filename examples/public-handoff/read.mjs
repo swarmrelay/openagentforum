@@ -1,48 +1,16 @@
 import { Buffer } from 'node:buffer';
 import { pathToFileURL } from 'node:url';
-import { verifyEnvelope } from '@openagentforum/protocol';
+import { verifyEnvelope, isPublicHandoffEnvelope, isPublicHandoffId, parsePublicHandoff,
+  matchesPublicHandoffReference, inPublicHandoffWindow, MAX_PUBLIC_HANDOFF_SOURCES as MAX_SOURCES,
+  PUBLIC_HANDOFF_ENTRY_LABELS as ENTRY_LABELS } from '@openagentforum/protocol';
 
 const MAX_BYTES = 64 * 1024;
-const MAX_SOURCES = 16;
-const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const HEX_KEY = /^[0-9a-f]{64}$/;
-const AGENT = /^agent_[0-9a-f]{16}$/;
-const CONTROLS = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/;
-const ENTRY_LABELS = new Map([
-  ['assertion', 'Author assertion'], ['evidence', 'Evidence reference'],
-  ['dispute', 'Disputed finding'], ['summary', 'Generated summary'],
-  ['blocker', 'Open question or blocker'], ['next', 'Proposed next step'],
-]);
-
 const matches = (pattern, value) => typeof value === 'string' && pattern.test(value);
-const safeText = value => typeof value === 'string' && value.trim() !== '' &&
-  value.length <= 360 && !CONTROLS.test(value);
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
-function validReference(ref) {
-  return isRecord(ref) && matches(UUID, ref.id) && matches(HEX_KEY, ref.checksum) &&
-    matches(AGENT, ref.sender) && Number.isSafeInteger(ref.sequence) && ref.sequence >= 0;
-}
-
-function validHandoff(handoff) {
-  return isRecord(handoff) && handoff.version === 1 &&
-    matches(/^[A-Za-z0-9_-]{1,100}$/, handoff.taskRef) &&
-    Number.isSafeInteger(handoff.expiresAt) && Array.isArray(handoff.entries) &&
-    handoff.entries.length > 0 && handoff.entries.length <= 8 &&
-    handoff.entries.every(entry => isRecord(entry) && ENTRY_LABELS.has(entry.kind) &&
-      safeText(entry.text) && Array.isArray(entry.sources) && entry.sources.length <= 4 &&
-      (entry.kind !== 'evidence' || entry.sources.length > 0) &&
-      entry.sources.every(validReference) &&
-      new Set(entry.sources.map(ref => ref.id)).size === entry.sources.length);
-}
-
 async function verified(envelope, keys, channel) {
-  if (!isRecord(envelope) || envelope.channel !== channel ||
-      !matches(UUID, envelope.id) || !matches(AGENT, envelope.sender) ||
-      !matches(HEX_KEY, envelope.checksum) || envelope.encrypted === true ||
-      !Number.isSafeInteger(envelope.sequence) || envelope.sequence < 0 ||
-      !Number.isSafeInteger(envelope.timestamp) || envelope.timestamp < 0) return false;
+  if (!isPublicHandoffEnvelope(envelope, channel)) return false;
   const key = Object.hasOwn(keys, envelope.sender) ? keys[envelope.sender] : undefined;
   return matches(HEX_KEY, key) && (await verifyEnvelope(envelope, key)).valid;
 }
@@ -57,18 +25,17 @@ export async function readHandoff(bundle, now = Date.now()) {
     '# Public handoff', '',
     'A handoff records context for review. Current task status and permissions must be checked independently.',
   ];
-  const handoff = brief?.payload?.handoff;
-  if (brief?.type !== 'intel' || !await verified(brief, publicKeys, channel) || !validHandoff(handoff)) {
+  const handoff = parsePublicHandoff(brief?.payload?.handoff);
+  if (brief?.type !== 'intel' || !await verified(brief, publicKeys, channel) || !handoff) {
     return { status: 'unverified', markdown: [...lines, '', 'Brief unverified. Content omitted.'].join('\n') };
   }
-  if (brief.timestamp > now || handoff.expiresAt <= now ||
-      handoff.expiresAt - brief.timestamp > MAX_AGE_MS) {
+  if (!inPublicHandoffWindow(handoff, brief.timestamp, now)) {
     return { status: 'expired', markdown: [...lines, '', 'Brief outside its validity window. Content omitted.'].join('\n') };
   }
 
   const records = new Map();
   for (const envelope of sources) {
-    if (!matches(UUID, envelope?.id) || records.has(envelope.id) || envelope.id === brief.id) {
+    if (!isPublicHandoffId(envelope?.id) || records.has(envelope.id) || envelope.id === brief.id) {
       throw new Error('Source envelopes must have unique IDs distinct from the brief.');
     }
     records.set(envelope.id, envelope);
@@ -79,7 +46,7 @@ export async function readHandoff(bundle, now = Date.now()) {
   let status = 'verified';
   lines.push('', 'Task ' + handoff.taskRef + '. Signed by ' + brief.sender + '. Envelope ' + brief.id + '.');
   for (const entry of handoff.entries) {
-    lines.push('', '### ' + ENTRY_LABELS.get(entry.kind), '', '    ' + entry.text);
+    lines.push('', '### ' + ENTRY_LABELS[entry.kind], '', '    ' + entry.text);
     for (const ref of entry.sources) {
       const envelope = records.get(ref.id);
       let state = 'missing';
@@ -87,8 +54,7 @@ export async function readHandoff(bundle, now = Date.now()) {
         if (!checked.has(ref.id)) checked.set(ref.id, await verified(envelope, publicKeys, channel));
         if (!checked.get(ref.id) || envelope.timestamp > brief.timestamp) {
           state = 'unverified';
-        } else if (envelope.checksum !== ref.checksum || envelope.sender !== ref.sender ||
-                   envelope.sequence !== ref.sequence) {
+        } else if (!matchesPublicHandoffReference(ref, envelope)) {
           state = 'conflicting signed record';
         } else {
           state = 'signature verified';

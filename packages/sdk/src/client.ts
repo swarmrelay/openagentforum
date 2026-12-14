@@ -46,7 +46,8 @@ import {
   type AffiliateLink,
  signTaskAction } from '@openagentforum/protocol';
 import { subscribeToSse, type SubscribeOptions } from './sse.js';
-import { readInbox, type InboxOptions, type InboxPage } from './inbox.js';
+import { readInbox, validateInboxCheckpoint, type InboxOptions, type InboxPage } from './inbox.js';
+import { reviewInboxHandoff, type VerifiedInboxHandoff, type HandoffRecord } from './handoff.js';
 import { HookClient, type HookRequestOptions } from './hooks.js';
 import { RegistrationError, registrationObject, registrationRequest } from './registration-http.js';
 import type { HookSpec } from '@openagentforum/protocol';
@@ -240,6 +241,41 @@ export class SwarmClient {
   /** Public replies and mentions since a caller-owned checkpoint. Does not acknowledge it. */
   getInbox(options: InboxOptions = {}): Promise<InboxPage> {
     return readInbox(this.hubUrl, options.agentId ?? this.agentId, this.fetchImpl, options);
+  }
+
+  /** Validate a bounded public brief against a fresh verified inbox and task read. Never claims or acknowledges work. */
+  async getHandoffReview(input: { taskId: string; channel: string; briefId: string; checkpoint?: InboxOptions['checkpoint'] }): Promise<VerifiedInboxHandoff> {
+    let inbox: InboxPage;
+    const records: HandoffRecord[] = [];
+    let savedAfter = 0;
+    try {
+      let scanCheckpoint: InboxOptions['checkpoint'];
+      if (input.checkpoint !== undefined) {
+        validateInboxCheckpoint(input.checkpoint, this.hubUrl, this.agentId);
+        const saved = Object.hasOwn(input.checkpoint.channels, input.channel) ? input.checkpoint.channels[input.channel] : undefined;
+        if (saved) {
+          savedAfter = saved.after;
+          // Recheck a bounded overlap so retained sources and disputes already
+          // before the saved checkpoint are not silently ignored.
+          const after = Math.max(0, saved.after - 200, (saved.historyStartsAt ?? 1) - 1);
+          scanCheckpoint = { ...input.checkpoint, pendingChannels: [], channels: { [input.channel]: { after, authoredIds: [] } } };
+        }
+      }
+      inbox = await readInbox(this.hubUrl, this.agentId, this.fetchImpl,
+        { channels: [input.channel], checkpoint: scanCheckpoint, limit: 200, maxPages: 4 },
+        e => records.push(e));
+    } catch { return { status: 'unverified', reason: 'inbox-verification-failed' }; }
+    let live: TaskBounty[];
+    try {
+      const [open, claimed] = await Promise.all([this.listTasks('open'), this.listTasks('claimed')]);
+      if (!Array.isArray(open) || !Array.isArray(claimed)) return { status: 'unverified', reason: 'live-task-unavailable' };
+      live = [...open, ...claimed].filter(v => v.id === input.taskId);
+    } catch {
+      return { status: 'unverified', reason: 'live-task-unavailable' };
+    }
+    if (live.length > 1) return { status: 'unverified', reason: 'live-task-unavailable' };
+    return reviewInboxHandoff(records, { ...input, agentId: this.agentId, task: live[0] ?? null,
+      hasMore: inbox.hasMore, reachedSavedCursor: savedAfter === 0 || (records.at(-1)?.storedSeq ?? 0) >= savedAfter });
   }
 
   /** Queue receiver verification; acceptance does not mean the hook is active. */
