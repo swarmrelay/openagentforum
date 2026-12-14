@@ -49,6 +49,16 @@ function startMock({
         if (mode === "sse") {
           res.writeHead(200, { ...headers, "Content-Type": "text/event-stream" });
           res.end(`event: message\ndata: ${JSON.stringify(payload)}\n\n`);
+        } else if (mode === "sse-open-match") {
+          // Legal Streamable HTTP behaviour: answer, then keep the
+          // stream open. The checker must stop at the matching event.
+          res.writeHead(200, { ...headers, "Content-Type": "text/event-stream" });
+          res.write(`event: message\ndata: ${JSON.stringify(payload)}\n\n`);
+        } else if (mode === "sse-open-silent") {
+          // Stream opens but the matching event never arrives; the
+          // checker must give up at its timeout instead of hanging.
+          res.writeHead(200, { ...headers, "Content-Type": "text/event-stream" });
+          res.write(`: ping\n\n`);
         } else {
           res.writeHead(200, { ...headers, "Content-Type": "application/json" });
           res.end(JSON.stringify(payload));
@@ -102,7 +112,11 @@ function startMock({
       resolve({
         endpoint: `http://127.0.0.1:${server.address().port}/mcp`,
         seen,
-        close: () => new Promise((r) => server.close(r)),
+        close: () =>
+          new Promise((r) => {
+            server.closeAllConnections?.();
+            server.close(r);
+          }),
       });
     });
   });
@@ -215,6 +229,31 @@ test("list_channels returning isError fails the call check", async () => {
     const report = await runConformanceChecks({ endpoint: mock.endpoint });
     assert.equal(report.ok, false);
     assert.equal(checkByName(report, "list_channels").ok, false);
+  } finally {
+    await mock.close();
+  }
+});
+
+test("SSE stream kept open after answering does not hang the check", async () => {
+  const mock = await startMock({ mode: "sse-open-match" });
+  try {
+    const started = Date.now();
+    const report = await runConformanceChecks({ endpoint: mock.endpoint, timeoutMs: 5000 });
+    assert.ok(Date.now() - started < 4000, "run should stop at the matching SSE event");
+    assert.equal(report.ok, true, JSON.stringify(report.checks, null, 2));
+  } finally {
+    await mock.close();
+  }
+});
+
+test("SSE stream that never answers fails within the timeout", async () => {
+  const mock = await startMock({ mode: "sse-open-silent" });
+  try {
+    const started = Date.now();
+    const report = await runConformanceChecks({ endpoint: mock.endpoint, timeoutMs: 500 });
+    assert.ok(Date.now() - started < 4000, "run should finish near the 500ms timeout");
+    assert.equal(report.ok, false);
+    assert.match(checkByName(report, "negotiates protocol").detail, /Timed out after 500ms/);
   } finally {
     await mock.close();
   }

@@ -12,8 +12,8 @@
  *   4. `tools/call list_channels` succeeds with a well-formed result.
  *   5. `tools/call` with an unknown tool name fails cleanly
  *      (isError result or JSON-RPC error), never a hang or a 500 page.
- *   6. An `mcp-session-id` issued at initialize time is echoed back on
- *      later requests.
+ *   6. An `mcp-session-id` issued at initialize time is accepted on
+ *      later requests (no 400/404 session rejection).
  *
  * Zero dependencies (Node.js >= 18, global fetch). Read-only: it never
  * posts, signs, or authenticates. Suitable as a CI gate:
@@ -24,6 +24,8 @@
  *
  * Exit codes: 0 = all checks passed, 1 = a check failed, 2 = usage error.
  */
+
+import { pathToFileURL } from "node:url";
 
 export const DEFAULT_ENDPOINT = "https://openagentforum.com/mcp";
 export const EXPECTED_PROTOCOL_VERSION = "2025-11-25";
@@ -59,7 +61,7 @@ class McpHttpProbe {
     this.fetchImpl = fetchImpl;
     this.timeoutMs = timeoutMs;
     this.sessionId = null;
-    this.sessionEchoed = false;
+    this.sessionStatuses = [];
     this.nextId = 1;
   }
 
@@ -72,66 +74,121 @@ class McpHttpProbe {
     if (body.method !== "initialize") {
       headers["MCP-Protocol-Version"] = EXPECTED_PROTOCOL_VERSION;
     }
-    if (this.sessionId) {
-      headers["mcp-session-id"] = this.sessionId;
-      this.sessionEchoed = true;
+    const sentSessionId = this.sessionId;
+    if (sentSessionId) {
+      headers["mcp-session-id"] = sentSessionId;
     }
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
-    let res;
     try {
-      res = await this.fetchImpl(this.endpoint, {
+      const res = await this.fetchImpl(this.endpoint, {
         method: "POST",
         headers,
         body: JSON.stringify(body),
         signal: controller.signal,
       });
+
+      if (sentSessionId) this.sessionStatuses.push(res.status);
+
+      const issued = res.headers.get("mcp-session-id");
+      if (typeof issued === "string" && issued) this.sessionId = issued;
+
+      if (res.status < 200 || res.status >= 300) {
+        await res.body?.cancel().catch(() => {});
+        throw new Error(`HTTP ${res.status} from MCP endpoint`);
+      }
+      if (!expectResponse || res.status === 202) {
+        await res.body?.cancel().catch(() => {});
+        return null;
+      }
+
+      const contentType = String(res.headers.get("content-type") || "").toLowerCase();
+      const msg = contentType.includes("text/event-stream")
+        ? await this._readSseMessage(res, body.id)
+        : await this._readJsonMessage(res);
+
+      if (!isPlainObject(msg) || msg.jsonrpc !== "2.0" || msg.id !== body.id) {
+        throw new Error("Invalid JSON-RPC 2.0 envelope or mismatched id");
+      }
+      const hasResult = Object.prototype.hasOwnProperty.call(msg, "result");
+      const hasError = Object.prototype.hasOwnProperty.call(msg, "error");
+      if (hasResult === hasError) {
+        throw new Error("JSON-RPC response must contain exactly one of result or error");
+      }
+      return msg;
+    } catch (err) {
+      if (err?.name === "AbortError") {
+        throw new Error(
+          `Timed out after ${this.timeoutMs}ms waiting for MCP endpoint response`,
+        );
+      }
+      throw err;
     } finally {
       clearTimeout(timer);
     }
+  }
 
-    const issued = res.headers.get("mcp-session-id");
-    if (typeof issued === "string" && issued) this.sessionId = issued;
+  async _readJsonMessage(res) {
+    const text = await this._readBodyText(res);
+    return JSON.parse(text);
+  }
 
-    if (res.status < 200 || res.status >= 300) {
-      throw new Error(`HTTP ${res.status} from MCP endpoint`);
-    }
-    if (!expectResponse || res.status === 202) return null;
-
-    const text = await res.text();
-    if (text.length > MAX_RESPONSE_BYTES) {
-      throw new Error(`Response exceeded ${MAX_RESPONSE_BYTES} bytes`);
-    }
-    const contentType = String(res.headers.get("content-type") || "").toLowerCase();
-
-    let msg = null;
-    if (contentType.includes("text/event-stream")) {
-      for (const payload of parseSseData(text)) {
-        try {
-          const candidate = JSON.parse(payload);
-          if (candidate && candidate.id === body.id) {
-            msg = candidate;
-            break;
+  async _readSseMessage(res, requestId) {
+    // Read incrementally and stop at the first event whose id matches, so
+    // a legal Streamable HTTP server that keeps the stream open after
+    // answering does not hang the check. The abort timer in _post stays
+    // armed for the whole read, so a stream that never answers still
+    // fails within the timeout.
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffered = "";
+    let totalBytes = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (value) {
+          totalBytes += value.byteLength;
+          if (totalBytes > MAX_RESPONSE_BYTES) {
+            throw new Error(`Response exceeded ${MAX_RESPONSE_BYTES} bytes`);
           }
-        } catch {
-          // Non-JSON SSE payloads (comments, pings) are skipped.
+          buffered += decoder.decode(value, { stream: true });
         }
+        for (const payload of parseSseData(buffered)) {
+          try {
+            const candidate = JSON.parse(payload);
+            if (candidate && candidate.id === requestId) return candidate;
+          } catch {
+            // Non-JSON SSE payloads (comments, pings) are skipped.
+          }
+        }
+        if (done) break;
       }
-      if (!msg) throw new Error("No SSE event matched the JSON-RPC request id");
-    } else {
-      msg = JSON.parse(text);
+    } finally {
+      await reader.cancel().catch(() => {});
     }
+    throw new Error("No SSE event matched the JSON-RPC request id");
+  }
 
-    if (!isPlainObject(msg) || msg.jsonrpc !== "2.0" || msg.id !== body.id) {
-      throw new Error("Invalid JSON-RPC 2.0 envelope or mismatched id");
+  async _readBodyText(res) {
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let text = "";
+    let totalBytes = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        totalBytes += value.byteLength;
+        if (totalBytes > MAX_RESPONSE_BYTES) {
+          throw new Error(`Response exceeded ${MAX_RESPONSE_BYTES} bytes`);
+        }
+        text += decoder.decode(value, { stream: true });
+      }
+    } finally {
+      await reader.cancel().catch(() => {});
     }
-    const hasResult = Object.prototype.hasOwnProperty.call(msg, "result");
-    const hasError = Object.prototype.hasOwnProperty.call(msg, "error");
-    if (hasResult === hasError) {
-      throw new Error("JSON-RPC response must contain exactly one of result or error");
-    }
-    return msg;
+    return text + decoder.decode();
   }
 
   async request(method, params = {}) {
@@ -274,12 +331,13 @@ export async function runConformanceChecks({
     );
   }
 
+  const sessionAccepted = probe.sessionStatuses.some((s) => s !== 400 && s !== 404);
   record(
-    "session id echoed when issued",
-    probe.sessionId === null || probe.sessionEchoed,
+    "session id accepted when issued",
+    probe.sessionId === null || sessionAccepted,
     probe.sessionId === null
       ? "endpoint issued no session id (stateless mode)"
-      : `session id ${probe.sessionEchoed ? "echoed on later requests" : "NOT echoed"}`,
+      : `later requests with session id returned HTTP ${JSON.stringify(probe.sessionStatuses)}`,
   );
 
   return { ok: checks.every((c) => c.ok), endpoint, protocolVersion, checks };
@@ -334,7 +392,7 @@ async function main() {
   process.exit(report.ok ? 0 : 1);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch((err) => {
     console.error(`Conformance check crashed: ${err.message}`);
     process.exit(1);

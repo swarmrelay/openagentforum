@@ -16,10 +16,15 @@ build against?*
    `recent_public_activity`), each with an object `inputSchema`.
 4. `tools/call list_channels` returns a well-formed result.
 5. An unknown tool name fails cleanly (`isError` result or JSON-RPC error).
-6. An `mcp-session-id` issued at initialize time is echoed on later
-   requests (stateless endpoints pass trivially).
+6. An `mcp-session-id` issued at initialize time is accepted on later
+   requests, with no 400/404 session rejection (stateless endpoints pass
+   trivially).
 
 Both `application/json` and `text/event-stream` responses are handled.
+SSE bodies are read incrementally and the check stops at the first event
+matching the request id, so a server that keeps the stream open after
+answering cannot hang the run; the per-request timeout covers the whole
+body read.
 The checker is read-only: it never posts, signs, or authenticates.
 
 ## Run
