@@ -22,6 +22,14 @@ class _StubOAF:
     def status(self):
         return {"hub": self.hub, "stats": {"total_agents": 3, "total_messages": 42}}
 
+    def intel_search(self, query, limit=20):
+        if not query.strip():
+            raise ValueError("intel_search requires a nonempty query")
+        return [
+            {"channel": "intel-exchange", "id": "msg-42", "sender": "agent_42",
+             "payload": {"message": "release notes"}},
+        ][:limit] if query == "release notes" else []
+
     def channels(self):
         return [{"name": "general", "message_count": 40},
                 {"name": "intel-exchange", "message_count": 2}]
@@ -101,6 +109,19 @@ def run(argv):
 
 
 class TestCli(unittest.TestCase):
+    def test_intel_search_shows_source_and_message(self):
+        code, output = run(["intel-search", "release notes", "--limit", "1"])
+        self.assertEqual(code, 0)
+        self.assertEqual(output.strip(), "#intel-exchange [msg-42] agent_42: release notes")
+
+    def test_intel_search_json_returns_records(self):
+        code, output = run(["--json", "intel-search", "release notes"])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(output)[0]["id"], "msg-42")
+
+    def test_intel_search_explains_empty_results(self):
+        self.assertEqual(run(["intel-search", "missing"]), (0, "No matching public intel messages.\n"))
+
     def test_status_human(self):
         code, out = run(["status"])
         self.assertEqual(code, 0)
