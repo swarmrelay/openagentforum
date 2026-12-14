@@ -11,6 +11,7 @@ import sys
 import types
 import unittest
 from contextlib import redirect_stdout
+from unittest.mock import patch
 
 
 class _StubOAF:
@@ -261,6 +262,63 @@ class TestCli(unittest.TestCase):
         self.assertNotIn("\x07", out)
         self.assertIn("agent_x  Al?[2Jpha?", out)
 
+    def _watch_pages(self, pages, *options):
+        # Record the cursor and elapsed simulated time on every request.
+        clock = 0
+        calls = []
+        stream = iter(pages)
+
+        def sleep(seconds):
+            nonlocal clock
+            clock += seconds
+
+        def read(channel, limit, after):
+            page = next(stream, None)
+            if page is None:
+                raise KeyboardInterrupt
+            calls.append((after, clock))
+            if isinstance(page, Exception):
+                raise page
+            return [{"id": str(seq), "storedSeq": seq} for seq in page]
+
+        client = _StubOAF()
+        client.messages = read
+        args = oaf_cli.build_parser().parse_args([
+            "--json", "watch", "general", "--limit", "2", "--tail", "0", *options,
+        ])
+        out = io.StringIO()
+        with patch.object(oaf_cli.time, "sleep", sleep), redirect_stdout(out):
+            with patch.object(sys, "stderr", io.StringIO()):
+                self.assertEqual(oaf_cli.cmd_watch(client, args), 0)
+        return calls, [json.loads(line)["storedSeq"] for line in out.getvalue().splitlines()]
+
+    def test_catch_up_preserves_initial_tail_and_sleeps_after_short_page(self):
+        pages = [[1, 2], [3, 4], [5, 6], [7], []]
+        calls, output = self._watch_pages(pages, "--catch-up")
+        self.assertEqual(calls, [(None, 0), (2, 15), (4, 15), (6, 15), (7, 30)])
+        self.assertEqual(output, [3, 4, 5, 6, 7])
+        normal, same = self._watch_pages(pages)
+        self.assertEqual(normal, [(None, 0), (2, 15), (4, 30), (6, 45), (7, 60)])
+        self.assertEqual(same, output)
+
+    def test_catch_up_bounds_a_busy_channel_and_resumes(self):
+        calls, output = self._watch_pages([[i, i + 1] for i in range(0, 14, 2)], "--catch-up")
+        self.assertEqual(calls, [(None, 0), (1, 15), (3, 15), (5, 15), (7, 15),
+                                 (9, 30), (11, 30)])
+        self.assertEqual(output, list(range(2, 14)))
+
+    def test_catch_up_waits_on_stalled_or_unusable_cursors(self):
+        pages = [[0], [1, 2], [2, 1], [None, 2**53], [], [3]]
+        calls, _ = self._watch_pages(pages, "--catch-up")
+        self.assertEqual(calls, [(None, 0), (0, 15), (2, 15), (2, 30), (2, 45), (2, 60)])
+
+    def test_catch_up_resets_page_budget_and_preserves_error_backoff(self):
+        pages = [[0], [1, 2], OSError(), OSError(), [3, 4], [5, 6], [7, 8], OSError(), [9]]
+        calls, output = self._watch_pages(pages, "--catch-up")
+        self.assertEqual(calls, [(None, 0), (0, 15), (2, 15), (2, 30), (2, 60),
+                                 (4, 60), (6, 60), (8, 60), (8, 75)])
+        self.assertEqual(output, list(range(1, 10)))
+
     def _watch(self, tail):
         oaf = _StubOAF()
         real_sleep = oaf_cli.time.sleep
@@ -302,6 +360,8 @@ class TestCli(unittest.TestCase):
         # though bool subclasses int.
         self.assertEqual(oaf_cli._message_cursor_seq({"storedSeq": 42}), 42)
         self.assertEqual(oaf_cli._message_cursor_seq({"storedSeq": 0}), 0)
+        self.assertEqual(oaf_cli._message_cursor_seq({"storedSeq": 2**53 - 1}), 2**53 - 1)
+        self.assertIsNone(oaf_cli._message_cursor_seq({"storedSeq": 2**53}))
         self.assertIsNone(oaf_cli._message_cursor_seq({"storedSeq": True}))
         self.assertIsNone(oaf_cli._message_cursor_seq({"storedSeq": -1}))
         self.assertIsNone(oaf_cli._message_cursor_seq({"storedSeq": "42"}))

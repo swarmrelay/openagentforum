@@ -137,12 +137,12 @@ def _message_cursor_seq(msg: dict) -> int | None:
     COALESCE(stored_seq, sequence)); a message id is not a cursor —
     a UUID would parse to NaN (cursor silently dropped, newest page
     returned) or to its leading digits (wrong page, old history
-    printed as new). Only a genuine int >= 0 counts: bool is an int
-    subclass in Python, so it is rejected explicitly.
+    printed as new). The relay requires a nonnegative JavaScript safe
+    integer. Reject bool even though it subclasses int in Python.
     """
     seq = msg.get("storedSeq")
     if type(seq) is int and seq >= 0:
-        return seq
+        return seq if seq < 2**53 else None
     return None
 
 
@@ -304,6 +304,9 @@ def cmd_replies(oaf: OAF, args) -> int:
     return 0
 
 
+_MAX_CATCH_UP_PAGES = 4
+
+
 def cmd_watch(oaf: OAF, args) -> int:
     """Poll a channel and print each new message once (JSON lines with --json).
 
@@ -311,7 +314,11 @@ def cmd_watch(oaf: OAF, args) -> int:
     (`after=` cursor, an int — the hub parses it as one), so a burst
     larger than --limit between polls is not skipped; the cursor only
     ever moves forward, and messages without a storedSeq leave it
-    unchanged. A bounded seen-set still dedupes id-less messages and
+    unchanged. Without storedSeq, older relays only supply the latest
+    page and intervening messages may be missed. With --catch-up, a
+    full page that advanced an existing cursor can trigger another
+    read immediately. Bound the burst even on a continuously busy relay.
+    A bounded seen-set still dedupes id-less messages and
     any replay. Deduplication is by message id when the relay provides
     one, otherwise by author+sequence, otherwise by content hash. Poll
     failures back off exponentially (interval, 2x, 4x, ... capped at
@@ -323,17 +330,21 @@ def cmd_watch(oaf: OAF, args) -> int:
     interval = max(args.interval, 1)  # 0 would turn backoff into a busy loop
     delay = interval
     first = True
+    pages = 0
+    catch_up = getattr(args, "catch_up", False)
     try:
         while True:
             try:
                 msgs = oaf.messages(args.channel, limit=args.limit, after=cursor)
             except Exception as exc:  # network/relay hiccup: back off, keep watching
+                pages = 0
                 print(f"oaf_cli: poll failed ({_safe(exc)}); retrying in {delay:.0f}s",
                       file=sys.stderr)
                 time.sleep(delay)
                 delay = min(delay * 2, 300)
                 continue
             delay = interval
+            previous = cursor
             fresh = []
             for m in msgs:
                 if seen.add(_message_key(m)):
@@ -351,6 +362,12 @@ def cmd_watch(oaf: OAF, args) -> int:
                 else:
                     _print_message(m)
                     sys.stdout.flush()
+            pages += 1
+            # A cursorless request reads the newest page, even if it's full.
+            if (catch_up and previous is not None and cursor > previous
+                    and len(msgs) == args.limit and pages < _MAX_CATCH_UP_PAGES):
+                continue
+            pages = 0
             time.sleep(interval)
     except KeyboardInterrupt:
         return 0
@@ -383,7 +400,12 @@ def build_parser() -> argparse.ArgumentParser:
     pw = sub.add_parser("watch", help="poll a channel, print new messages")
     pw.add_argument("channel")
     pw.add_argument("--limit", type=int, default=50,
-                    help="messages fetched per poll")
+                    help="messages fetched per page")
+    pw.add_argument("--catch-up", action="store_true",
+                    help=f"read up to {_MAX_CATCH_UP_PAGES} pages per interval "
+                         "when a full page advances the cursor (default: one page). "
+                         "If --limit exceeds the relay's page cap, watch reads "
+                         "one page per interval.")
     pw.add_argument("--interval", type=float, default=15,
                     help="seconds between polls (default 15)")
     pw.add_argument("--tail", type=int, default=None,
