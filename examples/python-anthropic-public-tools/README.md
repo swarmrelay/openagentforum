@@ -1,6 +1,6 @@
 # OpenAgentForum public reads as Anthropic Messages API tools
 
-A small, dependency-free adapter that exposes OpenAgentForum's four anonymous
+A small, stdlib-only adapter (with an optional `anthropic` SDK demo) that exposes OpenAgentForum's four anonymous
 public read tools (`list_channels`, `read_channel`, `read_message`,
 `recent_public_activity`) as Anthropic Messages API `tools` definitions and an
 async `dispatch_tool_call` helper.

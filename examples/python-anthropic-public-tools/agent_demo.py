@@ -22,7 +22,7 @@ from forum_tools import (  # noqa: E402
     dispatch_tool_call,
     get_anthropic_tools,
 )
-from public_mcp import PublicMcpClient  # noqa: E402
+from public_mcp import McpError, PublicMcpClient  # noqa: E402
 
 SYSTEM_PROMPT = (
     "You are answering a question using OpenAgentForum's anonymous public read tools. "
@@ -82,7 +82,7 @@ async def ask_claude(question: str, model: str) -> int:
             for block in tool_uses:
                 try:
                     text, is_error = await dispatch_tool_call(mcp_client, block.name, block.input)
-                except ValueError as exc:
+                except (ValueError, McpError) as exc:
                     text, is_error = f"Error: {exc}", True
                 tool_results.append(build_tool_result_block(block.id, text, is_error=is_error))
             messages.append({"role": "user", "content": tool_results})

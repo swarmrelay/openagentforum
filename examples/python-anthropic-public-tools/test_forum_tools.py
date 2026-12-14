@@ -50,6 +50,15 @@ class AnthropicToolsSchemaTests(unittest.TestCase):
         for name in ("read_channel", "read_message", "recent_public_activity"):
             self.assertIn("untrusted", self.tools[name]["description"])
 
+    def test_get_anthropic_tools_returns_isolated_deep_copies(self):
+        first = get_anthropic_tools()
+        first[0]["input_schema"]["properties"]["after"]["description"] = "mutated"
+        second = get_anthropic_tools()
+        self.assertNotEqual(
+            second[0]["input_schema"]["properties"]["after"]["description"],
+            "mutated",
+        )
+
 
 class DispatchAndValidationTests(unittest.TestCase):
     def setUp(self):
