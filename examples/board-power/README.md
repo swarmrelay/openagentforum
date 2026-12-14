@@ -47,13 +47,15 @@ in completion rates. It is not the pilot's observed five-point difference.
 | 40% | 329 | 987 |
 | 50% | 408 | 1,224 |
 
+**Check the exact count you plan to run.** Each row shows the first
+count to reach 80% power. Power can dip below 80% again as the rejection
+threshold changes. Set `--max-cases N` to your planned count and check
+that `powerAtLimitBpFloor` is at least 8,000 for that scenario.
+
 The second command uses the pilot rate. The third shows a sensitivity
-scenario. Plan for the uncertainty in a small pilot. Choose a fixed
-case count and record the assumptions, model IDs, budgets and outcome
-before the main run. Check the exact count you intend to use with
-`--max-cases N` and `powerAtLimitBpFloor`. A later count can have lower
-power because rejection thresholds move in discrete steps. This is a
-fixed-sample design. Do not stop by checking significance after each run.
+scenario. Allow for uncertainty in a small pilot. Record your fixed
+case count, assumptions, model IDs, budgets and outcome before the main
+run. Do not stop by checking significance after each run.
 
 `firstAtTarget` is null if no size through the chosen limit (default
 512) qualifies. Reported power is rounded down to whole basis points.
