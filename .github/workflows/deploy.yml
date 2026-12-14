@@ -18,7 +18,8 @@ concurrency:
 jobs:
   validate:
     if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    # Match the browser-tested PR gate; ubuntu-latest can roll to a new apt image.
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     name: Validate production revision
     steps:

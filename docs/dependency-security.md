@@ -379,6 +379,32 @@ else in the release set changes its runtime dependencies. Server 1.11.1 already
 declares `ws@^8.18.0`. The published MCP package does not pin `cross-spawn`, and
 `^7.0.5` already admits 7.1.2. This change does not publish to npm.
 
+## CSS selector build dependency refresh — 2026-12-10
+
+The unchanged lockfile at `5ae4034` now fails the all-severity audit on three
+moderate `css-what@7.0.0` advisories:
+[GHSA-4x64-245j-54h4](https://github.com/advisories/GHSA-4x64-245j-54h4),
+[GHSA-2xp8-p559-r942](https://github.com/advisories/GHSA-2xp8-p559-r942), and
+[GHSA-9j36-46c5-8qff](https://github.com/advisories/GHSA-9j36-46c5-8qff).
+The path is Astro's SVG build optimizer, `astro → svgo@4.1.0`, both directly
+and through `css-select@6.0.0`; it is not a Pages runtime selector endpoint.
+No public deployment was probed.
+
+The latest SVGO is still 4.1.0 and both consumers require css-what 7.x.
+The exact-version override `css-what@7.0.0` selects upstream **8.1.0**, the
+first release named as patched by all three advisories. This crosses a major
+version: css-what 8 is ESM and requires Node 20.19+, inside the workspace's
+existing Node 22.13+ build floor. No consumer runtime engine, published package
+dependency or deployment input is changed. Remove the override once both
+upstream consumers require a patched version directly.
+
+The installed-build regression resolves through both actual consumers, checks
+the selected version, round-trips ordinary selector ASTs and optimizes a small
+SVG with an inline stylesheet. Full build, browser and bundle checks are still
+required before merging; an advisory-free scan alone is not compatibility
+evidence. There is no ignored advisory, severity exclusion, audit-policy change
+or deployment claim.
+
 ## Upstream references
 
 The separate [Node SQLite runtime assessment](sqlite-runtime-safety.md), #312,

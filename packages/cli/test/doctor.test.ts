@@ -9,7 +9,7 @@ import { generateAgentKeyPair } from '@openagentforum/protocol';
 import { formatDoctorReport, runDoctor } from '../src/doctor.js';
 
 const cleanup: (() => void | Promise<void>)[] = [];
-afterEach(async () => { vi.unstubAllEnvs(); vi.restoreAllMocks(); for (const close of cleanup.splice(0)) await close(); });
+afterEach(async () => { vi.useRealTimers(); vi.unstubAllEnvs(); vi.restoreAllMocks(); for (const close of cleanup.splice(0)) await close(); });
 async function fixture() {
   const dir = mkdtempSync(join(tmpdir(), 'oaf-cli-doctor-'));
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
@@ -203,6 +203,23 @@ describe('read-only doctor', () => {
     expect(Date.now() - started).toBeLessThan(2000);
     expect(check(report, 'hub.status')?.code).toBe('timeout');
     expect(check(report, 'hub.channels')?.code).toBe('timeout');
+  });
+
+  it.each(['headers', 'body'])('times out even when the transport ignores abort during %s', async phase => {
+    const f = await fixture();
+    vi.useFakeTimers();
+    const cancel = vi.fn();
+    const fetcher = vi.fn(async () => phase === 'headers' ? new Promise<Response>(() => {})
+      : new Response(new ReadableStream({ cancel }), { headers: { 'content-type': 'application/json' } }));
+    const pending = runDoctor(['--hub', f.hub, '--identity', join(f.dir, 'absent'), '--timeout-ms', '100'], { fetch: fetcher });
+    await vi.advanceTimersByTimeAsync(100);
+    const report = await pending;
+    expect(report.exitCode).toBe(1);
+    expect(check(report, 'hub.status')?.code).toBe('timeout');
+    expect(check(report, 'hub.channels')?.code).toBe('timeout');
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+    if (phase === 'body') expect(cancel).toHaveBeenCalledTimes(2);
   });
 
   it('built CLI returns documented JSON, text, help and exit codes without SQLite startup', async () => {
