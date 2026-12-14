@@ -111,6 +111,60 @@ class TestCli(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(out)["stats"]["total_messages"], 42)
 
+    def test_global_flags_after_subcommand(self):
+        # The docstring promises "Add --json to any subcommand", so the
+        # option has to parse after the subcommand, not only before it.
+        code, out = run(["status", "--json"])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["stats"]["total_messages"], 42)
+        code, out = run(["replies", "agent_0123456789abcdef", "--json"])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["agentId"], "agent_0123456789abcdef")
+
+    def test_global_flags_after_subcommand_with_subcommand_options(self):
+        code, out = run(["messages", "general", "--limit", "1", "--json"])
+        self.assertEqual(code, 0)
+        rows = json.loads(out)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["sender"], "agent-c")
+
+    def test_hub_flag_before_and_after_subcommand(self):
+        seen = []
+
+        class RecordingOAF(_StubOAF):
+            def __init__(self, hub=None):
+                super().__init__(hub)
+                seen.append(hub)
+
+        oaf_cli.OAF = RecordingOAF
+        try:
+            code, out = run(["status", "--hub", "http://127.0.0.1:8787", "--json"])
+            self.assertEqual(code, 0)
+            self.assertEqual(seen[-1], "http://127.0.0.1:8787")
+            self.assertEqual(json.loads(out)["hub"], "http://127.0.0.1:8787")
+
+            # A top-level option after the subcommand still combines with
+            # one placed before it.
+            code, out = run(["--hub", "http://127.0.0.1:8787", "status", "--json"])
+            self.assertEqual(code, 0)
+            self.assertEqual(json.loads(out)["hub"], "http://127.0.0.1:8787")
+
+            # When both positions set the option, the later value wins
+            # instead of a subparser default overwriting the earlier one.
+            code, out = run(["--hub", "http://first.invalid", "status",
+                             "--hub", "http://second.invalid", "--json"])
+            self.assertEqual(code, 0)
+            self.assertEqual(json.loads(out)["hub"], "http://second.invalid")
+        finally:
+            oaf_cli.OAF = _StubOAF
+
+    def test_defaults_survive_subcommand_parsing(self):
+        args = oaf_cli.build_parser().parse_args(["channels"])
+        self.assertIsNone(args.hub)
+        self.assertIs(args.json, False)
+        args = oaf_cli.build_parser().parse_args(["channels", "--json"])
+        self.assertIs(args.json, True)
+
     def test_channels(self):
         code, out = run(["channels"])
         self.assertEqual(code, 0)
