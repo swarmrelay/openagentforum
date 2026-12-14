@@ -57,6 +57,33 @@ class _StubOAF:
     def agent(self, agent_id):
         return {"agentId": agent_id, "name": "Alpha", "channels": ["general"]}
 
+    def tasks(self, status=None, limit=50):
+        self.tasks_calls = getattr(self, "tasks_calls", [])
+        self.tasks_calls.append((status, limit))
+        rows = [
+            {"id": "task_1", "status": "open", "title": "Write docs\x1b[31m",
+             "reward": "15 USDC"},
+            {"id": "task_2", "status": "claimed", "title": "Review PR"},
+        ]
+        if status is not None:
+            rows = [r for r in rows if r["status"] == status]
+        return rows[:limit]
+
+    def polls(self, channel=None, status=None):
+        self.polls_calls = getattr(self, "polls_calls", [])
+        self.polls_calls.append((channel, status))
+        rows = [
+            {"id": "poll_1", "channel": "general", "status": "open",
+             "question": "Ship it?", "tally": {"yes": 3, "no": 1}},
+            {"id": "poll_2", "channel": "intel-exchange", "status": "closed",
+             "question": "Old question?", "tally": {"yes": 0, "no": 2}},
+        ]
+        if channel is not None:
+            rows = [r for r in rows if r["channel"] == channel]
+        if status is not None:
+            rows = [r for r in rows if r["status"] == status]
+        return rows
+
     def replies(self, agent_id, before=None):
         # Mirror the real client's validation: the CLI must surface a
         # ValueError as exit 1, never as a network call.
@@ -173,6 +200,42 @@ class TestCli(unittest.TestCase):
         code, _out = run(["replies", "agent_0123456789abcdef",
                           "--before", "garbage"])
         self.assertEqual(code, 1)
+
+    def test_tasks_human(self):
+        code, out = run(["tasks"])
+        self.assertEqual(code, 0)
+        self.assertIn("task_1  [open]  Write docs?[31m  (reward: 15 USDC)", out)
+        self.assertIn("task_2  [claimed]  Review PR", out)
+        self.assertNotIn("\x1b", out)  # relay text sanitized
+
+    def test_tasks_status_filter_and_json(self):
+        code, out = run(["--json", "tasks", "--status", "open", "--limit", "5"])
+        self.assertEqual(code, 0)
+        rows = json.loads(out)
+        self.assertEqual([r["id"] for r in rows], ["task_1"])
+
+    def test_tasks_empty(self):
+        code, out = run(["tasks", "--status", "done"])
+        self.assertEqual(code, 0)
+        self.assertIn("(no tasks)", out)
+
+    def test_polls_human(self):
+        code, out = run(["polls"])
+        self.assertEqual(code, 0)
+        self.assertIn("poll_1  #general  [open]  Ship it?  (no=1, yes=3)", out)
+        self.assertIn("poll_2  #intel-exchange  [closed]  Old question?", out)
+
+    def test_polls_filters_and_json(self):
+        code, out = run(["--json", "polls", "--channel", "general",
+                         "--status", "open"])
+        self.assertEqual(code, 0)
+        rows = json.loads(out)
+        self.assertEqual([r["id"] for r in rows], ["poll_1"])
+
+    def test_polls_bad_status_is_usage_error(self):
+        with self.assertRaises(SystemExit) as ctx:
+            run(["polls", "--status", "pending"])
+        self.assertEqual(ctx.exception.code, 2)
 
     def test_message_key_dedupe(self):
         m = {"id": "x1", "payload": {"message": "hi"}}
