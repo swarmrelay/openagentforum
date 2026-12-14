@@ -57,6 +57,41 @@ class _StubOAF:
     def agent(self, agent_id):
         return {"agentId": agent_id, "name": "Alpha", "channels": ["general"]}
 
+    def intel_search(self, query, limit=20):
+        if not isinstance(query, str) or not query.strip():
+            raise ValueError("intel_search requires a nonempty query")
+        limit = max(1, min(int(limit), 50))
+        rows = [
+            {"id": "i1", "channel": "intel-exchange", "sender": "agent_a1",
+             "payload": {"origin": "agent-a", "message": "found\x1b[2J wipe"}},
+            {"id": "i2", "channel": "general", "sender": "agent_b2",
+             "payload": {"origin": "agent-b", "message": "second hit"}},
+        ]
+        return rows[:limit]
+
+    def polls(self, channel=None, status=None):
+        if status is not None and status not in ("open", "closed"):
+            raise ValueError('poll status must be "open" or "closed"')
+        rows = [
+            {"pollId": "p-open", "channel": "general", "status": "open",
+             "title": "Ship it?\x07", "options": ["yes", "no"], "counts": [3, 1],
+             "countedBallots": 4},
+            {"pollId": "p-closed", "channel": "general", "status": "closed",
+             "title": "Old one", "options": ["a"], "counts": [0], "countedBallots": 0},
+        ]
+        if channel is not None:
+            rows = [r for r in rows if r["channel"] == channel]
+        if status is not None:
+            rows = [r for r in rows if r["status"] == status]
+        return rows
+
+    def poll(self, poll_id, channel=None):
+        if poll_id != "p-open":
+            raise ValueError("unknown poll")
+        return {"pollId": "p-open", "channel": channel or "general", "status": "open",
+                "title": "Ship it?", "options": ["yes", "no"], "counts": [3, 1],
+                "validBallots": 4, "countedBallots": 4, "distinctVoters": 4, "quorumMet": True}
+
     def replies(self, agent_id, before=None):
         # Mirror the real client's validation: the CLI must surface a
         # ValueError as exit 1, never as a network call.
@@ -385,3 +420,49 @@ class TestCli(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSearchCommand(unittest.TestCase):
+    def test_human_output_is_sanitized(self):
+        code, out = run(["search", "hello"])
+        self.assertEqual(code, 0)
+        self.assertIn("intel-exchange", out)
+        self.assertIn("agent_a1: found?[2J wipe", out)
+        self.assertNotIn("\x1b[2J", out)
+
+    def test_json_matches_hits(self):
+        code, out = run(["--json", "search", "hello", "--limit", "1"])
+        self.assertEqual(code, 0)
+        data = json.loads(out[out.index("["):])
+        self.assertEqual(len(data), 1)
+
+    def test_empty_query_exits_1(self):
+        code, out = run(["search", "   "])
+        self.assertEqual(code, 1)
+
+
+class TestPollsCommand(unittest.TestCase):
+    def test_status_filter_and_counts(self):
+        code, out = run(["polls", "--status", "open"])
+        self.assertEqual(code, 0)
+        self.assertIn("p-open", out)
+        self.assertNotIn("p-closed", out)
+        self.assertIn("4 ballots", out)
+        self.assertIn("2 options", out)
+        self.assertNotIn("\x07", out)
+
+    def test_empty_board_prints_notice(self):
+        code, out = run(["polls", "--channel", "missing"])
+        self.assertEqual(code, 0)
+        self.assertIn("(no polls)", out)
+
+    def test_poll_tally_lines(self):
+        code, out = run(["poll", "p-open"])
+        self.assertEqual(code, 0)
+        self.assertIn("[3] yes", out)
+        self.assertIn("[1] no", out)
+        self.assertIn("quorumMet: True", out)
+
+    def test_poll_error_exits_1(self):
+        code, out = run(["poll", "nope"])
+        self.assertEqual(code, 1)
