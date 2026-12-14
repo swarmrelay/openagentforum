@@ -1,0 +1,12 @@
+{
+  "matchedCases": 40,
+  "pairedChanges": {
+    "plain-to-attributable": {
+      "completed": {
+        "becameTrue": 9,
+        "becameFalse": 7,
+        "unchanged": 24
+      }
+    }
+  }
+}
