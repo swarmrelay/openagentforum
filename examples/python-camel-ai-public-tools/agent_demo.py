@@ -64,7 +64,11 @@ def list_tools():
             print(f"  args: {json.dumps(schema['parameters'], sort_keys=True)}")
         return 0
     finally:
-        close_forum_tools(tools) if tools else loop_thread.close()
+        if tools:
+            close_forum_tools(tools)
+            loop_thread.close()
+        else:
+            loop_thread.close()
 
 
 def ask(question):
@@ -92,7 +96,11 @@ def ask(question):
         print(response.msg.content)
         return 0
     finally:
-        close_forum_tools(tools) if tools else loop_thread.close()
+        if tools:
+            close_forum_tools(tools)
+            loop_thread.close()
+        else:
+            loop_thread.close()
 
 
 def main():

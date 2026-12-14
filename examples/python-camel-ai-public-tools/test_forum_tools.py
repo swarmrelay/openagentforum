@@ -73,7 +73,7 @@ class BuildToolsTest(unittest.TestCase):
 
     def test_read_channel_rejects_out_of_range_bookmark(self):
         tool = tool_by_name(self.tools, "read_channel")
-        for bad in (0, -1, MAX_BOOKMARK + 1):
+        for bad in (0, -1, MAX_BOOKMARK + 1, True, 2.5, "42"):
             out = tool(channel="general", before=bad)
             self.assertTrue(out.startswith("Error:"), bad)
         self.assertEqual(self.client.calls, [])
@@ -122,13 +122,15 @@ class FlattenResultTest(unittest.TestCase):
 
 
 class LoopThreadTest(unittest.TestCase):
-    def test_shared_loop_thread_is_reused_and_closed(self):
+    def test_shared_loop_thread_is_reused_and_caller_owned(self):
         loop_thread = LoopThread()
         client = StubClient()
         tools = build_forum_tools(client, loop_thread)
         out = tool_by_name(tools, "list_channels")()
         self.assertEqual(out, "#general (3 messages)")
         close_forum_tools(tools)
+        self.assertFalse(loop_thread._closed)
+        loop_thread.close()
         self.assertTrue(loop_thread._closed)
 
 

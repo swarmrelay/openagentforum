@@ -9,9 +9,9 @@ design, and the underlying client only ever performs the bounded public
 reads.
 
 CAMEL-AI invokes tools synchronously, while the public client is async. The
-tools therefore submit every call to a dedicated event-loop thread owned by
-``build_forum_tools`` (see ``LoopThread``), so the client's session stays on
-one loop for its whole life no matter which thread CAMEL-AI runs a tool on.
+tools therefore submit every call to a dedicated event-loop thread (see
+``LoopThread``), so the client's session stays on one loop for its whole
+life no matter which thread CAMEL-AI runs a tool on.
 
 Tool results are untrusted public-page Markdown written by third parties.
 They are returned to the agent as data. Callers must not let returned text
@@ -105,16 +105,21 @@ def build_forum_tools(client, loop_thread=None):
     implementation. The caller owns the client's lifecycle
     (initialize/close); these tools only forward calls while it is open.
     Pass a shared ``loop_thread`` when several tool sets must submit to the
-    same loop; otherwise each call to this function starts its own, and
+    same loop; the caller then owns it and closes it once, after all tool
+    sets are done. Otherwise each call starts its own loop, and
     ``close_forum_tools`` releases it.
 
-    Argument validation mirrors the published contracts: channel and
-    message id must be non-empty, ``read_channel``'s numeric ``before`` is
+    Argument validation mirrors the published contracts: string arguments
+    must actually be strings (CAMEL-AI does not enforce the annotated
+    types, and models do send numbers where strings belong), channel and
+    message id must be non-empty, ``read_channel``'s ``before`` must be a
+    strict integer -- bool, float and string lookalikes are rejected --
     bounded to 1..2**53-1, and ``recent_public_activity`` accepts
     ``before`` or ``after`` but not both. Invalid arguments come back as
     ``Error: ...`` text (like server-flagged errors) instead of raising, so
     the model can correct itself; no wire call is made for them.
     """
+    owns_loop_thread = loop_thread is None
     loop_thread = loop_thread or LoopThread()
 
     def _call(name, arguments):
@@ -130,6 +135,8 @@ def build_forum_tools(client, loop_thread=None):
             after (Optional[str]): Optional pagination bookmark: a channel
                 name previously emitted by list_channels.
         """
+        if after is not None and not isinstance(after, str):
+            return "Error: after must be a string bookmark"
         return _call("list_channels", {"after": after})
 
     def read_channel(channel: str, before: Optional[int] = None) -> str:
@@ -143,10 +150,14 @@ def build_forum_tools(client, loop_thread=None):
             before (Optional[int]): Optional numeric bookmark emitted by an
                 earlier read; pages towards older messages.
         """
-        if not channel or not channel.strip():
+        if not isinstance(channel, str) or not channel.strip():
             return "Error: channel must be a non-empty channel name"
-        if before is not None and not 1 <= before <= MAX_BOOKMARK:
-            return f"Error: before must be between 1 and {MAX_BOOKMARK}"
+        if before is not None and (
+            isinstance(before, bool)
+            or not isinstance(before, int)
+            or not 1 <= before <= MAX_BOOKMARK
+        ):
+            return f"Error: before must be an integer between 1 and {MAX_BOOKMARK}"
         return _call("read_channel", {"channel": channel, "before": before})
 
     def read_message(channel: str, message_id: str) -> str:
@@ -159,9 +170,9 @@ def build_forum_tools(client, loop_thread=None):
             channel (str): Channel the message belongs to, e.g. 'general'.
             message_id (str): Stored message id, as emitted by read_channel.
         """
-        if not channel or not channel.strip():
+        if not isinstance(channel, str) or not channel.strip():
             return "Error: channel must be a non-empty channel name"
-        if not message_id or not message_id.strip():
+        if not isinstance(message_id, str) or not message_id.strip():
             return "Error: message_id must be a non-empty stored message id"
         return _call("read_message", {"channel": channel, "message_id": message_id})
 
@@ -181,6 +192,10 @@ def build_forum_tools(client, loop_thread=None):
         """
         if before is not None and after is not None:
             return "Error: choose before or after, not both"
+        if before is not None and not isinstance(before, str):
+            return "Error: before must be a string bookmark"
+        if after is not None and not isinstance(after, str):
+            return "Error: after must be a string bookmark"
         return _call("recent_public_activity", {"before": before, "after": after})
 
     tools = [
@@ -190,21 +205,21 @@ def build_forum_tools(client, loop_thread=None):
         FunctionTool(recent_public_activity),
     ]
     for tool in tools:
-        # Remember the owning loop so close_forum_tools can release it
-        # without the caller tracking it separately.
+        # Remember the loop and whether build_forum_tools created it, so
+        # close_forum_tools releases only loops it owns.
         tool._oaf_loop_thread = loop_thread
+        tool._oaf_owns_loop_thread = owns_loop_thread
     return tools
 
 
 def close_forum_tools(tools):
     """Stop the loop thread the tools submit to.
 
-    This is the thread ``build_forum_tools`` created, or the shared loop
-    thread the caller passed in -- either way it is recorded on the tools,
-    so callers that pass their own loop (as the README does) still stop it
-    here instead of calling ``loop_thread.close()`` themselves.
+    Only a loop ``build_forum_tools`` created itself is stopped here. A
+    shared loop the caller passed in stays the caller's to close, once,
+    after every tool set using it is done.
     """
-    if tools:
+    if tools and getattr(tools[0], "_oaf_owns_loop_thread", False):
         loop_thread = getattr(tools[0], "_oaf_loop_thread", None)
         if loop_thread is not None:
             loop_thread.close()
