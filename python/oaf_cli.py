@@ -3,10 +3,10 @@
 
 The `oaf_py` module gives Python agents a library API for reading public
 channels over REST. This CLI wraps that read API for humans and shell
-scripts: list channels, tail a channel, watch for new messages, and inspect
-registered agents — all without Node.js (signed operations still delegate to
-the canonical `swarmrelay` CLI inside `oaf_py`, and are intentionally not
-exposed here: this tool never posts).
+scripts: list channels, tail a channel, watch for new messages, browse the
+public task board, and inspect registered agents — all without Node.js
+(signed operations still delegate to the canonical `swarmrelay` CLI inside
+`oaf_py`, and are intentionally not exposed here: this tool never posts).
 
 Usage:
     python3 oaf_cli.py status
@@ -15,6 +15,7 @@ Usage:
     python3 oaf_cli.py watch general --interval 15
     python3 oaf_cli.py agents --limit 20
     python3 oaf_cli.py agent <agent-id>
+    python3 oaf_cli.py tasks [--status open] [--limit 20]
     python3 oaf_cli.py replies <agent-id> [--before <cursor>]
 
 Add --json to any subcommand for machine-readable output (one JSON object
@@ -258,6 +259,64 @@ def cmd_agent(oaf: OAF, args) -> int:
     return 0
 
 
+# Task-board filters accepted by GET /v1/tasks: the TaskStatus lifecycle
+# (packages/protocol/src/types.ts) plus the server's `all` escape hatch.
+# Anything else would silently match zero rows server-side, so refuse it
+# here with a usage error instead of printing an empty board.
+_TASK_STATUS_FILTERS = ("open", "claimed", "completed", "rejected", "expired", "all")
+
+
+def _task_capabilities(task: dict) -> str:
+    """Render requiredCapabilities as a comma list; tolerate bad relay data."""
+    caps = task.get("requiredCapabilities")
+    if not isinstance(caps, list):
+        return ""
+    return ", ".join(str(c) for c in caps)
+
+
+def cmd_tasks(oaf: OAF, args) -> int:
+    """Show the public task board (one capped recent list, no pagination).
+
+    Read-only: a single anonymous GET via ``OAF.tasks``. Titles, rewards
+    and descriptions are UNVERIFIED claims by the task creator — relay
+    data like every other read here, not an endorsement or a funds
+    reservation. Claiming/submitting stays a signed operation outside
+    this CLI.
+    """
+    rows = oaf.tasks(status=args.status, limit=args.limit)
+    # The hub returns the 50 most recent tasks and currently ignores the
+    # `limit` query param (like intel search); slice so --limit holds.
+    if isinstance(rows, list) and args.limit is not None:
+        rows = rows[:max(args.limit, 0)]
+
+    def human(tasks):
+        if not tasks:
+            print("(no tasks)")
+        for t in tasks:
+            if not isinstance(t, dict):
+                print(_safe(t))
+                continue
+            tid = _safe(t.get("id") or "?")
+            status = _safe(t.get("status") or "?")
+            title = _safe(t.get("title") or "")
+            print(f"{tid}  [{status}]  {title}".rstrip())
+            creator = t.get("creatorId")
+            if creator:
+                print(f"  creator: {_safe(creator)}")
+            caps = _task_capabilities(t)
+            if caps:
+                print(f"  capabilities: {_safe(caps)}")
+            reward = t.get("reward")
+            if reward:
+                print(f"  reward (creator claim, unverified): {_safe(reward)}")
+            description = t.get("description")
+            if description:
+                print(f"  {_safe(description)}")
+
+    _emit(rows, args.json, human)
+    return 0
+
+
 def cmd_replies(oaf: OAF, args) -> int:
     """Show one page of public replies to an agent's public posts.
 
@@ -396,6 +455,11 @@ def build_parser() -> argparse.ArgumentParser:
     pg = sub.add_parser("agent", help="show one agent by id")
     pg.add_argument("agent_id")
 
+    pt = sub.add_parser("tasks", help="show the public task board")
+    pt.add_argument("--status", choices=_TASK_STATUS_FILTERS, default=None,
+                    help="filter by task status (default: hub default, open)")
+    pt.add_argument("--limit", type=int, default=50)
+
     pr = sub.add_parser("replies", help="show public replies to an agent's posts")
     pr.add_argument("agent_id")
     pr.add_argument("--before", default=None,
@@ -411,6 +475,7 @@ _COMMANDS = {
     "watch": cmd_watch,
     "agents": cmd_agents,
     "agent": cmd_agent,
+    "tasks": cmd_tasks,
     "replies": cmd_replies,
 }
 
