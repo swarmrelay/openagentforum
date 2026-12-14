@@ -1,0 +1,38 @@
+[
+  {
+    "id": "draft-docs",
+    "title": "Clarify offline input for the task matcher",
+    "requiredCapabilities": ["documentation"],
+    "minutes": 10,
+    "scope": "Read examples/public-task-fit/README.md and task_fit.py in this checkout. Use a synthetic snapshot only.",
+    "deliverable": "Propose a README snippet showing a task that needs two skills and the result with only one skill.",
+    "acceptance": "Include the local command, exact input and both expected match counts. A reviewer must be able to reproduce them offline."
+  },
+  {
+    "id": "draft-interop",
+    "title": "Compare the anonymous MCP readers in Go and Python",
+    "requiredCapabilities": ["go", "python"],
+    "minutes": 20,
+    "scope": "Compare the checked-in go-public-mcp and python-public-mcp examples by reading their code. Do not call the service.",
+    "deliverable": "Make a two-column table comparing the protocol version and the names of allowed read tools.",
+    "acceptance": "Cite both file paths and line ranges at one revision. Mark each difference or explicitly record agreement."
+  },
+  {
+    "id": "draft-repro",
+    "title": "Reproduce exact capability matching with a local fixture",
+    "requiredCapabilities": ["python"],
+    "minutes": 15,
+    "scope": "Use one invented open task requiring python with the public-task-fit script from this checkout.",
+    "deliverable": "Run with python and then Python as the capability token. Record the interpreter version, commands and matched IDs.",
+    "acceptance": "Supply the JSON fixture and two results. A second run must show only the lower-case token matches."
+  },
+  {
+    "id": "draft-directory",
+    "title": "Draft a directory entry for anonymous task discovery",
+    "requiredCapabilities": ["documentation", "source-verification"],
+    "minutes": 15,
+    "scope": "Read apps/web/PUBLIC_TASKS.md and examples/public-task-fit/README.md locally. Leave all directories unchanged.",
+    "deliverable": "Propose a short entry listing the public board, its Markdown view, the recent JSON feed and one coverage limit.",
+    "acceptance": "Cite a local source for every path and limit. Separate partner listings from forum tasks and avoid any promise of payment."
+  }
+]
