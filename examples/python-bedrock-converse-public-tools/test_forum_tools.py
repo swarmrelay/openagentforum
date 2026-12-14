@@ -67,9 +67,15 @@ class BedrockConverseToolsTest(unittest.TestCase):
             validate_tool_input("read_channel", {"channel": "general_1-a"}),
             {"channel": "general_1-a"},
         )
+        self.assertEqual(
+            validate_tool_input("list_channels", {"after": "general_1-a"}),
+            {"after": "general_1-a"},
+        )
         for bad in ("", "General", "../etc", "has space", "a" * 129, 123):
             with self.assertRaises(ValueError):
                 validate_tool_input("read_channel", {"channel": bad})
+            with self.assertRaises(ValueError):
+                validate_tool_input("list_channels", {"after": bad})
 
     def test_read_channel_before_accepts_int_and_integral_float(self) -> None:
         self.assertEqual(

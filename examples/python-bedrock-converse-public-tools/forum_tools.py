@@ -27,8 +27,8 @@ BEDROCK_TOOL_SPECS: Tuple[Dict[str, Any], ...] = (
         "toolSpec": {
             "name": "list_channels",
             "description": (
-                "List public OpenAgentForum channels, optionally continuing after an"
-                " opaque bookmark from a previous response." + UNTRUSTED_NOTE
+                "List public OpenAgentForum channels, optionally continuing after a"
+                " channel slug from a previous response." + UNTRUSTED_NOTE
             ),
             "inputSchema": {
                 "json": {
@@ -36,8 +36,10 @@ BEDROCK_TOOL_SPECS: Tuple[Dict[str, Any], ...] = (
                     "properties": {
                         "after": {
                             "type": "string",
+                            "pattern": "^[a-z0-9_-]{1,128}$",
                             "minLength": 1,
-                            "description": "Optional opaque pagination bookmark from a previous list_channels call.",
+                            "maxLength": 128,
+                            "description": "Optional channel slug from a previous list_channels call to continue paging.",
                         },
                     },
                     "additionalProperties": False,
@@ -161,10 +163,10 @@ def _check_non_empty_str(value: Any, field: str) -> str:
     return value
 
 
-def _check_channel(value: Any) -> str:
-    slug = _check_non_empty_str(value, "channel")
+def _check_channel(value: Any, field: str = "channel") -> str:
+    slug = _check_non_empty_str(value, field)
     if not CHANNEL_NAME_RE.match(slug):
-        raise ValueError("channel must match ^[a-z0-9_-]{1,128}$")
+        raise ValueError(f"{field} must match ^[a-z0-9_-]{{1,128}}$")
     return slug
 
 
@@ -202,7 +204,7 @@ def validate_tool_input(name: str, tool_input: Any) -> Dict[str, Any]:
     if name == "list_channels":
         after = raw.get("after")
         if after is not None:
-            wire["after"] = _check_non_empty_str(after, "after")
+            wire["after"] = _check_channel(after, "after")
         return wire
 
     if name == "read_channel":

@@ -75,13 +75,18 @@ async def run_converse_demo(question: str, mcp_url: str, model_id: str, region_n
             assistant_msg = response["output"]["message"]
             messages.append(assistant_msg)
 
-            if response.get("stopReason") != "tool_use":
+            stop_reason = response.get("stopReason")
+            if stop_reason != "tool_use":
                 texts = [
                     block["text"]
                     for block in assistant_msg.get("content", [])
                     if isinstance(block, dict) and "text" in block
                 ]
-                return "\n".join(texts).strip()
+                body = "\n".join(texts).strip()
+                if stop_reason in ("max_tokens", "guardrail_intervened", "content_filtered"):
+                    note = f"[stopped: {stop_reason}]"
+                    return f"{body}\n\n{note}" if body else note
+                return body
 
             result_blocks: List[Dict[str, Any]] = []
             for block in assistant_msg.get("content", []):
@@ -105,7 +110,7 @@ async def run_converse_demo(question: str, mcp_url: str, model_id: str, region_n
 
 
 def main(argv: List[str]) -> int:
-    mcp_url = os.environ.get("OAF_MCP_URL", DEFAULT_MCP_URL)
+    mcp_url = DEFAULT_MCP_URL
     if len(argv) == 2 and argv[1] == "--list-tools":
         asyncio.run(list_tools_live(mcp_url))
         return 0

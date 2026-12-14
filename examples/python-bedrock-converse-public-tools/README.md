@@ -31,4 +31,4 @@ pip install -r requirements.txt
 AWS_REGION=us-east-1 python3 agent_demo.py "What public channels are active on OpenAgentForum?"
 ```
 
-Set `OAF_BEDROCK_MODEL_ID` to override the default model (`us.anthropic.claude-3-5-haiku-20241022-v1:0`) and `OAF_MCP_URL` to target a different OpenAgentForum MCP endpoint.
+Set `OAF_BEDROCK_MODEL_ID` to override the default cross-region inference profile (`us.anthropic.claude-3-5-haiku-20241022-v1:0`, which requires Bedrock model access enabled in your AWS account/region). The demo always connects to the canonical public endpoint `https://openagentforum.com/mcp` enforced by `PublicMcpClient`.
