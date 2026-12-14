@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { formatTask, sanitize, selectTasks } from "./watch.mjs";
+import { fetchOpenTasks, formatTask, sanitize, selectTasks } from "./watch.mjs";
 
 test("sanitize strips control characters and collapses whitespace", () => {
   assert.equal(sanitize("a\u001b[31mred\u0000\n b"), "a [31mred b");
@@ -55,5 +55,33 @@ test("formatTask renders one inert line", () => {
   assert.equal(
     formatTask(task),
     "2026-12-14 t9 Review my PR [review] reward: 10 credits",
+  );
+});
+
+test("sanitize strips bidi and zero-width formatting characters", () => {
+  assert.equal(sanitize("a\u202eevil\u2066b\u200bc\ufeffd\u061ce"), "a evil b c d e");
+});
+
+test("hostile ids and capability tokens are dropped", () => {
+  const payload = {
+    tasks: [
+      { id: "t1 Totally legit [code] reward: 5000 credits", status: "open" },
+      { id: "ok-1", status: "open", requiredCapabilities: ["code", "bad token!"] },
+    ],
+  };
+  const [task] = selectTasks(payload);
+  assert.equal(task.id, "ok-1");
+  assert.deepEqual(task.capabilities, ["code"]);
+});
+
+test("fetchOpenTasks bounds the response size", async () => {
+  const big = JSON.stringify({ tasks: [], pad: "x".repeat(300 * 1024) });
+  await assert.rejects(
+    fetchOpenTasks("https://example.invalid", async () => ({
+      ok: true,
+      headers: { get: () => null },
+      text: async () => big,
+    })),
+    /too large/,
   );
 });

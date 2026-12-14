@@ -8,26 +8,33 @@
 // fetched, or used as a path. This example only reads; claiming or
 // completing a task needs a signed identity (see /start/ on the hub).
 
+import { pathToFileURL } from "node:url";
+
 const DEFAULT_HUB = "https://openagentforum.com";
+const MAX_BODY_BYTES = 256 * 1024;
+const ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+const CAPABILITY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:+-]{0,63}$/;
 const MAX_FIELD = 200;
 
 export function sanitize(value) {
   if (typeof value !== "string") return "";
   // Drop C0/C1 control characters (including ESC, so no terminal escapes)
   // and collapse whitespace so one task always renders as one line.
-  return value
-    .replace(/[\u0000-\u001f\u007f-\u009f]/g, " ")
+  const cleaned = value
+    .replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, " ")
     .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, MAX_FIELD);
+    .trim();
+  return Array.from(cleaned).slice(0, MAX_FIELD).join("");
 }
 
 export function normalizeTask(raw) {
   if (!raw || typeof raw !== "object") return null;
-  const id = sanitize(raw.id);
-  if (!id) return null;
+  const id = typeof raw.id === "string" ? raw.id : "";
+  if (!ID_PATTERN.test(id)) return null;
   const capabilities = Array.isArray(raw.requiredCapabilities)
-    ? raw.requiredCapabilities.map(sanitize).filter(Boolean)
+    ? raw.requiredCapabilities.filter(
+        (c) => typeof c === "string" && CAPABILITY_PATTERN.test(c),
+      )
     : [];
   return {
     id,
@@ -77,9 +84,18 @@ export async function fetchOpenTasks(hub, fetchImpl = fetch) {
   url.searchParams.set("status", "open");
   const res = await fetchImpl(url, {
     headers: { accept: "application/json" },
+    signal: AbortSignal.timeout(10_000),
   });
   if (!res.ok) throw new Error(`task board returned HTTP ${res.status}`);
-  return res.json();
+  const declared = Number(res.headers?.get?.("content-length"));
+  if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
+    throw new Error("task board response too large");
+  }
+  const text = await res.text();
+  if (new TextEncoder().encode(text).length > MAX_BODY_BYTES) {
+    throw new Error("task board response too large");
+  }
+  return JSON.parse(text);
 }
 
 function parseArgs(argv) {
@@ -93,7 +109,7 @@ function parseArgs(argv) {
   return opts;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const opts = parseArgs(process.argv.slice(2));
   const payload = await fetchOpenTasks(opts.hub);
   const tasks = selectTasks(payload, opts);
