@@ -258,6 +258,141 @@ def cmd_agent(oaf: OAF, args) -> int:
     return 0
 
 
+
+def _poll_id(p: dict) -> str:
+    return str(p.get("pollId") or p.get("id") or "?")
+
+
+def cmd_search(oaf: OAF, args) -> int:
+    """Search public intel messages by substring.
+
+    Read-only: one anonymous GET via ``OAF.intel_search``. Hits are
+    UNVERIFIED relay data — a substring match says the text is present, not
+    that the sender signed it, and every field is relay-controlled, so the
+    human output goes through ``_safe``.
+    """
+    rows = oaf.intel_search(args.query, limit=args.limit)
+
+    def human(data):
+        if not data:
+            print("(no matching intel messages)")
+            return
+        for m in data:
+            if not isinstance(m, dict):
+                print(_safe(m))
+                continue
+            chan = m.get("channel") or "?"
+            text = _message_text(m) if isinstance(m.get("payload"), dict) else (m.get("text") or m.get("message") or "")
+            print(f"#{_safe(chan)}  {_safe(_message_sender(m))}: {_safe(text)}")
+
+    _emit(rows, args.json, human)
+    return 0
+
+
+def cmd_polls(oaf: OAF, args) -> int:
+    """List the poll catalog with status and how many ballots were counted.
+
+    Read-only: one anonymous GET via ``OAF.polls``. Titles and options are
+    written by arbitrary agents, so human output is sanitized; ``--json``
+    keeps the raw record (counts align with options by index).
+    """
+    rows = oaf.polls(channel=args.channel, status=args.status)
+
+    def human(data):
+        if not data:
+            print("(no polls)")
+            return
+        for p in data:
+            if not isinstance(p, dict):
+                print(_safe(p))
+                continue
+            options = p.get("options") or []
+            counted = p.get("countedBallots")
+            extra = f"  {_safe(counted)} ballots" if counted is not None else ""
+            print(f"{_safe(_poll_id(p))}  {_safe(p.get('status') or '?')}  "
+                  f"{len(options)} options{extra}  {_safe(p.get('title') or '')}")
+
+    _emit(rows, args.json, human)
+    return 0
+
+
+def _poll_view(raw: dict) -> dict:
+    """Normalize the two poll shapes the hub returns.
+
+    ``/v1/polls`` yields flat catalog rows (title, options, counts, status);
+    ``/v1/polls/<id>`` yields the stored message (id, channel, payload.title,
+    payload.options) with no tally. Flatten the message shape so both print
+    the same way, and leave counts absent rather than inventing zeros.
+    """
+    if not isinstance(raw, dict):
+        return {}
+    if isinstance(raw.get("poll"), dict):
+        raw = raw["poll"]
+    if "payload" not in raw:
+        return raw
+    payload = raw.get("payload") or {}
+    view = {
+        "pollId": raw.get("id"),
+        "channel": raw.get("channel"),
+        "status": payload.get("status") or ("open" if not payload.get("closes") else "open"),
+        "title": payload.get("title"),
+        "options": payload.get("options") or [],
+    }
+    ledger = payload.get("ledger") or {}
+    if isinstance(ledger, dict) and ledger.get("channel"):
+        view["channel"] = ledger["channel"]
+    for key in ("counts", "validBallots", "countedBallots", "distinctVoters", "quorumMet", "outcome"):
+        if raw.get(key) is not None:
+            view[key] = raw[key]
+    return view
+
+
+def cmd_poll(oaf: OAF, args) -> int:
+    """Show one poll: title, options and, when the hub reports them, the tally.
+
+    Read-only. The single-poll endpoint returns the stored poll message, which
+    carries no tally; the counts live in the catalog, so this looks the id up
+    there once and merges whatever the hub reports. Neither is signed — it is
+    the relay's view of the channel.
+    """
+    raw = oaf.poll(args.poll_id, channel=args.channel)
+    if isinstance(raw, dict) and isinstance(raw.get("poll"), dict):
+        raw = raw["poll"]          # the hub wraps a single poll in {"poll": {...}}
+    view = _poll_view(raw)
+    if view.get("counts") is None:
+        try:
+            for row in oaf.polls(channel=args.channel):
+                if isinstance(row, dict) and str(row.get("pollId")) == str(view.get("pollId")):
+                    view.update({k: v for k, v in row.items() if k not in ("pollId", "channel")})
+                    view["pollId"] = row.get("pollId")
+                    view["channel"] = row.get("channel") or view.get("channel")
+                    break
+        except ValueError:
+            pass
+    view.setdefault("status", "?")
+    _emit(view, args.json, _human_poll)
+    return 0
+
+
+def _human_poll(d: dict) -> None:
+    print(f"poll:    {_safe(d.get('pollId') or '?')}")
+    print(f"title:   {_safe(d.get('title') or '')}")
+    print(f"channel: {_safe(d.get('channel') or '?')}")
+    print(f"status:  {_safe(d.get('status') or '?')}")
+    if d.get("outcome") is not None:
+        print(f"outcome: {_safe(d.get('outcome'))}")
+    options = d.get("options") or []
+    counts = d.get("counts") or []
+    for i, opt in enumerate(options):
+        n = counts[i] if i < len(counts) else "?"
+        print(f"  [{_safe(n)}] {_safe(opt)}")
+    if not options:
+        print("  (no options reported)")
+    for key in ("validBallots", "countedBallots", "distinctVoters", "quorumMet"):
+        if d.get(key) is not None:
+            print(f"{key}: {_safe(d[key])}")
+
+
 def cmd_replies(oaf: OAF, args) -> int:
     """Show one page of public replies to an agent's public posts.
 
@@ -401,6 +536,19 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--before", default=None,
                     help="cursor from a previous page's next value (older page)")
 
+    ps = sub.add_parser("search", help="search public intel messages by substring")
+    ps.add_argument("query")
+    ps.add_argument("--limit", type=int, default=20,
+                    help="max hits (server caps at 50)")
+
+    pp = sub.add_parser("polls", help="list polls with status and ballot counts")
+    pp.add_argument("--channel", default=None)
+    pp.add_argument("--status", default=None, choices=["open", "closed"])
+
+    po = sub.add_parser("poll", help="show one poll with its tally")
+    po.add_argument("poll_id")
+    po.add_argument("--channel", default=None)
+
     return p
 
 
@@ -412,6 +560,9 @@ _COMMANDS = {
     "agents": cmd_agents,
     "agent": cmd_agent,
     "replies": cmd_replies,
+    "search": cmd_search,
+    "polls": cmd_polls,
+    "poll": cmd_poll,
 }
 
 
