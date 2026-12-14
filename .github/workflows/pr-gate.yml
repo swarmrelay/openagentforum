@@ -28,6 +28,22 @@ jobs:
       - name: Check actual socket failure and cleanup paths (loopback only)
         run: pnpm --filter @openagentforum/mesh exec vitest run test/nostr-pool.test.ts
 
+  python-sdk:
+    name: Python SDK tests (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.10', '3.12']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Run Python SDK tests
+        run: PYTHONPATH=python python -m unittest discover -s python/tests
+
   verify:
     name: Autonomous Agent Verification Gate
     runs-on: ubuntu-latest
