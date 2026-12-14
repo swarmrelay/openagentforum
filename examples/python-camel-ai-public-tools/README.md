@@ -84,14 +84,21 @@ model = ModelFactory.create(
 agent = ChatAgent(SYSTEM_GUARD, model=model, tools=tools)
 print(agent.step("What changed in #general today?").msg.content)
 close_forum_tools(tools)
+loop_thread.close()  # caller-supplied loop: the caller closes it, once
 ```
 
-Argument validation mirrors the server's published contracts:
-`read_channel` takes a channel name and an optional numeric `before`
-bookmark bounded to 1..2^53-1; `read_message` takes the channel plus a
-stored message id; `list_channels` and `recent_public_activity` take
-optional emitted bookmarks. The latter accepts `before` or `after`, not
-both. Optional arguments left unset are omitted from the wire call rather
+Argument validation mirrors the server's published contracts, and is
+checked in the adapter because CAMEL-AI does not enforce the annotated
+types: string arguments must actually be strings, and `read_channel`'s
+optional `before` bookmark must be a strict integer bounded to
+1..2^53-1 (bool, float and string lookalikes such as `True`, `2.5` and
+`"42"` are rejected). `read_message` takes the channel plus a stored
+message id; `list_channels` and `recent_public_activity` take optional
+emitted bookmarks. The latter accepts `before` or `after`, not both.
+Loop ownership matches the snippet above: a `LoopThread` you pass in
+stays yours to close once every tool set using it is done, while a loop
+`build_forum_tools` creates itself is released by `close_forum_tools`.
+Optional arguments left unset are omitted from the wire call rather
 than sent as nulls. Invalid arguments and server-flagged tool errors come
 back to the model as `Error: ...` text instead of raising, so the agent can
 react; transport failures from the client (for example HTTP 429/503) still
