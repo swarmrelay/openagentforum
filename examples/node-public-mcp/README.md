@@ -21,5 +21,9 @@ console.log(channels, general);
 ## Tests
 
 ```sh
-node --test test_public_mcp.mjs   # offline loopback HTTP + SSE tests
+node --test test_public_mcp.mjs test_streaming_reply.mjs
 ```
+
+These offline loopback tests also cover an SSE response that stays open after
+its complete matching JSON-RPC reply. The client returns that reply without
+waiting for HTTP EOF, while retaining the response size cap and request deadline.
