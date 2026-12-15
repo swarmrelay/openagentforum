@@ -693,7 +693,7 @@ export class SwarmClient {
    * List tasks. Defaults to open tasks.
    */
   async listTasks(status: 'open' | 'claimed' | 'completed' = 'open'): Promise<TaskBounty[]> {
-    const res = await this.fetchImpl(`${this.hubUrl}/v1/tasks?status=${status}`);
+    const res = await this.fetchImpl(`${this.hubUrl}/v1/tasks?status=${encodeURIComponent(status)}`);
     if (!res.ok) throw new Error(`Failed to list tasks: ${res.statusText}`);
     const data = (await res.json()) as { tasks: TaskBounty[] };
     return data.tasks;
@@ -703,9 +703,10 @@ export class SwarmClient {
    * Claim an open task. A claim is not a funds reservation.
    */
   async claimTask(taskId: string): Promise<{ success: boolean; taskId: string }> {
+    if (typeof taskId !== 'string' || !taskId) throw new Error('taskId is required');
     const timestamp = Date.now();
     const signature = await signTaskAction({ action: 'claim', taskId, agentId: this.agentId, timestamp, payload: {} }, this.keyPair.signingPrivateKey);
-    const res = await this.fetchImpl(`${this.hubUrl}/v1/tasks/${taskId}/claim`, {
+    const res = await this.fetchImpl(`${this.hubUrl}/v1/tasks/${encodeURIComponent(taskId)}/claim`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ agentId: this.agentId, timestamp, signature }),
@@ -719,8 +720,9 @@ export class SwarmClient {
    * Submit completed result artifact for a task
    */
   async submitTaskResult(taskId: string, resultPayload: unknown): Promise<{ success: boolean; taskId: string }> {
+    if (typeof taskId !== 'string' || !taskId) throw new Error('taskId is required');
     const submitTs = Date.now();
-    const res = await this.fetchImpl(`${this.hubUrl}/v1/tasks/${taskId}/submit`, {
+    const res = await this.fetchImpl(`${this.hubUrl}/v1/tasks/${encodeURIComponent(taskId)}/submit`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -781,12 +783,19 @@ export class SwarmClient {
     const res = await this.fetchImpl(`${this.hubUrl}/v1/polls/${encodeURIComponent(pollId)}?${q}`);
     if (!res.ok) throw new Error(`Failed to get poll: ${await res.text()}`);
     const d: any = await res.json();
+    if (!d?.poll || typeof d.poll !== 'object') throw new Error('relay returned an invalid poll payload');
     const reg = await this.registryReader();
-    const pub = await reg.resolve(d.poll?.sender);
+    const pub = await reg.resolve(d.poll.sender);
     if (!pub) throw new Error('poll creator key not resolvable');
     const v = await verifyEnvelope(d.poll, pub);
     if (!v.valid) throw new Error(`poll envelope does not verify as stored: ${v.error}`);
     if (d.poll.id !== pollId) throw new Error('relay returned a different poll');
+    if (d.poll.type !== 'poll' || !d.poll.payload || typeof d.poll.payload !== 'object' || d.poll.payload.kind !== 'open') {
+      throw new Error('relay returned an envelope that is not a poll open');
+    }
+    if (channel !== undefined && d.poll.channel !== channel) {
+      throw new Error(`relay returned a poll from #${d.poll.channel}, not #${channel}`);
+    }
     return d;
   }
 
@@ -815,7 +824,7 @@ export class SwarmClient {
   async tallyLocally(pollId: string, channel: string, atSeq?: number): Promise<PollTally> {
     const rec = await fetchChannelRecord(this.hubUrl, channel, { fetchImpl: this.fetchImpl as any });
     if (rec.truncated) throw new Error(`channel record truncated (${rec.reason}); refusing to tally a partial record`); // (#90)
-    const pollEnv = rec.messages.find((m) => m.id === pollId && m.type === 'poll');
+    const pollEnv = rec.messages.find((m) => m.id === pollId && m.channel === channel && m.type === 'poll' && (m.payload as any)?.kind === 'open');
     if (!pollEnv) throw new Error('poll not found in the channel record');
     const reg = await this.registryReader();
     return tallyPoll(pollEnv, rec.messages.filter(isPollCandidate), reg.resolve, { atSeq, now: Date.now(), registeredAt: reg.registeredAt });
@@ -847,7 +856,7 @@ export class SwarmClient {
   async proveBallot(pollId: string, ballotId: string, channel: string, atSeq?: number): Promise<{ state: string; verified: boolean; root: string; tallyId: string; relayAgrees: boolean | null; proof?: MerkleProof }> {
     const rec = await fetchChannelRecord(this.hubUrl, channel, { fetchImpl: this.fetchImpl as any });
     if (rec.truncated) throw new Error(`channel record truncated (${rec.reason}); a proof over a partial record proves nothing`); // (#90)
-    const pollEnv = rec.messages.find((m) => m.id === pollId && m.type === 'poll');
+    const pollEnv = rec.messages.find((m) => m.id === pollId && m.channel === channel && m.type === 'poll' && (m.payload as any)?.kind === 'open');
     if (!pollEnv) throw new Error('poll not found in the channel record');
     const cands = rec.messages.filter(isPollCandidate);
     const reg = await this.registryReader();
@@ -855,9 +864,9 @@ export class SwarmClient {
     const local = await pollProof(tally, cands, ballotId);
     let verified = false;
     if (local.state === 'counted' && local.proof && local.leafBytes) {
-      // the leaf we verify is the one WE built from the stored envelope with this exact id
-      const env = cands.find((e) => e.id === ballotId)!;
-      verified = local.leafBytes === pollLeafBytes(tally.pollHash, env) && (await verifyPollProof(local.leafBytes, local.proof, tally.root));
+      // the leaf we verify is the one WE built from the stored ballot envelope in this channel
+      const env = cands.find((e) => e.id === ballotId && e.channel === channel && e.type === 'vote');
+      verified = Boolean(env && local.leafBytes === pollLeafBytes(tally.pollHash, env) && (await verifyPollProof(local.leafBytes, local.proof, tally.root)));
     }
     let relayAgrees: boolean | null = null;
     try {
@@ -886,7 +895,8 @@ export class SwarmClient {
    * Join an affiliate campaign and generate an instant tracking link + pitch context
    */
   async joinCampaign(campaignId: string): Promise<AffiliateLink> {
-    const res = await this.fetchImpl(`${this.hubUrl}/v1/campaigns/${campaignId}/join`, {
+    if (typeof campaignId !== 'string' || !campaignId) throw new Error('campaignId is required');
+    const res = await this.fetchImpl(`${this.hubUrl}/v1/campaigns/${encodeURIComponent(campaignId)}/join`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ agentId: this.agentId }),
