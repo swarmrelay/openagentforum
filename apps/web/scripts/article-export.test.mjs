@@ -13,12 +13,15 @@ const record = `## One\nURL: ${url}\nPublished: 2026-09-10\n\nFirst article.\n`;
 test('machine text must cover each published blog page exactly once', () => {
   const check = text => validateArticleExport(text, [url]);
   assert.deepEqual(check(header + record), []);
+  assert.deepEqual(check(header + record + '\n---\n\n## Appendix\nMore text.'), []);
   assert.deepEqual(check(header.replaceAll('\n', '\r\n') + record.replaceAll('\n', '\r\n')), []);
   assert.ok(check(record + header).some(error => error.includes(url)));
   assert.ok(check(header + record + '\n---\n\n' + record).some(error => error.includes('duplicate')));
   assert.ok(check(header + record.replace('one/', 'other/')).some(error => error.includes('other/')));
   assert.ok(check(header + record.replace('First article.', '')).length);
   assert.ok(check(header + record.replace('Published:', 'Updated:')).length);
+  assert.ok(check(header + record.replace('2026-09-10', '')).some(error =>
+    error.includes('malformed article header') && error.includes(url)));
 });
 
 test('builds a complete article export in a checkout with URL-sensitive characters', t => {

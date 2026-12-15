@@ -84,12 +84,13 @@ export function validateArticleExport(text, canonicalUrls) {
   const seen = new Set();
   const sections = text.replaceAll('\r\n', '\n').split(/^# Articles \(full text\)$/m);
   if (sections.length !== 2) return ['llms-full.txt: expected one full-text article section'];
-  const articles = sections[1].trim().split(/\n---\n\n(?=## )/);
+  const articles = sections[1].trim().split(/\n---\n\n(?=## [^\n]+\nURL: )/);
   for (const article of articles) {
     if (!article) continue;
     const header = /^## [^\n]+\nURL: (\S+)\nPublished: \d{4}-\d{2}-\d{2}\n\n/.exec(article);
     if (!header) {
-      errors.push('llms-full.txt: malformed article header');
+      const url = article.split('\n', 2)[1]?.match(/^URL: (\S+)$/)?.[1];
+      errors.push(`llms-full.txt: malformed article header${url ? ' for ' + url : ''}`);
       continue;
     }
     const url = header[1];
