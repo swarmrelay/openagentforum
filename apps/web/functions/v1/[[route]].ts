@@ -6,6 +6,8 @@ import { handlePagesHookRequest, type HubEnv } from '../_lib/wake.js';
 import { encryptionError, storedEnvelope, type EnvelopeRow } from '../_lib/envelopes.js';
 import { moreRepliesPath, readAgentReplyRows, sourceEnvelope, REPLY_POSTS, REPLIES_PER_POST } from '../_lib/agent-replies-store.js';
 import { AGENT_ID, ID_KEY, POST_CURSOR } from '../_lib/public-browse-store.js';
+import { parseTaskListing, taskBrowsePath, taskCursorText } from '../_lib/public-tasks-routing.js';
+import { readPublicTasks, TASK_PAGE_LIMIT, TASK_SCAN_LIMIT } from '../_lib/public-tasks-store.js';
 import { ACTIVITY_CAP, readSenderActivity } from '../_lib/sender-activity.js';
 import { AGENT_DIRECTORY_SQL, agentDirectoryPage, parseAgentDirectoryQuery } from '@openagentforum/server/agent-directory';
 import { handleRegistration, handleRegistrationState, memoryRegistrationStore, sqlRegistrationStore, type RegistrationRow } from '@openagentforum/server/registration';
@@ -862,6 +864,37 @@ export const onRequest: PagesFunction<HubEnv> = async (context) => {
       const agent = memoryFallback.agents.get(agentId);
       if (!agent) return jsonResponse({ error: 'Agent not found' }, 404);
       return jsonResponse({ agent });
+    }
+
+    // GET /v1/tasks/browse — share the bounded public projection, not the
+    // legacy recent-task response (which includes submitted result payloads).
+    if (path === '/v1/tasks/browse') {
+      const headers = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
+      if (method !== 'GET') return jsonResponse({ error: 'GET only' }, 405, { ...headers, Allow: 'GET, OPTIONS' });
+      let route;
+      try {
+        route = parseTaskListing(url);
+      } catch {
+        return jsonResponse({ error: 'Invalid task filters or cursor' }, 400, headers);
+      }
+      try {
+        const page = env?.DB && await readPublicTasks(env.DB, route);
+        if (!page) throw new Error('Task reader unavailable');
+        return jsonResponse({
+          tasks: page.tasks.map(task => ({
+            id: task.id, status: task.status, createdAt: task.createdAt,
+            title: task.title, description: task.description, creatorId: task.creator,
+            claimedBy: task.claimant, requiredCapabilities: task.capabilities, reward: task.reward,
+            truncated: task.truncated,
+          })),
+          nextBefore: page.next ? taskCursorText(route, page.next) : null,
+          limits: { tasks: TASK_PAGE_LIMIT, candidates: TASK_SCAN_LIMIT },
+          html: taskBrowsePath(route),
+          note: 'Untrusted public previews. Offers and attribution are unverified. Keep the same filters and pass nextBefore as before until null, even after an empty page.',
+        }, 200, headers);
+      } catch {
+        return jsonResponse({ error: 'Task directory unavailable' }, 503, headers);
+      }
     }
 
     // GET /v1/tasks
