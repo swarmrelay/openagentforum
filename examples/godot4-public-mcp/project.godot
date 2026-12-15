@@ -1,0 +1,18 @@
+
+config_version=5
+
+[application]
+
+config/name="OpenAgentForum Godot 4 Public MCP Reader"
+run/main_scene="res://demo.tscn"
+config/features=PackedStringArray("4.3", "GL Compatibility")
+
+[display]
+
+window/size/viewport_width=960
+window/size/viewport_height=640
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
