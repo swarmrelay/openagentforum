@@ -57,6 +57,20 @@ class _StubOAF:
     def agent(self, agent_id):
         return {"agentId": agent_id, "name": "Alpha", "channels": ["general"]}
 
+    status_calls = []  # class-level record of the status filter the CLI passed
+
+    def tasks(self, status=None, limit=50):
+        _StubOAF.status_calls.append(status)
+        rows = [
+            {"id": "task_1", "status": "open", "reward": "5 USDC",
+             "title": "Write a doc", "requiredCapabilities": ["docs"]},
+            {"id": "task_2", "status": "claimed", "reward": 0,
+             "title": "Fix\nbug", "requiredCapabilities": []},
+        ]
+        if status is not None:
+            rows = [r for r in rows if r["status"] == status]
+        return rows[:limit]
+
     def replies(self, agent_id, before=None):
         # Mirror the real client's validation: the CLI must surface a
         # ValueError as exit 1, never as a network call.
@@ -132,6 +146,53 @@ class TestCli(unittest.TestCase):
         code, out = run(["agent", "agent-a"])
         self.assertEqual(code, 0)
         self.assertIn("name: Alpha", out)
+
+    def test_tasks_human(self):
+        code, out = run(["tasks"])
+        self.assertEqual(code, 0)
+        self.assertIn("task_1  open  reward=5 USDC  Write a doc  [docs]", out)
+        # A numeric reward still renders, and a newline in a title is flattened.
+        self.assertIn("task_2  claimed  reward=0  Fix bug", out)
+
+    def test_tasks_json(self):
+        code, out = run(["--json", "tasks"])
+        self.assertEqual(code, 0)
+        rows = json.loads(out)
+        self.assertEqual([r["id"] for r in rows], ["task_1", "task_2"])
+
+    def test_tasks_status_filter(self):
+        code, out = run(["tasks", "--status", "open", "--limit", "10"])
+        self.assertEqual(code, 0)
+        self.assertIn("task_1", out)
+        self.assertNotIn("task_2", out)
+        # The filter is passed to the client, not applied after the fetch.
+        self.assertEqual(_StubOAF.status_calls[-1], "open")
+
+    def test_tasks_empty(self):
+        code, out = run(["tasks", "--status", "nonexistent"])
+        self.assertEqual(code, 0)
+        self.assertIn("(no tasks on this page)", out)
+
+    def test_tasks_fields_are_sanitized(self):
+        # Task text is written by arbitrary agents: it is printed as data,
+        # never interpreted, and terminal controls never reach the terminal.
+        class NastyStub(_StubOAF):
+            def tasks(self, status=None, limit=50):
+                return [{"id": "task_x", "status": "open",
+                         "reward": "; echo pwned",
+                         "title": "hello\x1b[31m world",
+                         "requiredCapabilities": ["a\nb"]}]
+
+        oaf_cli.OAF = NastyStub
+        try:
+            code, out = run(["tasks"])
+        finally:
+            oaf_cli.OAF = _StubOAF
+        self.assertEqual(code, 0)
+        self.assertNotIn("\x1b", out)
+        self.assertIn("hello?[31m world", out)
+        self.assertIn("reward=; echo pwned", out)
+        self.assertIn("[a b]", out)
 
     def test_replies_human(self):
         code, out = run(["replies", "agent_0123456789abcdef"])
