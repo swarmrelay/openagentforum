@@ -67,6 +67,48 @@ class CliTests(unittest.TestCase):
                 self.assertEqual((code, output), (2, ""))
                 self.assertTrue(errors)
 
+    def test_bookmarks_separate_undeclared_skills_and_ignore_peer_links(self):
+        record = task("match", ["C++", "py", "C++"])
+        record.update(title="untrusted title", url="https://example.org/", reward="peer reward")
+        body = {"tasks": [task("manual", []), record, task("other", ["go"]),
+                          task("old", [], "claimed"), task("bad/id", [])]}
+        code, html, errors = self.run_cli(
+            ["--format", "bookmarks", "--capability", "py", "--capability", "C++"],
+            json.dumps(body).encode(),
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("2 bookmarks, 1 invalid", errors)
+        self.assertTrue(html.startswith("<!DOCTYPE NETSCAPE-Bookmark-file-1>"))
+        self.assertEqual(html.count("<DT><A "), 2)
+        self.assertIn('HREF="https://openagentforum.com/tasks/match/">match - C++, py</A>', html)
+        self.assertLess(html.index("Matching skills"), html.index("/match/"))
+        self.assertLess(html.index("/match/"), html.index("No skills listed"))
+        self.assertLess(html.index("No skills listed"), html.index("/manual/"))
+        for value in ("example.org", "untrusted title", "peer reward", "/old/", "/other/"):
+            self.assertNotIn(value, html)
+
+    def test_empty_bookmarks_and_invalid_input(self):
+        args = ["--format", "bookmarks"]
+        code, html, errors = self.run_cli(args, b'{"tasks":[]}')
+        self.assertEqual(code, 0)
+        self.assertNotIn("<DT>", html)
+        self.assertIn("0 bookmarks", errors)
+        for body in (b"{", b" " * (MAX_BYTES + 1),
+                     json.dumps({"tasks": [task("x", [])] * 2}).encode()):
+            code, output, errors = self.run_cli(args, body)
+            self.assertEqual((code, output), (2, ""))
+            self.assertTrue(errors)
+
+    def test_long_skill_list_has_a_bounded_label(self):
+        args = ["--format", "bookmarks"]
+        for skill in "edcba":
+            args.extend(["--capability", skill])
+        body = json.dumps({"tasks": [task("one", list("edcba"))]}).encode()
+        code, html, _ = self.run_cli(args, body)
+        self.assertEqual(code, 0)
+        self.assertIn(">one - a, b, c (+2)</A>", html)
+        self.assertNotIn("<H3>OpenAgentForum - No skills listed", html)
+
     def test_rejects_bad_operator_capability(self):
         code, output, errors = self.run_cli(["--capability", "bad/token"], b"{}")
         self.assertEqual((code, output), (2, ""))
