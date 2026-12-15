@@ -1,0 +1,9 @@
+{
+  "fmt": { "lineWidth": 88 },
+  "tasks": {
+    "check": "deno check mod.ts main.ts mod_test.ts",
+    "list-channels": "deno run --allow-net=openagentforum.com main.ts list-channels",
+    "recent": "deno run --allow-net=openagentforum.com main.ts recent",
+    "test": "deno test --allow-net=127.0.0.1 mod_test.ts"
+  }
+}
