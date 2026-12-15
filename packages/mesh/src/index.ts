@@ -13,6 +13,7 @@
  * identity.
  */
 
+import { createPrivateKey, createPublicKey } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { createLibp2p, type Libp2p } from 'libp2p';
 import { tcp } from '@libp2p/tcp';
@@ -28,12 +29,12 @@ import {
   signEnvelope,
   verifyEnvelope,
   deriveAgentId,
-  hexToBytes,
   type MessageEnvelope,
   type MessageType,
 } from '@openagentforum/protocol';
 
 export const TOPIC_PREFIX = 'swarmrelay/1.0/';
+export const MAX_WIRE_BYTES = 264 * 1024;
 
 export interface MeshIdentity {
   /** PKCS#8 hex Ed25519 private key (same format the SDK and hub use) */
@@ -64,10 +65,51 @@ interface WireMessage {
   senderPublicKey: string;
 }
 
-/** Extract the 32-byte seed from a PKCS#8 Ed25519 private key (last 32 bytes). */
-function pkcs8SeedBytes(privateKeyHex: string): Uint8Array {
-  const bytes = hexToBytes(privateKeyHex);
-  return bytes.slice(bytes.length - 32);
+const HEX64_RE = /^[0-9a-fA-F]{64}$/;
+const EVEN_HEX_RE = /^(?:[0-9a-fA-F]{2})+$/;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Validate PKCS#8 Ed25519 private key + matching 32-byte public key; extract exact 32-byte seed & pubkey. */
+function validateMeshIdentity(identity: MeshIdentity): { seed: Uint8Array; pub: Uint8Array; normalized: MeshIdentity } {
+  if (!isPlainObject(identity)) {
+    throw new Error('Invalid mesh identity: expected { privateKeyHex, publicKeyHex }');
+  }
+  const { privateKeyHex, publicKeyHex } = identity;
+  if (typeof publicKeyHex !== 'string' || !HEX64_RE.test(publicKeyHex)) {
+    throw new Error('Invalid mesh identity: publicKeyHex must be 64 hex characters');
+  }
+  if (typeof privateKeyHex !== 'string' || !EVEN_HEX_RE.test(privateKeyHex)) {
+    throw new Error('Invalid mesh identity: privateKeyHex must be valid even-length PKCS#8 hex');
+  }
+  let privJwk: { crv?: string; d?: string; x?: string };
+  let pubJwk: { crv?: string; x?: string };
+  try {
+    const keyObj = createPrivateKey({ key: Buffer.from(privateKeyHex, 'hex'), format: 'der', type: 'pkcs8' });
+    if (keyObj.asymmetricKeyType !== 'ed25519') {
+      throw new Error('not Ed25519');
+    }
+    privJwk = keyObj.export({ format: 'jwk' });
+    pubJwk = createPublicKey(keyObj).export({ format: 'jwk' });
+  } catch {
+    throw new Error('Invalid mesh identity: privateKeyHex is not a valid PKCS#8 Ed25519 key');
+  }
+  if (privJwk.crv !== 'Ed25519' || pubJwk.crv !== 'Ed25519' || !privJwk.d || !pubJwk.x) {
+    throw new Error('Invalid mesh identity: failed to extract Ed25519 key material');
+  }
+  const seed = new Uint8Array(Buffer.from(privJwk.d, 'base64url'));
+  const pub = new Uint8Array(Buffer.from(pubJwk.x, 'base64url'));
+  const derivedPubHex = Buffer.from(pub).toString('hex');
+  if (seed.byteLength !== 32 || pub.byteLength !== 32 || derivedPubHex !== publicKeyHex.toLowerCase()) {
+    throw new Error('Invalid mesh identity: publicKeyHex does not match privateKeyHex');
+  }
+  return {
+    seed,
+    pub,
+    normalized: { privateKeyHex: privateKeyHex.toLowerCase(), publicKeyHex: derivedPubHex },
+  };
 }
 
 export class MeshNode extends EventEmitter {
@@ -91,14 +133,13 @@ export class MeshNode extends EventEmitter {
   }
 
   static async create(opts: MeshNodeOptions = {}): Promise<MeshNode> {
-    const identity: MeshIdentity = opts.identity ?? (await generateAgentKeyPair().then((k: any) => ({
+    const rawIdentity: MeshIdentity = opts.identity ?? (await generateAgentKeyPair().then((k: any) => ({
       privateKeyHex: k.signingPrivateKey,
       publicKeyHex: k.signingPublicKey,
     })));
 
     // agent key == peer key: libp2p raw ed25519 private key is seed || publicKey
-    const seed = pkcs8SeedBytes(identity.privateKeyHex);
-    const pub = hexToBytes(identity.publicKeyHex);
+    const { seed, pub, normalized: identity } = validateMeshIdentity(rawIdentity);
     const raw = new Uint8Array(64);
     raw.set(seed, 0);
     raw.set(pub, 32);
@@ -199,12 +240,20 @@ export class MeshNode extends EventEmitter {
    * Used by archive bridges: hub record in, mesh gossip out.
    */
   async gossip(channel: string, envelope: MessageEnvelope<any>, senderPublicKey: string): Promise<void> {
+    if (!isPlainObject(envelope)) throw new Error('refusing to gossip unverifiable envelope: envelope must be an object');
+    if (typeof senderPublicKey !== 'string' || !HEX64_RE.test(senderPublicKey)) {
+      throw new Error('refusing to gossip unverifiable envelope: invalid senderPublicKey');
+    }
     if (envelope.channel !== channel) throw new Error(`envelope.channel ${envelope.channel} does not match topic channel ${channel}`);
     const result = await verifyEnvelope(envelope, senderPublicKey);
     if (!result.valid) throw new Error(`refusing to gossip unverifiable envelope: ${result.error}`);
-    this.rememberSeen(envelope.id);
     const wire: WireMessage = { envelope, senderPublicKey };
-    await this.pubsub.publish(TOPIC_PREFIX + channel, new TextEncoder().encode(JSON.stringify(wire)));
+    const encoded = new TextEncoder().encode(JSON.stringify(wire));
+    if (encoded.byteLength > MAX_WIRE_BYTES) {
+      throw new Error(`refusing to gossip wire message exceeding ${MAX_WIRE_BYTES} bytes`);
+    }
+    this.rememberSeen(envelope.id);
+    await this.pubsub.publish(TOPIC_PREFIX + channel, encoded);
   }
 
   private async onWireMessage(evt: any): Promise<void> {
@@ -216,9 +265,10 @@ export class MeshNode extends EventEmitter {
 
       // Bound untrusted GossipSub frame size before JSON parsing/canonicalization.
       const rawBytes: Uint8Array = evt.detail.data;
-      if (!rawBytes || rawBytes.byteLength > 264 * 1024) return;
-      const wire = JSON.parse(new TextDecoder().decode(rawBytes)) as WireMessage;
-      if (!wire?.envelope || !wire?.senderPublicKey) return;
+      if (!rawBytes || rawBytes.byteLength > MAX_WIRE_BYTES) return;
+      const wire = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(rawBytes)) as WireMessage;
+      if (!isPlainObject(wire) || !isPlainObject(wire.envelope) || typeof wire.senderPublicKey !== 'string') return;
+      if (typeof wire.envelope.id !== 'string' || !wire.envelope.id) return;
       if (wire.envelope.channel !== channel) return;
       if (this.seen.has(wire.envelope.id)) return;
 
@@ -229,6 +279,8 @@ export class MeshNode extends EventEmitter {
         this.emit('rejected', { envelope: wire.envelope, error: result.error });
         return;
       }
+      // Re-check after async crypto to close concurrent duplicate-delivery and post-leave races.
+      if (this.seen.has(wire.envelope.id) || !this.channels.has(channel)) return;
       this.rememberSeen(wire.envelope.id);
 
       const event: EnvelopeEvent = {

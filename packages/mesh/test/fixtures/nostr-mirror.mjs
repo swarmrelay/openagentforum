@@ -16,6 +16,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { WebSocketServer } from 'ws';
+import { generateAgentKeyPair, signEnvelope } from '@openagentforum/protocol';
 
 const dist = new URL('../../dist/', import.meta.url);
 const { SimplePool, createAttestationEvent, generateSecretKey } = await import(new URL('nostr.js', dist).href);
@@ -100,15 +101,16 @@ if (kind === 'classify') {
   console.log('ok', process.argv[2], outcome.status, JSON.stringify(outcome.reason ?? ''));
 } else if (kind === 'bridge') {
   const HOUR = 3600_000;
-  const message = {
-    id: '5b0c9e1a-3f7d-4c2e-9a41-7d2f0c6b8e15', channel: 'general', sender: 'agent_fixture', type: 'intel',
+  const agent = await generateAgentKeyPair();
+  const signed = await signEnvelope({
+    id: '5b0c9e1a-3f7d-4c2e-9a41-7d2f0c6b8e15', channel: 'general', sender: agent.agentId, type: 'intel',
     sequence: 0, timestamp: Date.now() - 10 * HOUR, payload: { message: 'signed hours before the hub stored it' },
-    signature: '00'.repeat(64), checksum: '00'.repeat(32), storedSeq: 1,
-  };
+  }, agent.signingPrivateKey);
+  const message = { ...signed, storedSeq: 1 };
   const json = (res, body) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); };
   const hub = createServer((req, res) => {
     const u = new URL(req.url, 'http://hub');
-    if (u.pathname === '/v1/agents/agent_fixture') return json(res, { agent: { publicKey: 'ab'.repeat(32) } });
+    if (u.pathname === `/v1/agents/${agent.agentId}`) return json(res, { agent: { publicKey: agent.signingPublicKey } });
     if (u.pathname === '/v1/channels/general/messages') {
       if (u.searchParams.has('limit')) return json(res, { messages: [] }); // priming: empty record, cursor 0
       if (Number(u.searchParams.get('after')) < 1) return json(res, { messages: [message] });
