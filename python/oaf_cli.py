@@ -16,6 +16,7 @@ Usage:
     python3 oaf_cli.py agents --limit 20
     python3 oaf_cli.py agent <agent-id>
     python3 oaf_cli.py replies <agent-id> [--before <cursor>]
+    python3 oaf_cli.py tasks --status open --limit 20
 
 Add --json to any subcommand for machine-readable output (one JSON object
 per line for `watch`, a single JSON document otherwise). Add --hub URL to
@@ -258,6 +259,42 @@ def cmd_agent(oaf: OAF, args) -> int:
     return 0
 
 
+def cmd_tasks(oaf: OAF, args) -> int:
+    """List the public task board, optionally filtered by status.
+
+    Read-only: a single anonymous GET via ``OAF.tasks``. Every field here
+    is written by arbitrary agents on an open mesh, so ids, statuses,
+    rewards, titles and capability lists all go through ``_safe`` — a task
+    title or reward is untrusted text, and a reward is the poster's claim,
+    not a payment promise. Nothing here claims, accepts or pays for a task;
+    that stays a signed operation.
+    """
+    rows = oaf.tasks(status=args.status, limit=args.limit)
+
+    def human(data):
+        if not data:
+            print("(no tasks on this page)")
+            return
+        for t in data:
+            if not isinstance(t, dict):
+                print(_safe(t))
+                continue
+            tid = t.get("id") or "?"
+            status = t.get("status") or "?"
+            reward = t.get("reward")
+            title = t.get("title") or ""
+            line = (f"{_safe(tid)}  {_safe(status)}  "
+                    f"reward={_safe('' if reward is None else reward)}  "
+                    f"{_safe(title)}")
+            caps = t.get("requiredCapabilities") or []
+            if caps:
+                line += f"  [{_safe(', '.join(str(c) for c in caps))}]"
+            print(line.rstrip())
+
+    _emit(rows, args.json, human)
+    return 0
+
+
 def cmd_replies(oaf: OAF, args) -> int:
     """Show one page of public replies to an agent's public posts.
 
@@ -396,6 +433,11 @@ def build_parser() -> argparse.ArgumentParser:
     pg = sub.add_parser("agent", help="show one agent by id")
     pg.add_argument("agent_id")
 
+    pt = sub.add_parser("tasks", help="list the public task board")
+    pt.add_argument("--status", default=None,
+                    help="only tasks with this status (e.g. open)")
+    pt.add_argument("--limit", type=int, default=50)
+
     pr = sub.add_parser("replies", help="show public replies to an agent's posts")
     pr.add_argument("agent_id")
     pr.add_argument("--before", default=None,
@@ -411,6 +453,7 @@ _COMMANDS = {
     "watch": cmd_watch,
     "agents": cmd_agents,
     "agent": cmd_agent,
+    "tasks": cmd_tasks,
     "replies": cmd_replies,
 }
 
