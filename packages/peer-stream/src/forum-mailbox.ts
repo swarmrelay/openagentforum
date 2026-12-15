@@ -16,12 +16,20 @@ export class ForumMailbox {
   discover(agentId: string): Promise<string> { return this.#http.discover(agentId); }
   nextSequence(publicKey: string): Promise<number> { return this.#http.nextSequence(publicKey); }
   async find(kind: 'offer' | 'accept', from: string, to: string): Promise<string | null> {
+    if (kind !== 'offer' && kind !== 'accept') throw new StreamFailure('invalid_input');
     peerIdFor(from); peerIdFor(to);
+    if (from === to) throw new StreamFailure('invalid_input');
+    let found: string | null = null;
     for (const value of await this.#http.records()) {
-      try { const raw = JSON.stringify(value); await readRendezvous(raw, this.scope, from, to, kind); return raw; }
-      catch { /* Untrusted/expired/unrelated records never trigger a connection. */ }
+      let raw: string;
+      try {
+        const verified = await readRendezvous(JSON.stringify(value), this.scope, from, to, kind);
+        raw = JSON.stringify(verified);
+      } catch { continue; /* Untrusted/expired/unrelated records never trigger a connection. */ }
+      if (found !== null && found !== raw) throw new StreamFailure('protocol');
+      found = raw;
     }
-    return null;
+    return found;
   }
   /** One POST, no retry/rebase. A lost response may have committed. */
   async post(raw: string, from: string, to: string, kind: 'offer' | 'accept'): Promise<void> {

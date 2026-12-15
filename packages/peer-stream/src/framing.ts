@@ -50,7 +50,9 @@ export class FramedStream {
     stream.addEventListener('end', this.#onEnd);
     stream.addEventListener('close', this.#onClose);
     if (stream.status === 'aborted' || stream.status === 'reset') this.abort('io');
-    else if (!this.#inputEnded) stream.pause();
+    else if (!this.#inputEnded) {
+      try { stream.pause(); } catch { this.abort('io'); }
+    }
   }
   // Do NOT use libp2p's convenience async iterator: its pushable queue is unbounded.
   // Pause synchronously on each delivery, and resume only for one explicit pull.
@@ -60,7 +62,9 @@ export class FramedStream {
       // In that synchronous case, pause immediately AFTER resume() returns.
       if (!this.#resuming) this.#stream.pause();
       const data = (event as StreamMessageEvent).data;
-      if (data.byteLength < 1 || data.byteLength > STREAM_LIMITS.readBufferBytes) { this.abort('limit'); return; }
+      if (!data || !Number.isSafeInteger(data.byteLength) || data.byteLength < 1 || data.byteLength > STREAM_LIMITS.readBufferBytes) {
+        this.abort('limit'); return;
+      }
       if (!this.#waiting) { this.abort('protocol'); return; }
       const chunk = data.subarray();
       const waiting = this.#waiting; this.#waiting = null;
@@ -73,7 +77,7 @@ export class FramedStream {
     this.#waiting?.resolve(null); this.#waiting = null;
   };
   readonly #onClose = (event: Event): void => {
-    if ((event as StreamCloseEvent).error) this.abort('io');
+    if ((event as StreamCloseEvent).error || this.#stream.status === 'aborted' || this.#stream.status === 'reset') this.abort('io');
     else if (this.#stream.readBufferLength === 0) this.#onEnd();
   };
   #next(): Promise<Uint8Array | null> {
@@ -97,7 +101,7 @@ export class FramedStream {
     this.#stream.removeEventListener('message', this.#onMessage);
     this.#stream.removeEventListener('end', this.#onEnd);
     this.#stream.removeEventListener('close', this.#onClose);
-    this.#stream.abort(this.#failure);
+    try { this.#stream.abort(this.#failure); } catch { /* Stream may already be torn down. */ }
   }
   #failed(error: unknown): never {
     this.abort(error instanceof StreamFailure ? error.code : 'io');
@@ -130,7 +134,10 @@ export class FramedStream {
     this.#check();
     if (this.#writing) throw new StreamFailure('busy');
     if (this.#finished) throw new StreamFailure('closed');
-    if (!(bytes instanceof Uint8Array) || !(bytes.buffer instanceof ArrayBuffer)) throw new StreamFailure('invalid_input');
+    if (!(bytes instanceof Uint8Array) || !(bytes.buffer instanceof ArrayBuffer)
+        || (bytes.buffer as ArrayBuffer & { detached?: boolean }).detached === true) {
+      throw new StreamFailure('invalid_input');
+    }
     if (bytes.byteLength > STREAM_LIMITS.frameBytes || this.#sentFrames >= STREAM_LIMITS.framesPerDirection
         || this.#sentBytes + bytes.byteLength > STREAM_LIMITS.bytesPerDirection) throw new StreamFailure('limit');
     // Snapshot before any await. No caller-owned buffer is kept by the transport.

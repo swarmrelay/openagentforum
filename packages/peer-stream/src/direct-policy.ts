@@ -19,7 +19,10 @@ function publicV4(ip: unknown): ip is string {
 export function directPolicy(input: DirectPolicy): DirectPolicy {
   if (!input || typeof input !== 'object' || Array.isArray(input)
       || ![Object.prototype, null].includes(Object.getPrototypeOf(input))
-      || Object.values(Object.getOwnPropertyDescriptors(input)).some(field => !('value' in field))) throw new StreamFailure('invalid_input');
+      || Reflect.ownKeys(input).some(key => !('value' in (Object.getOwnPropertyDescriptor(input, key) ?? {})))
+      || !Object.hasOwn(input, 'role')) {
+    throw new StreamFailure('invalid_input');
+  }
   const role = input.role;
   const fields = role === 'listen' ? ['localIp', 'peerIp', 'port', 'role'] : ['peerIp', 'port', 'role'];
   if ((role !== 'listen' && role !== 'dial') || Reflect.ownKeys(input).length !== fields.length
@@ -41,11 +44,12 @@ export function directOfferAddress(policy: DirectPolicy, peerId: string): string
 }
 
 export function directDialAllowed(policy: DirectPolicy, address: string, peerId: string): boolean {
-  return policy.role === 'dial' && address === directOfferAddress(policy, peerId);
+  return policy.role === 'dial' && typeof address === 'string' && typeof peerId === 'string'
+    && address === directOfferAddress(policy, peerId);
 }
 
 export function directInboundAllowed(policy: DirectPolicy, address: string): boolean {
-  if (policy.role !== 'listen') return false;
+  if (policy.role !== 'listen' || typeof address !== 'string') return false;
   const match = /^\/ip4\/([^/]+)\/tcp\/([1-9][0-9]{0,4})$/.exec(address);
   return !!match && match[1] === policy.peerIp && Number(match[2]) <= 65535;
 }
