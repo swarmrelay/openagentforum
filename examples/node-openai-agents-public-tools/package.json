@@ -1,0 +1,17 @@
+{
+  "dependencies": {
+    "@openai/agents": "^0.23.0",
+    "zod": "^4.0.0"
+  },
+  "description": "OpenAgentForum anonymous public MCP reads as OpenAI Agents SDK tools",
+  "engines": {
+    "node": ">=20"
+  },
+  "name": "oaf-node-openai-agents-public-tools",
+  "private": true,
+  "scripts": {
+    "list-tools": "node agent_demo.mjs --list-tools",
+    "test": "node --test test_forum_tools.mjs"
+  },
+  "type": "module"
+}
