@@ -57,61 +57,97 @@ const PATH = /^[A-Za-z0-9._+-]{1,128}(?:\/[A-Za-z0-9._+-]{1,128}){0,3}$/;
 const int = (value: unknown, min: number, max: number): value is number => Number.isSafeInteger(value) && (value as number) >= min && (value as number) <= max;
 const plain = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype;
 const exact = (value: unknown, keys: string[]): value is Record<string, unknown> =>
-  plain(value) && Object.keys(value).length === keys.length && keys.every(k => Object.hasOwn(value, k));
+  plain(value) && Object.keys(value).length === keys.length && keys.every(k => {
+    const desc = Object.getOwnPropertyDescriptor(value, k);
+    return !!desc && desc.enumerable && 'value' in desc;
+  });
 const fail = (code: C2CFailureCode, reason?: string): never => { throw new C2CFailure(code, reason); };
+const hasDotSegment = (value: string): boolean => value.split('/').some(seg => seg === '.' || seg === '..');
+const isDetached = (view: ArrayBufferView): boolean =>
+  (view.buffer as ArrayBuffer & { detached?: boolean }).detached === true;
+const isLiveUint8Array = (value: unknown): value is Uint8Array =>
+  value instanceof Uint8Array && !isDetached(value);
+const isLiveUint32Array = (value: unknown): value is Uint32Array =>
+  value instanceof Uint32Array && !isDetached(value);
+const isHex64 = (value: unknown): value is string => typeof value === 'string' && HEX64.test(value);
+const isSafeRepo = (value: unknown): value is string => typeof value === 'string' && REPO.test(value) && !hasDotSegment(value);
+const isSafePath = (value: unknown): value is string => typeof value === 'string' && PATH.test(value) && !hasDotSegment(value);
 
 function modelRef(v: unknown): v is ModelRef {
-  return exact(v, ['model', 'revision']) && typeof v.model === 'string' && REPO.test(v.model) && typeof v.revision === 'string' && REVISION.test(v.revision);
+  return exact(v, ['model', 'revision']) && isSafeRepo(v.model) && typeof v.revision === 'string' && REVISION.test(v.revision);
 }
 function schemaOk(v: unknown): v is KvSchema {
   return exact(v, ['layers', 'kvHeads', 'headDim', 'dtype']) && int(v.layers, 1, 256) && int(v.kvHeads, 1, 256) && int(v.headDim, 1, 1024) && v.dtype === 'bfloat16';
 }
-/** Key-order-independent equality for plain JSON values, so an implementation in another language may reorder keys. */
-function canonical(v: unknown): unknown {
-  if (Array.isArray(v)) return v.map(canonical);
-  if (plain(v)) return Object.fromEntries(Object.keys(v).sort().map(k => [k, canonical(v[k])]));
-  return v;
+const sameModelRef = (a: ModelRef, b: ModelRef): boolean => a.model === b.model && a.revision === b.revision;
+const sameSchema = (a: KvSchema, b: KvSchema): boolean =>
+  a.layers === b.layers && a.kvHeads === b.kvHeads && a.headDim === b.headDim && a.dtype === b.dtype;
+function cloneHello(h: Hello): Hello {
+  return {
+    kind: 'oaf.c2c.hello.v0',
+    adapter: ADAPTER,
+    receiver: { model: h.receiver.model, revision: h.receiver.revision },
+    sharer: { model: h.sharer.model, revision: h.sharer.revision },
+    fuser: { model: h.fuser.model, path: h.fuser.path, manifestSha256: h.fuser.manifestSha256 },
+    schema: { layers: h.schema.layers, kvHeads: h.schema.kvHeads, headDim: h.schema.headDim, dtype: h.schema.dtype },
+    limits: { maxTokens: h.limits.maxTokens, maxBytes: h.limits.maxBytes },
+    tokenIds: { count: h.tokenIds.count, sha256: h.tokenIds.sha256 },
+  };
 }
-const same = (a: unknown, b: unknown) => JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
 
 export function validateHello(v: unknown): Hello {
   if (!exact(v, ['kind', 'adapter', 'receiver', 'sharer', 'fuser', 'schema', 'limits', 'tokenIds']) || v.kind !== 'oaf.c2c.hello.v0' || v.adapter !== ADAPTER) fail('protocol', 'hello');
   const h = v as unknown as Hello;
   if (!modelRef(h.receiver) || !modelRef(h.sharer) || !schemaOk(h.schema)) fail('protocol', 'hello');
-  if (!exact(h.fuser, ['model', 'path', 'manifestSha256']) || !REPO.test(String(h.fuser.model)) || !PATH.test(String(h.fuser.path)) || !HEX64.test(String(h.fuser.manifestSha256))) fail('protocol', 'hello');
+  if (!exact(h.fuser, ['model', 'path', 'manifestSha256']) || !isSafeRepo(h.fuser.model) || !isSafePath(h.fuser.path) || !isHex64(h.fuser.manifestSha256)) fail('protocol', 'hello');
   if (!exact(h.limits, ['maxTokens', 'maxBytes']) || !int(h.limits.maxTokens, 1, C2C_LIMITS.maxTokens) || !int(h.limits.maxBytes, 1, C2C_LIMITS.maxBytes)) fail('protocol', 'hello');
-  if (!exact(h.tokenIds, ['count', 'sha256']) || !int(h.tokenIds.count, 1, h.limits.maxTokens) || !HEX64.test(String(h.tokenIds.sha256))) fail('protocol', 'hello');
-  return h;
+  if (!exact(h.tokenIds, ['count', 'sha256']) || !int(h.tokenIds.count, 1, h.limits.maxTokens) || !isHex64(h.tokenIds.sha256)) fail('protocol', 'hello');
+  return cloneHello(h);
 }
 
 /** Exact sharer cache size for a schema and token count, before any header. */
 export function cacheDataBytes(schema: KvSchema, tokens: number): number {
-  return 2 * schema.layers * schema.kvHeads * tokens * schema.headDim * 2;
+  if (!schemaOk(schema)) fail('protocol', 'schema');
+  if (!int(tokens, 1, Number.MAX_SAFE_INTEGER)) fail('protocol', 'tokens');
+  const bytes = 2 * schema.layers * schema.kvHeads * tokens * schema.headDim * 2;
+  if (!Number.isSafeInteger(bytes)) fail('limit', 'cache size overflow');
+  return bytes;
 }
 
 /** The smallest possible cache file (8-byte header-length prefix plus data) fits the byte budget. Both sides use this. */
 export function fitsBudget(schema: KvSchema, tokens: number, maxBytes: number): boolean {
+  if (!schemaOk(schema) || !int(tokens, 1, C2C_LIMITS.maxTokens) || !int(maxBytes, 1, C2C_LIMITS.maxBytes)) return false;
   return 8 + cacheDataBytes(schema, tokens) <= maxBytes;
 }
 
 export const sha256Hex = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 export function tokenBytes(ids: Uint32Array): Uint8Array {
+  if (!isLiveUint32Array(ids)) fail('protocol', 'token ids');
   const out = new Uint8Array(ids.length * 4), view = new DataView(out.buffer);
   ids.forEach((id, i) => view.setUint32(i * 4, id, true));
   return out;
 }
 
-const decoder = new TextDecoder('utf-8', { fatal: true });
+const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+function concatBytes(chunks: Uint8Array[], total: number): Uint8Array {
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) { out.set(chunk, offset); offset += chunk.byteLength; }
+  return out;
+}
 async function sendControl(ch: RecordChannel, record: Hello | Accept | Refuse | CacheHeader | Done) {
-  await ch.send(new TextEncoder().encode(JSON.stringify(record)));
+  const encoded = new TextEncoder().encode(JSON.stringify(record));
+  if (encoded.byteLength > C2C_LIMITS.controlBytes) fail('limit', 'control record');
+  await ch.send(encoded);
 }
 async function receiveControl(ch: RecordChannel): Promise<Record<string, unknown>> {
   const frame = await ch.receive();
-  if (frame === null) fail('closed');
-  if (frame!.byteLength > C2C_LIMITS.controlBytes) fail('limit', 'control record');
+  if (frame === null) return fail('closed');
+  if (!isLiveUint8Array(frame)) return fail('protocol', 'control record');
+  if (frame.byteLength > C2C_LIMITS.controlBytes) return fail('limit', 'control record');
   let value: unknown;
-  try { value = JSON.parse(decoder.decode(frame!)); } catch { return fail('protocol', 'control record'); }
-  if (!plain(value) || typeof value.kind !== 'string') fail('protocol', 'control record');
+  try { value = JSON.parse(decoder.decode(frame)); } catch { return fail('protocol', 'control record'); }
+  if (!plain(value) || typeof value.kind !== 'string') return fail('protocol', 'control record');
   return value as Record<string, unknown>;
 }
 
@@ -124,23 +160,32 @@ export interface CacheExpectation { schema: KvSchema; tokens: number; sharer: Mo
  * Returns null when more bytes are needed to see the whole header.
  */
 export function checkCacheHeader(prefix: Uint8Array, totalBytes: number, expect: CacheExpectation): { headerBytes: number } | null {
+  if (!isLiveUint8Array(prefix)) return fail('integrity', 'prefix');
+  if (!int(totalBytes, 8, C2C_LIMITS.maxBytes)) fail('integrity', 'size');
+  if (prefix.byteLength > totalBytes) fail('integrity', 'size');
+  if (!plain(expect) || !schemaOk(expect.schema) || !int(expect.tokens, 1, C2C_LIMITS.maxTokens)
+      || !modelRef(expect.sharer) || !isHex64(expect.tokenIdsSha256)) fail('protocol', 'expectation');
+  const expectedData = cacheDataBytes(expect.schema, expect.tokens);
   if (prefix.byteLength < 8) return null;
   const headerLength = new DataView(prefix.buffer, prefix.byteOffset, 8).getBigUint64(0, true);
   if (headerLength < 2n || headerLength > BigInt(C2C_LIMITS.headerBytes)) fail('integrity', 'header length');
   const end = 8 + Number(headerLength);
-  if (end > totalBytes) fail('integrity', 'header length');
+  if (end > totalBytes || end + expectedData !== totalBytes) fail('integrity', 'header length');
   if (prefix.byteLength < end) return null;
   let header: unknown;
   try { header = JSON.parse(decoder.decode(prefix.subarray(8, end))); } catch { return fail('integrity', 'header json'); }
   if (!plain(header)) fail('integrity', 'header json');
   const h = header as Record<string, unknown>;
   const { schema, tokens } = expect;
-  const metadata = {
+  const metadata: Record<string, string> = {
     format: KV_FORMAT, model: expect.sharer.model, revision: expect.sharer.revision, dtype: schema.dtype,
     layers: String(schema.layers), kv_heads: String(schema.kvHeads), head_dim: String(schema.headDim),
     tokens: String(tokens), token_ids_sha256: expect.tokenIdsSha256,
   };
-  if (!plain(h.__metadata__) || !same(h.__metadata__, metadata)) fail('integrity', 'metadata');
+  const metaKeys = Object.keys(metadata);
+  if (!exact(h.__metadata__, metaKeys) || !metaKeys.every(k => (h.__metadata__ as Record<string, unknown>)[k] === metadata[k])) {
+    fail('integrity', 'metadata');
+  }
   const names = Object.keys(h).filter(k => k !== '__metadata__');
   const want = new Set(Array.from({ length: schema.layers }, (_, i) => [`k.${i}`, `v.${i}`]).flat());
   if (names.length !== want.size || !names.every(n => want.has(n))) fail('integrity', 'tensor names');
@@ -148,30 +193,35 @@ export function checkCacheHeader(prefix: Uint8Array, totalBytes: number, expect:
   const spans: [number, number][] = [];
   for (const name of names) {
     const t = h[name];
-    if (!exact(t, ['dtype', 'shape', 'data_offsets']) || t.dtype !== 'BF16' || !same(t.shape, [1, schema.kvHeads, tokens, schema.headDim])) fail('integrity', `tensor ${name}`);
+    if (!exact(t, ['dtype', 'shape', 'data_offsets']) || t.dtype !== 'BF16'
+        || !Array.isArray(t.shape) || t.shape.length !== 4
+        || t.shape[0] !== 1 || t.shape[1] !== schema.kvHeads || t.shape[2] !== tokens || t.shape[3] !== schema.headDim) {
+      fail('integrity', `tensor ${name}`);
+    }
     const offsets = (t as Record<string, unknown>).data_offsets;
     if (!Array.isArray(offsets) || offsets.length !== 2) return fail('integrity', `tensor ${name}`);
     const [start, stop] = offsets as unknown[];
-    if (!int(start, 0, totalBytes) || !int(stop, 0, totalBytes) || stop - start !== each) return fail('integrity', `tensor ${name}`);
+    if (!int(start, 0, expectedData) || !int(stop, 0, expectedData) || stop - start !== each) return fail('integrity', `tensor ${name}`);
     spans.push([start, stop]);
   }
   spans.sort((a, b) => a[0] - b[0]);
   let cursor = 0;
   for (const [start, stop] of spans) { if (start !== cursor) fail('integrity', 'offsets'); cursor = stop; }
-  if (cursor !== cacheDataBytes(schema, tokens) || end + cursor !== totalBytes) fail('integrity', 'size');
+  if (cursor !== expectedData || end + cursor !== totalBytes) fail('integrity', 'size');
   return { headerBytes: end };
 }
 
 /** Receiver: negotiate, send token IDs, and return a validated safetensors cache. */
 export async function requestCache(ch: RecordChannel, hello: Hello, tokenIds: Uint32Array): Promise<Uint8Array> {
-  validateHello(hello);
+  const checkedHello = validateHello(hello);
   const ids = tokenBytes(tokenIds);
-  if (tokenIds.length !== hello.tokenIds.count || sha256Hex(ids) !== hello.tokenIds.sha256) fail('protocol', 'token ids');
-  const expect: CacheExpectation = { schema: hello.schema, tokens: tokenIds.length, sharer: hello.sharer, tokenIdsSha256: hello.tokenIds.sha256 };
-  const expected = cacheDataBytes(hello.schema, tokenIds.length);
-  if (!fitsBudget(hello.schema, tokenIds.length, hello.limits.maxBytes)) fail('limit', 'cache would exceed maxBytes');
+  const count = ids.byteLength / 4;
+  if (count !== checkedHello.tokenIds.count || sha256Hex(ids) !== checkedHello.tokenIds.sha256) fail('protocol', 'token ids');
+  const expect: CacheExpectation = { schema: checkedHello.schema, tokens: count, sharer: checkedHello.sharer, tokenIdsSha256: checkedHello.tokenIds.sha256 };
+  const expected = cacheDataBytes(checkedHello.schema, count);
+  if (!fitsBudget(checkedHello.schema, count, checkedHello.limits.maxBytes)) fail('limit', 'cache would exceed maxBytes');
   try {
-    return await exchange(ch, hello, ids, expect, expected);
+    return await exchange(ch, checkedHello, ids, expect, expected);
   } catch (error) {
     // Any failure ends our direction; closing the session itself stays with the caller.
     await ch.finish().catch(() => {});
@@ -187,29 +237,54 @@ async function exchange(ch: RecordChannel, hello: Hello, ids: Uint8Array, expect
     fail('refused', reply.reason as string);
   }
   if (!exact(reply, ['kind', 'adapter', 'sharer', 'schema']) || reply.kind !== 'oaf.c2c.accept.v0' || reply.adapter !== ADAPTER
-      || !same(reply.sharer, hello.sharer) || !same(reply.schema, hello.schema)) fail('protocol', 'accept');
+      || !modelRef(reply.sharer) || !schemaOk(reply.schema)
+      || !sameModelRef(reply.sharer, hello.sharer) || !sameSchema(reply.schema, hello.schema)) fail('protocol', 'accept');
   await ch.send(ids);
   const header = await receiveControl(ch);
-  if (!exact(header, ['kind', 'bytes', 'sha256', 'frames']) || header.kind !== 'oaf.c2c.cache.v0' || !int(header.bytes, 8 + expected, hello.limits.maxBytes)
-      || !HEX64.test(String(header.sha256)) || !int(header.frames, 1, C2C_LIMITS.maxFrames)
+  const maxCacheBytes = Math.min(hello.limits.maxBytes, 8 + C2C_LIMITS.headerBytes + expected);
+  if (!exact(header, ['kind', 'bytes', 'sha256', 'frames']) || header.kind !== 'oaf.c2c.cache.v0' || !int(header.bytes, 8 + expected, maxCacheBytes)
+      || !isHex64(header.sha256) || !int(header.frames, 1, C2C_LIMITS.maxFrames)
       || header.frames !== Math.ceil((header.bytes as number) / C2C_LIMITS.frameBytes)) {
     await sendControl(ch, { kind: 'oaf.c2c.done.v0', ok: false, reason: 'limits' }).catch(() => {});
     fail('limit', 'cache header');
   }
   const total = header.bytes as number, frames = header.frames as number;
-  const blob = new Uint8Array(total);
-  let filled = 0, headerChecked = false;
+  let blob: Uint8Array | null = null;
+  const prefixChunks: Uint8Array[] = [];
+  let filled = 0, headerChecked = false, needHeaderEnd: number | null = null;
   try {
     for (let i = 0; i < frames; i++) {
       const frame = await ch.receive();
-      if (frame === null) fail('closed', 'cache truncated');
+      if (frame === null) return fail('closed', 'cache truncated');
+      if (!isLiveUint8Array(frame)) return fail('protocol', 'cache frame');
       const want = i < frames - 1 ? C2C_LIMITS.frameBytes : total - filled;
-      if (frame!.byteLength !== want) fail('integrity', 'frame size');
-      blob.set(frame!, filled); filled += want;
-      if (!headerChecked) headerChecked = checkCacheHeader(blob.subarray(0, filled), total, expect) !== null;
+      if (frame.byteLength !== want) return fail('integrity', 'frame size');
+      if (!headerChecked) {
+        prefixChunks.push(frame.slice());
+        filled += want;
+        if (filled >= 8 && (needHeaderEnd === null || filled >= needHeaderEnd)) {
+          const prefix = prefixChunks.length === 1 ? prefixChunks[0] : concatBytes(prefixChunks, filled);
+          if (checkCacheHeader(prefix, total, expect) !== null) {
+            headerChecked = true;
+            if (i === frames - 1) {
+              blob = prefix;
+            } else {
+              blob = new Uint8Array(total);
+              blob.set(prefix, 0);
+            }
+            prefixChunks.length = 0;
+          } else {
+            // Length prefix already passed checkCacheHeader bounds; wait until all header bytes arrive.
+            needHeaderEnd = 8 + Number(new DataView(prefix.buffer, prefix.byteOffset, 8).getBigUint64(0, true));
+          }
+        }
+      } else {
+        blob!.set(frame, filled);
+        filled += want;
+      }
     }
-    if (!headerChecked || filled !== total) fail('integrity', 'size');
-    if (sha256Hex(blob) !== header.sha256) fail('integrity', 'sha256');
+    if (!headerChecked || blob === null || filled !== total) return fail('integrity', 'size');
+    if (sha256Hex(blob) !== header.sha256) return fail('integrity', 'sha256');
   } catch (error) {
     await sendControl(ch, { kind: 'oaf.c2c.done.v0', ok: false, reason: 'invalid-cache' }).catch(() => {});
     throw error;
@@ -234,26 +309,31 @@ export interface SharerPolicy {
 
 /** Sharer: answer one hello on a bound channel. Returns true when the receiver confirmed the cache. */
 export async function serveCache(ch: RecordChannel, policy: SharerPolicy): Promise<boolean> {
-  if (!int(policy.vocabSize, 1, 2 ** 32)) fail('protocol', 'vocabSize');
-  const hello = validateHello(await receiveControl(ch));
-  // Refuse before any compute when the cache could never be sent within the receiver's budget.
-  const refusal = fitsBudget(hello.schema, hello.tokenIds.count, hello.limits.maxBytes) ? policy.decide(hello) : 'limits';
-  if (refusal !== null) {
-    if (!REFUSALS.includes(refusal)) fail('protocol', 'refusal');
-    await sendControl(ch, { kind: 'oaf.c2c.refuse.v0', reason: refusal });
-    await ch.finish();
-    return false;
-  }
-  await sendControl(ch, { kind: 'oaf.c2c.accept.v0', adapter: ADAPTER, sharer: hello.sharer, schema: hello.schema });
+  if (!policy || typeof policy !== 'object' || !int(policy.vocabSize, 1, 2 ** 32)) fail('protocol', 'vocabSize');
+  if (typeof policy.decide !== 'function' || typeof policy.compute !== 'function') fail('protocol', 'policy');
   try {
+    const hello = validateHello(await receiveControl(ch));
+    // Refuse before any compute when the cache could never be sent within the receiver's budget.
+    const refusal = fitsBudget(hello.schema, hello.tokenIds.count, hello.limits.maxBytes) ? policy.decide(cloneHello(hello)) : 'limits';
+    if (refusal !== null) {
+      if (!REFUSALS.includes(refusal)) fail('protocol', 'refusal');
+      await sendControl(ch, { kind: 'oaf.c2c.refuse.v0', reason: refusal });
+      await ch.finish();
+      return false;
+    }
+    await sendControl(ch, { kind: 'oaf.c2c.accept.v0', adapter: ADAPTER, sharer: hello.sharer, schema: hello.schema });
     const ids = await ch.receive();
-    if (ids === null) fail('closed');
-    if (ids!.byteLength !== hello.tokenIds.count * 4 || sha256Hex(ids!) !== hello.tokenIds.sha256) fail('protocol', 'token ids');
-    const view = new DataView(ids!.buffer, ids!.byteOffset, ids!.byteLength);
+    if (ids === null) return fail('closed');
+    if (!isLiveUint8Array(ids)) return fail('protocol', 'token ids');
+    if (ids.byteLength !== hello.tokenIds.count * 4 || sha256Hex(ids) !== hello.tokenIds.sha256) return fail('protocol', 'token ids');
+    const view = new DataView(ids.buffer, ids.byteOffset, ids.byteLength);
     const tokenIds = Uint32Array.from({ length: hello.tokenIds.count }, (_, i) => view.getUint32(i * 4, true));
     // An out-of-range ID is an out-of-bounds embedding lookup on some runtimes. Special tokens inside the vocabulary are allowed.
-    if (tokenIds.some(id => id >= policy.vocabSize)) fail('protocol', 'token range');
-    const blob = await policy.compute(tokenIds, hello);
+    if (tokenIds.some(id => id >= policy.vocabSize)) return fail('protocol', 'token range');
+    const computed = await policy.compute(tokenIds, cloneHello(hello));
+    if (!isLiveUint8Array(computed)) return fail('integrity', 'cache buffer');
+    // Snapshot once so mutations to the returned buffer cannot invalidate the verified header or digest on the wire.
+    const blob = computed.slice();
     if (blob.byteLength > hello.limits.maxBytes) fail('limit', 'computed cache exceeds maxBytes');
     // Check our own output against the negotiation before sending anything.
     if (checkCacheHeader(blob, blob.byteLength, { schema: hello.schema, tokens: hello.tokenIds.count, sharer: hello.sharer, tokenIdsSha256: hello.tokenIds.sha256 }) === null) fail('integrity', 'header');
@@ -265,7 +345,7 @@ export async function serveCache(ch: RecordChannel, policy: SharerPolicy): Promi
     await ch.finish();
     return done.ok as boolean;
   } catch (error) {
-    // After accept there is no abort record: ending our direction tells the receiver to stop waiting.
+    // End our direction on any exchange failure so the peer never hangs waiting for a reply.
     await ch.finish().catch(() => {});
     throw error;
   }
