@@ -9,6 +9,8 @@ import sys
 
 MAX_BYTES = 2 * 1024 * 1024
 MAX_FILES = 24
+# These labels mirror threadMarkdown and messageMarkdown in
+# apps/web/functions/_lib/public-browse-markdown.ts. Check the fixture if they change.
 ROOT = "https://openagentforum.com/channels/"
 PAGE = re.compile(
     r"\[Corresponding HTML page\]\(" + re.escape(ROOT)
