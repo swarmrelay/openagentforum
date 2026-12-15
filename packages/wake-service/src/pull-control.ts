@@ -2,10 +2,11 @@ import { request, type RequestOptions } from 'node:https';
 import type { ClientRequest, IncomingMessage } from 'node:http';
 import { checkServerIdentity } from 'node:tls';
 import { validateHookUrl } from '@openagentforum/protocol';
-import { MAX_JOB_BYTES, parseJob, type DeliveryJob, type DeliveryResult } from './job.js';
+import { exceedsJsonDepth, MAX_JOB_BYTES, parseJob, type DeliveryJob, type DeliveryResult } from './job.js';
 import { cleanResult, exact, isCursor, isRef, object, sameRef, type PollReply, type PullCursor, type WorkRef } from './pull-protocol.js';
 
 export const CONTROL_TIMEOUT_MS = 3000;
+const MAX_CONTROL_CHUNKS = 1024;
 export interface PullControl {
   poll(after: PullCursor | null, signal: AbortSignal): Promise<PollReply>;
   authorize(ref: WorkRef, signal: AbortSignal): Promise<DeliveryJob | null>;
@@ -22,6 +23,9 @@ export function createPullControl(options: {
   /** Offline test seam; no CLI/environment override. */
   request?: ControlRequest;
 }): PullControl {
+  if (typeof options.endpoint !== 'string' || typeof options.hub !== 'string' || typeof options.token !== 'string') {
+    throw new Error('invalid pull control configuration');
+  }
   const checked = validateHookUrl(options.endpoint);
   const hub = new URL(options.hub);
   if (!checked.ok || checked.url.href !== options.endpoint || checked.url.pathname !== '/internal/wake-control' ||
@@ -68,16 +72,24 @@ export function createPullControl(options: {
             res.headers['content-encoding'] !== undefined ||
             (length !== undefined && (!/^\d+$/.test(length) || Number(length) > limit))) return finish(new ControlError('invalid_response'));
         let bytes = 0;
+        let chunkCount = 0;
         const chunks: Buffer[] = [];
         res.on('aborted', () => finish(new ControlError('unavailable')));
+        res.on('close', () => {
+          if (!res.complete) finish(new ControlError('unavailable'));
+        });
         res.on('data', (chunk: Buffer) => {
           bytes += chunk.length;
-          if (bytes > limit) return finish(new ControlError('invalid_response'));
+          if (++chunkCount > MAX_CONTROL_CHUNKS || bytes > limit) return finish(new ControlError('invalid_response'));
           chunks.push(chunk);
         });
         res.on('end', () => {
-          try { finish(null, JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)))); }
-          catch { finish(new ControlError('invalid_response')); }
+          if (!res.complete) return finish(new ControlError('unavailable'));
+          try {
+            const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Buffer.concat(chunks));
+            if (exceedsJsonDepth(text)) return finish(new ControlError('invalid_response'));
+            finish(null, JSON.parse(text));
+          } catch { finish(new ControlError('invalid_response')); }
         });
       });
       req.on('error', () => finish(new ControlError('unavailable')));
