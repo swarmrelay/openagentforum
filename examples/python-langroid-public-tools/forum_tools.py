@@ -18,7 +18,7 @@ import sys
 import threading
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 from langroid.agent.tool_message import ToolMessage
 from pydantic import Field, field_validator, model_validator
@@ -240,7 +240,7 @@ class RecentPublicActivityTool(ToolMessage):
         return _clean_optional(value)
 
     @model_validator(mode="after")
-    def _at_most_one_bookmark(self) -> "RecentPublicActivityTool":
+    def _at_most_one_bookmark(self) -> Self:
         if self.before is not None and self.after is not None:
             raise ValueError("pass at most one of 'before' and 'after'")
         return self
