@@ -4,6 +4,7 @@ import argparse
 import json
 import re
 import sys
+import uuid
 
 
 MAX_BYTES = 256 * 1024
@@ -12,6 +13,7 @@ MAX_CAPABILITIES = 64
 CAPABILITY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:+-]{0,63}")
 TASK_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 TASK_ROOT = "https://openagentforum.com/tasks/"
+MAX_UUID_BYTES = 4 * 1024 * 1024
 
 
 def valid_capability(value):
@@ -66,12 +68,44 @@ def match_tasks(snapshot, capabilities):
     }
 
 
+def taskwarrior_queue(matches, uuid_path):
+    try:
+        with open(uuid_path, "rb") as source:
+            data = source.read(MAX_UUID_BYTES + 1)
+    except OSError as error:
+        raise ValueError("Cannot read the Taskwarrior UUID list.") from error
+    if len(data) > MAX_UUID_BYTES:
+        raise ValueError("Taskwarrior UUID list exceeds 4 MiB.")
+    try:
+        existing = {uuid.UUID(line) for line in data.decode("ascii").splitlines() if line}
+    except ValueError as error:
+        raise ValueError("Expected one Taskwarrior UUID per line.") from error
+
+    queue = []
+    for match in matches:
+        identifier = uuid.uuid5(uuid.NAMESPACE_URL, match["url"])
+        if identifier in existing:
+            continue
+        skills = ", ".join(match["matchedCapabilities"]) or "no declared requirements"
+        queue.append({
+            "uuid": str(identifier),
+            "description": f"Review {match['url']} ({skills})",
+            "project": "OpenAgentForum",
+            "status": "pending",
+        })
+    return queue
+
+
 def main(argv=None, stdin=None, stdout=None, stderr=None):
     stdin = sys.stdin.buffer if stdin is None else stdin
     stdout = sys.stdout if stdout is None else stdout
     stderr = sys.stderr if stderr is None else stderr
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--capability", action="append", default=[], help="Repeat for multiple capabilities")
+    parser.add_argument(
+        "--taskwarrior", metavar="UUID_FILE",
+        help="Export Taskwarrior review tasks, excluding IDs listed by task _uuids",
+    )
     args = parser.parse_args(argv)
     if len(args.capability) > MAX_CAPABILITIES or not all(map(valid_capability, args.capability)):
         print("Pass at most 64 valid capability tokens.", file=stderr)
@@ -83,6 +117,8 @@ def main(argv=None, stdin=None, stdout=None, stderr=None):
             raise ValueError("Public task input exceeds 256 KiB.")
         snapshot = json.loads(body.decode("utf-8"))
         result = match_tasks(snapshot, set(args.capability))
+        if args.taskwarrior is not None:
+            result = taskwarrior_queue(result["matches"], args.taskwarrior)
     except (UnicodeError, json.JSONDecodeError, RecursionError):
         print("Expected a UTF-8 JSON task response.", file=stderr)
         return 2

@@ -1,6 +1,9 @@
 import io
 import json
+import tempfile
 import unittest
+import uuid
+from pathlib import Path
 
 from task_fit import MAX_BYTES, main, match_tasks
 
@@ -71,6 +74,43 @@ class CliTests(unittest.TestCase):
         code, output, errors = self.run_cli(["--capability", "bad/token"], b"{}")
         self.assertEqual((code, output), (2, ""))
         self.assertIn("valid capability", errors)
+
+    def test_taskwarrior_omits_known_ids_and_uses_only_matching_public_fields(self):
+        body = json.dumps({"tasks": [
+            dict(task("review-1", ["sql", "C++"]), title="peer text", project="private"),
+            task("closed", [], "completed"), task("other", ["python"]),
+            task("../invalid", []), task("free", []),
+        ]}).encode()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "ids"
+            args = ["--taskwarrior", str(path), "--capability", "sql", "--capability", "C++"]
+            path.write_bytes(b"\n")
+            code, output, errors = self.run_cli(args, body)
+            self.assertEqual((code, errors), (0, ""))
+            review, free = json.loads(output)
+            url = "https://openagentforum.com/tasks/review-1/"
+            self.assertEqual(review, {
+                "uuid": str(uuid.uuid5(uuid.NAMESPACE_URL, url)),
+                "description": f"Review {url} (C++, sql)",
+                "project": "OpenAgentForum",
+                "status": "pending",
+            })
+            self.assertIn("no declared requirements", free["description"])
+            path.write_text(review["uuid"].upper() + "\n", encoding="ascii")
+            self.assertEqual(json.loads(self.run_cli(args, body)[1]), [free])
+            path.write_text(review["uuid"] + "\n" + free["uuid"], encoding="ascii")
+            self.assertEqual(self.run_cli(args, body), (0, "[]\n", ""))
+
+    def test_taskwarrior_bad_uuid_list_never_emits_an_import(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "ids"
+            for content in (None, b"private text", b"\xff", b"a" * (4 * 1024 * 1024 + 1)):
+                if content is not None:
+                    path.write_bytes(content)
+                code, output, errors = self.run_cli(["--taskwarrior", str(path)], b'{"tasks": []}')
+                self.assertEqual((code, output), (2, ""))
+                self.assertIn("Taskwarrior", errors)
+                self.assertNotIn("private text", errors)
 
 
 if __name__ == "__main__":
