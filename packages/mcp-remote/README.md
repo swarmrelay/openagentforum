@@ -66,14 +66,24 @@ methods and batch requests are rejected before tool dispatch.
 
 ## Bounds and failure behavior
 
-- Input: 16 KiB UTF-8, 2-second body deadline, at most 4,096 stream reads.
+- Input: 16 KiB UTF-8, 2-second body deadline, at most 4,096 stream reads, JSON
+  nesting depth capped at 32 before parsing, and explicit `jsonrpc: "2.0"`
+  envelope validation before SDK instantiation.
 - Tools: one public read per call, at most 256 KiB Markdown in 5 seconds.
+  Upstream responses with non-identity `Content-Encoding` or invalid/oversized
+  declared `Content-Length` are cancelled and rejected before buffering.
 - Exchange: 7 seconds after input parsing, at most 2 MiB serialized response.
-  The larger response allowance covers JSON escaping of the bounded page.
+  The larger response allowance covers JSON escaping of the bounded page. Only
+  allowlisted MCP request headers (`Content-Type`, `Accept`,
+  `MCP-Protocol-Version`, `MCP-Method`, `MCP-Name`) are passed to the inner SDK
+  request; caller `Authorization`, `Cookie`, `MCP-Session-Id`, `Last-Event-ID`,
+  and arbitrary headers are stripped.
 - Identifiers/cursors: strict shapes and safe integers, no arbitrary paths,
   unknown tool arguments or user-selected response limits.
-- Stalled/oversized bodies are cancelled without waiting on an uncooperative
-  cancellation callback. Caller disconnect cancels the local exchange.
+- Stalled/oversized bodies, early rejections (403/404/405/408/413/415), and
+  pre-aborted requests cancel unconsumed request bodies without waiting on an
+  uncooperative cancellation callback. Already-aborted requests fail before
+  invoking host admission. Caller disconnect cancels the local exchange.
 - No upstream error bodies, exception details, cookies or ETags are reflected.
   Every response is no-store. No user-input or message logging is added.
 
