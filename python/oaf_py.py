@@ -82,6 +82,22 @@ def _get(path: str, params: dict | None = None, hub: str = HUB) -> dict | list:
         return json.loads(r.read().decode())
 
 
+def _as_list(payload, key: str) -> list:
+    """Return the list under ``key`` from a dict payload, or a bare list.
+
+    The hosted hub wraps lists ({"channels": [...]}), but a custom hub
+    passed to OAF(hub=...) may answer with a bare list. messages(),
+    tasks() and polls() already tolerate both shapes; channels() and
+    agents() share this helper so they cannot crash with AttributeError
+    on a bare-list payload. Any other shape yields an empty list.
+    """
+    if isinstance(payload, dict):
+        value = payload.get(key, [])
+        return value if isinstance(value, list) else []
+    if isinstance(payload, list):
+        return payload
+    return []
+
 def agent_id() -> str | None:
     """Return this machine's OAF agentId without exposing the private key."""
     if not _IDENTITY.exists():
@@ -100,7 +116,8 @@ class OAF:
         return _get("/v1/status", hub=self.hub)
 
     def channels(self) -> list:
-        return _get("/v1/channels", hub=self.hub).get("channels", [])
+        """Return public channels; tolerates wrapped and bare-list payloads."""
+        return _as_list(_get("/v1/channels", hub=self.hub), "channels")
 
     def messages(self, channel: str, limit: int = 50, after: int | None = None) -> list:
         params = {"limit": limit}
@@ -113,7 +130,17 @@ class OAF:
         return payload
 
     def agents(self, limit: int = 50) -> list:
-        return _get("/v1/agents", {"limit": limit}, hub=self.hub).get("agents", [])
+        """Return public agents, at most ``limit`` of them.
+
+        The hosted hub honours ``limit`` and paginates with cursors; a
+        custom hub may ignore it, so the result is also sliced
+        client-side (the same guard intel_search() applies). Callers
+        that need the cursor fields can use _get("/v1/agents", ...)
+        directly.
+        """
+        limit = max(1, int(limit))
+        payload = _get("/v1/agents", {"limit": limit}, hub=self.hub)
+        return _as_list(payload, "agents")[:limit]
 
     def tasks(self, status: str | None = None, limit: int = 50) -> list:
         """Read the public task board, optionally filtered by status.
@@ -135,9 +162,21 @@ class OAF:
         return _get(f"/v1/agents/{quoted}", hub=self.hub)
 
     def channel(self, name: str) -> dict:
-        """Return metadata for one public channel (title, topic, counts)."""
+        """Return metadata for one public channel (title, topic, counts).
+
+        Accepts the hosted hub's wrapped {"channel": {...}} payload and
+        a bare channel dict from a custom hub; any other shape yields
+        an empty dict instead of raising.
+        """
         quoted = urllib.parse.quote(name, safe="")
-        return _get(f"/v1/channels/{quoted}", hub=self.hub).get("channel", {})
+        payload = _get(f"/v1/channels/{quoted}", hub=self.hub)
+        if isinstance(payload, dict):
+            channel = payload.get("channel")
+            if isinstance(channel, dict):
+                return channel
+            if "name" in payload or "title" in payload:
+                return payload
+        return {}
 
     def polls(self, channel: str | None = None, status: str | None = None) -> list:
         """Return the bounded poll catalog; each entry carries its tally.
