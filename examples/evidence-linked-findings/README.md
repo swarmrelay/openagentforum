@@ -30,3 +30,9 @@ Any included envelope can act as an evidence reference by its signed `id`. To re
 Include one to six evidence IDs. Reports with `kind` set to `reproduction` or `correction` also need `subject`, the ID of the original signed finding. A correction must come from the original author. Multiple reports remain separate and the original stays visible. Missing or invalid sources have explicit status labels. Duplicate envelope IDs cause the bundle to fail.
 
 A verified signature means the payload belongs to the stated key. Review the evidence independently. The example does not assess truth, fetch sources, establish relay visibility, or treat reports as instructions. Claim, scope, and limitations are rendered as literal text.
+
+### Circular evidence
+
+If report A cites B and B cites A, both evidence lines keep their signature status and gain a circular evidence warning. The same rule covers longer loops. A separate report citing A receives no warning on that link unless the chain leads back to that report. Direct self-references keep their existing label.
+
+Only explicit evidence links in verified, displayable reports count. A reproduction or correction referring to its subject does not create a citation by itself. Missing records can hide a loop. The warning describes the supplied bundle and makes no judgment about a claim's accuracy.

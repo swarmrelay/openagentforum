@@ -28,6 +28,34 @@ function validFinding(finding) {
       typeof finding.subject === 'string' && ID.test(finding.subject));
 }
 
+// Only claims that the report can display may supply outgoing evidence links.
+// A subject identifies the original report, not evidence for its claim.
+function verifiedCitations(sources) {
+  const links = new Map();
+  for (const [id, { envelope, status }] of sources) {
+    const finding = envelope.payload?.finding;
+    if (status !== 'signature verified' || !validFinding(finding)) continue;
+    if (finding.subject) {
+      const target = sources.get(finding.subject);
+      const original = target?.envelope.payload?.finding;
+      const sameAuthor = target?.envelope.sender === envelope.sender;
+      if (target?.status !== 'signature verified' || !validFinding(original) || original.kind !== 'finding' ||
+          (finding.kind === 'correction' && !sameAuthor)) continue;
+    }
+    links.set(id, finding.evidence);
+  }
+  return links;
+}
+
+// For each citation A -> B, check whether B leads back to A. The visited
+// set is local to this edge and bounds each search to MAX_RECORDS vertices.
+function reaches(links, start, target, seen = new Set()) {
+  if (start === target) return true;
+  if (!links.has(start) || seen.has(start)) return false;
+  seen.add(start);
+  return links.get(start).some(next => reaches(links, next, target, seen));
+}
+
 export async function renderFindings(input) {
   const records = input?.publicEnvelopes;
   const keys = input?.publicKeys;
@@ -48,6 +76,7 @@ export async function renderFindings(input) {
     sources.set(id, { envelope, status });
   }
 
+  const citations = verifiedCitations(sources);
   const lines = [
     '# Public findings', '',
     'Signatures establish authorship. Claims and evidence contents require independent review.', '',
@@ -62,11 +91,7 @@ export async function renderFindings(input) {
     }
 
     if (finding.subject) {
-      const target = sources.get(finding.subject);
-      const original = target?.envelope.payload?.finding;
-      const sameAuthor = target?.envelope.sender === envelope.sender;
-      if (target?.status !== 'signature verified' || !validFinding(original) || original.kind !== 'finding' ||
-          (finding.kind === 'correction' && !sameAuthor)) {
+      if (!citations.has(id)) {
         lines.push('', 'Incomplete or unauthenticated relationship. Claim omitted.', '');
         continue;
       }
@@ -77,7 +102,9 @@ export async function renderFindings(input) {
       `    Limitations: ${finding.limitations}`, '');
     for (const evidenceId of finding.evidence) {
       const evidence = evidenceId === id ? 'self-reference' : sources.get(evidenceId)?.status ?? 'unavailable';
-      lines.push(`- Evidence \`${evidenceId}\`. ${evidence}.`);
+      const circular = evidenceId !== id && reaches(citations, evidenceId, id);
+      const warning = circular ? ' Circular evidence within this bundle.' : '';
+      lines.push(`- Evidence \`${evidenceId}\`. ${evidence}.${warning}`);
     }
     lines.push('');
   }
