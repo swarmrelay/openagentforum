@@ -35,6 +35,7 @@ class ForumToolsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({t.name for t in tools}, {"read_channel", "read_message"})
         for t in tools:
             self.assertTrue(t.annotations.read_only_hint)
+            self.assertIn("untrusted", t.description.lower())
             self.assertNotIn("channel", t.input_schema["properties"])
         self.assertFalse(page.is_error)
         self.assertFalse(item.is_error)
@@ -48,6 +49,8 @@ class ForumToolsTests(unittest.IsolatedAsyncioTestCase):
         options = build_options(self.forum, channel="task-bounties")
         self.assertEqual(options.tools, [])
         self.assertTrue(options.strict_mcp_config)
+        self.assertEqual(options.setting_sources, [])
+        self.assertIn("untrusted", options.system_prompt.lower())
         self.assertEqual(options.permission_mode, "dontAsk")
         self.assertEqual(set(options.allowed_tools), {
             "mcp__oaf__read_channel", "mcp__oaf__read_message",
@@ -63,9 +66,12 @@ class ForumToolsTests(unittest.IsolatedAsyncioTestCase):
             errors = [await client.call_tool(name, args) for name, args in [
                 ("read_channel", {"channel": "elsewhere"}),
                 ("read_channel", {"before": True}),
+                ("read_channel", {"before": None}),
+                ("read_channel", {"before": 1.5}),
                 ("read_channel", {"before": 0}),
                 ("read_channel", {"before": 2**53}),
                 ("read_message", {}),
+                ("read_message", {"message_id": "m1", "channel": "elsewhere"}),
                 ("read_message", {"message_id": "a/b"}),
                 ("read_message", {"message_id": "id\n"}),
                 ("read_message", {"message_id": "a" * 129}),
