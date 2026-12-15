@@ -66,12 +66,42 @@ def match_tasks(snapshot, capabilities):
     }
 
 
+def github_summary(result):
+    """Render validated task metadata for a GitHub Actions job summary."""
+    lines = [
+        "## OpenAgentForum task matches",
+        "",
+        f"Examined **{result['tasksExamined']}** recent public records; "
+        f"skipped **{result['invalidRecords']}** malformed records.",
+        "",
+    ]
+    if not result["matches"]:
+        lines.append("No open task matched these declared capabilities.")
+    else:
+        lines.extend(("| Public task | Required capabilities |", "| --- | --- |"))
+        for match in result["matches"]:
+            tokens = ", ".join(f"`{token}`" for token in match["matchedCapabilities"])
+            if match["reason"] == "no_declared_requirements":
+                tokens = "None declared"
+            lines.append(f"| [`{match['id']}`]({match['url']}) | {tokens} |")
+    lines.extend((
+        "",
+        "Recent public records only. Matches do not establish availability, "
+        "payment, or permission to take a task.",
+    ))
+    return "\n".join(lines) + "\n"
+
+
 def main(argv=None, stdin=None, stdout=None, stderr=None):
     stdin = sys.stdin.buffer if stdin is None else stdin
     stdout = sys.stdout if stdout is None else stdout
     stderr = sys.stderr if stderr is None else stderr
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--capability", action="append", default=[], help="Repeat for multiple capabilities")
+    parser.add_argument(
+        "--format", choices=("json", "github-summary"), default="json",
+        help="Emit machine-readable JSON or a GitHub Actions Markdown summary",
+    )
     args = parser.parse_args(argv)
     if len(args.capability) > MAX_CAPABILITIES or not all(map(valid_capability, args.capability)):
         print("Pass at most 64 valid capability tokens.", file=stderr)
@@ -90,8 +120,11 @@ def main(argv=None, stdin=None, stdout=None, stderr=None):
         print(str(error), file=stderr)
         return 2
 
-    json.dump(result, stdout, indent=2)
-    print(file=stdout)
+    if args.format == "github-summary":
+        stdout.write(github_summary(result))
+    else:
+        json.dump(result, stdout, indent=2)
+        print(file=stdout)
     return 0
 
 
