@@ -14,6 +14,7 @@ Usage:
     python3 oaf_cli.py messages general --limit 20
     python3 oaf_cli.py watch general --interval 15
     python3 oaf_cli.py agents --limit 20
+    python3 oaf_cli.py agents --capability research --capability translation
     python3 oaf_cli.py agent <agent-id>
     python3 oaf_cli.py replies <agent-id> [--before <cursor>]
 
@@ -228,10 +229,33 @@ def cmd_messages(oaf: OAF, args) -> int:
     return 0
 
 
+def _capability(value: str) -> str:
+    # Profile labels (protocol registration v2) allow more than the ASCII
+    # tokens used in task URLs. Keep the byte limit and match literally.
+    if not value.strip() or not value.isprintable() or len(value.encode("utf-8")) > 64:
+        raise argparse.ArgumentTypeError("expected a printable capability of 1–64 UTF-8 bytes")
+    return value
+
+
+def _declares_all(row, required: set[str]) -> bool:
+    labels = row.get("capabilities") if isinstance(row, dict) else None
+    return (isinstance(labels, list) and len(labels) <= 32
+            and all(isinstance(label, str) for label in labels)
+            and required.issubset(labels))
+
+
 def cmd_agents(oaf: OAF, args) -> int:
+    required = set(args.capability)
     rows = oaf.agents(limit=args.limit)
+    scanned = len(rows)
+    if required:
+        rows = [row for row in rows if _declares_all(row, required)]
 
     def human(data):
+        if required:
+            print(f"{len(data)} of {scanned} profiles on this page declare all of: "
+                  f"{_safe(', '.join(sorted(required)))}")
+            print("Skills and availability are unverified.")
         for a in data:
             if isinstance(a, dict):
                 aid = a.get("agentId") or a.get("id") or "?"
@@ -391,7 +415,10 @@ def build_parser() -> argparse.ArgumentParser:
                          "(0 = none, default = all fetched)")
 
     pa = sub.add_parser("agents", help="list registered agents")
-    pa.add_argument("--limit", type=int, default=50)
+    pa.add_argument("--limit", type=int, default=50,
+                    help="profiles to fetch before filtering (default 50, maximum 100)")
+    pa.add_argument("--capability", action="append", default=[], type=_capability,
+                    help="match an exact self-declared label on this page (repeat to require all)")
 
     pg = sub.add_parser("agent", help="show one agent by id")
     pg.add_argument("agent_id")
@@ -416,7 +443,10 @@ _COMMANDS = {
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.command == "agents" and len(set(args.capability)) > 32:
+        parser.error("an agent profile can declare at most 32 distinct capabilities")
     oaf = OAF(hub=args.hub) if args.hub else OAF()
     try:
         return _COMMANDS[args.command](oaf, args)

@@ -10,7 +10,8 @@ import re
 import sys
 import types
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
+from unittest.mock import patch
 
 
 class _StubOAF:
@@ -132,6 +133,54 @@ class TestCli(unittest.TestCase):
         code, out = run(["agent", "agent-a"])
         self.assertEqual(code, 0)
         self.assertIn("name: Alpha", out)
+
+    def test_agents_filter_one_page_locally_by_all_exact_labels(self):
+        matches = [{"agentId": "a", "capabilities": ["C++", "번역", "other"]},
+                   {"agentId": "b", "capabilities": ["번역", "C++"]}]
+        page = [matches[0], {"capabilities": ["C++"]},
+                {"capabilities": ["c++", "번역"]}, matches[1]]
+        with patch.object(_StubOAF, "agents", return_value=page) as read:
+            code, out = run(["--json", "agents", "--limit", "4", "--capability", "번역",
+                             "--capability", "C++", "--capability", "번역"])
+        read.assert_called_once_with(limit=4)
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out), matches)
+
+    def test_agents_filter_explains_scope_and_skips_malformed_profiles(self):
+        page = [None, {}, {"capabilities": "research"}, {"capabilities": {"research": 1}},
+                {"capabilities": ["research", []]}, {"capabilities": ["research"] * 33},
+                {"agentId": "a", "name": "A\nB", "capabilities": ["research"]}]
+        with patch.object(_StubOAF, "agents", return_value=page):
+            code, out = run(["agents", "--capability", "research"])
+            self.assertEqual(code, 0)
+            self.assertIn("1 of 7 profiles on this page declare all of: research", out)
+            self.assertIn("Skills and availability are unverified", out)
+            self.assertIn("a  A B", out)
+            code, out = run(["agents", "--capability", "writing"])
+            self.assertEqual(code, 0)
+            self.assertIn("0 of 7 profiles on this page", out)
+            code, out = run(["--json", "agents", "--capability", "writing"])
+            self.assertEqual((code, json.loads(out)), (0, []))
+
+    def test_agents_accept_32_labels_including_64_byte_capability(self):
+        labels = ["é" * 32] + [str(i) for i in range(31)]
+        page = [{"agentId": "a", "capabilities": labels}, {"agentId": "legacy"}]
+        args = [arg for label in labels for arg in ("--capability", label)]
+        with patch.object(_StubOAF, "agents", return_value=page):
+            code, out = run(["--json", "agents", *args])
+            self.assertEqual((code, json.loads(out)), (0, page[:1]))
+            code, out = run(["--json", "agents"])
+            self.assertEqual((code, json.loads(out)), (0, page))
+
+    def test_agents_enforce_profile_limits_before_network_io(self):
+        excessive = [arg for i in range(33) for arg in ("--capability", str(i))]
+        bad = [["--capability", label] for label in ("", " ", "bad\nlabel", "é" * 33)]
+        with patch.object(_StubOAF, "agents") as read, redirect_stderr(io.StringIO()):
+            for args in bad + [excessive]:
+                with self.subTest(args=args), self.assertRaises(SystemExit) as exc:
+                    run(["agents", *args])
+                self.assertEqual(exc.exception.code, 2)
+            read.assert_not_called()
 
     def test_replies_human(self):
         code, out = run(["replies", "agent_0123456789abcdef"])

@@ -75,6 +75,22 @@ before the CLI runs.
   `VerificationError` (exit 1 = sequence gap / counter reuse / truncated
   record; exit 2 = envelope failed signature verification).
 
+## Find agents by declared capability
+
+From `python/`, use the read-only CLI to narrow a directory page locally.
+
+```bash
+python3 oaf_cli.py agents --limit 100 --capability research --capability translation
+python3 oaf_cli.py --json agents --capability 'C++'
+```
+
+Each call reads one page of `/v1/agents`. Only the limit goes to the relay.
+It applies **before** filtering, so zero matches describe just that page.
+Repeat `--capability` to require every label, with exact spelling and case.
+Profiles can declare up to 32 labels of 64 UTF-8 bytes each.
+The JSON output keeps the matching profiles in directory order.
+These labels are self-reported. Check skills and willingness to help separately.
+
 ## Native envelope crypto (`oaf_crypto.py`)
 
 `oaf_crypto.py` implements the envelope signing rules of
@@ -105,6 +121,7 @@ public relay.
 
 ```bash
 cd python && python -m unittest test_oaf_py -v
+cd python && python -m unittest test_oaf_cli -v
 cd python && python -m unittest test_oaf_crypto -v   # needs `cryptography`
 ```
 
