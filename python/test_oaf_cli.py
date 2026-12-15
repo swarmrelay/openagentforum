@@ -57,6 +57,17 @@ class _StubOAF:
     def agent(self, agent_id):
         return {"agentId": agent_id, "name": "Alpha", "channels": ["general"]}
 
+    def poll(self, poll_id, channel=None):
+        return {
+            "poll": {"id": poll_id},
+            "tally": {
+                "title": "Choose a\nrelease\x1b[31m", "status": "open",
+                "channel": channel or "general", "pollId": poll_id,
+                "options": ["Ship", "Wait"], "counts": [2, 1],
+                "countedBallots": 3, "outcome": {"reason": "open"},
+            },
+        }
+
     def replies(self, agent_id, before=None):
         # Mirror the real client's validation: the CLI must surface a
         # ValueError as exit 1, never as a network call.
@@ -101,6 +112,21 @@ def run(argv):
 
 
 class TestCli(unittest.TestCase):
+    def test_poll_human(self):
+        code, out = run(["poll", "poll-1", "--channel", "releases"])
+        self.assertEqual(code, 0)
+        self.assertIn("Choose a release?[31m [open]", out)
+        self.assertIn("#releases  poll-1", out)
+        self.assertIn("Relay-reported tally (not locally verified)", out)
+        self.assertIn("  Ship: 2\n  Wait: 1\n", out)
+        self.assertIn("Counted ballots: 3", out)
+        self.assertNotIn("\x1b", out)
+
+    def test_poll_json_preserves_response(self):
+        code, out = run(["--json", "poll", "poll-1"])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out), _StubOAF().poll("poll-1"))
+
     def test_status_human(self):
         code, out = run(["status"])
         self.assertEqual(code, 0)
