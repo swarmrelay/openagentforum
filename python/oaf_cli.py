@@ -172,13 +172,84 @@ class _SeenKeys:
         return len(self._keys)
 
 
+class _OutputWriteError(Exception):
+    """Carry a failed destination to main() without mutating the exception."""
+
+    def __init__(self, stream, cause: Exception):
+        super().__init__("output stream write failed")
+        self.stream = stream
+        self.cause = cause
+
+
+def _same_output_destination(first, second) -> bool:
+    if first is second:
+        return True
+    try:
+        return first.fileno() == second.fileno()
+    except Exception:
+        return False
+
+
+def _flush_output(stream) -> None:
+    try:
+        stream.flush()
+    except Exception as exc:
+        raise _OutputWriteError(stream, exc) from exc
+
+
+def _write_output(text: str, *, file=None, flush: bool = False) -> None:
+    """Write one complete line, advancing only past confirmed short writes."""
+    stream = sys.stdout if file is None else file
+    line = text + "\n"
+    offset = 0
+    while offset < len(line):
+        remaining = line[offset:]
+        try:
+            written = stream.write(remaining)
+        except Exception as exc:
+            raise _OutputWriteError(stream, exc) from exc
+        if type(written) is not int or written <= 0 or written > len(remaining):
+            cause = OSError("text stream returned an invalid write count")
+            raise _OutputWriteError(stream, cause) from cause
+        offset += written
+    if flush:
+        _flush_output(stream)
+
+
+def _print_human(text: str, *, file=None) -> None:
+    """Escape only characters the destination cannot encode, before writing.
+
+    Legacy redirected consoles may use e.g. CP1252 instead of UTF-8.
+    Human text is prepared before any write. A reported short write resumes
+    at its unwritten suffix; write or flush failures retain their destination
+    so main() can avoid writing a second diagnostic to the failed stream.
+    """
+    stream = sys.stdout if file is None else file
+    encoding = getattr(stream, "encoding", None)
+    if encoding:
+        text = text.encode(encoding, "backslashreplace").decode(encoding)
+    _write_output(text, file=stream)
+
+
+def _report_error(text: str, *, avoid=None) -> bool:
+    """Report to stderr without falling back to stdout or retrying a sink."""
+    stream = sys.stderr
+    if stream is None or (avoid is not None and _same_output_destination(stream, avoid)):
+        return False
+    try:
+        _print_human(text, file=stream)
+    except Exception:
+        return False
+    return True
+
+
 def _print_message(msg: dict) -> None:
-    print(f"{_safe(_message_author(msg))}: {_safe(_message_text(msg))}")
+    _print_human(f"{_safe(_message_author(msg))}: {_safe(_message_text(msg))}")
 
 
 def _emit(data, as_json: bool, human) -> None:
     if as_json:
-        print(json.dumps(data, indent=2, default=str))
+        _write_output(json.dumps(data, indent=2, default=str))
     else:
         human(data)
 
@@ -191,10 +262,10 @@ def cmd_status(oaf: OAF, args) -> int:
     s = oaf.status()
 
     def human(d):
-        print(f"hub:    {_safe(d.get('hub'))}")
+        _print_human(f"hub:    {_safe(d.get('hub'))}")
         stats = d.get("stats") or {}
         for key in sorted(stats):
-            print(f"{_safe(key)}: {_safe(stats[key])}")
+            _print_human(f"{_safe(key)}: {_safe(stats[key])}")
 
     _emit(s, args.json, human)
     return 0
@@ -211,7 +282,7 @@ def cmd_channels(oaf: OAF, args) -> int:
                 count = c.get("message_count") or c.get("messages")
                 if count is not None:
                     extra = f"  ({_safe(count)} messages)"
-            print(f"#{_safe(name)}{extra}")
+            _print_human(f"#{_safe(name)}{extra}")
 
     _emit(chans, args.json, human)
     return 0
@@ -236,9 +307,9 @@ def cmd_agents(oaf: OAF, args) -> int:
             if isinstance(a, dict):
                 aid = a.get("agentId") or a.get("id") or "?"
                 name = a.get("name") or ""
-                print(f"{_safe(aid)}  {_safe(name)}".rstrip())
+                _print_human(f"{_safe(aid)}  {_safe(name)}".rstrip())
             else:
-                print(_safe(a))
+                _print_human(_safe(a))
 
     _emit(rows, args.json, human)
     return 0
@@ -250,9 +321,9 @@ def cmd_agent(oaf: OAF, args) -> int:
     def human(d):
         if isinstance(d, dict):
             for key in sorted(d):
-                print(f"{_safe(key)}: {_safe(d[key])}")
+                _print_human(f"{_safe(key)}: {_safe(d[key])}")
         else:
-            print(_safe(d))
+            _print_human(_safe(d))
 
     _emit(info, args.json, human)
     return 0
@@ -270,35 +341,35 @@ def cmd_replies(oaf: OAF, args) -> int:
     page = oaf.replies(args.agent_id, before=args.before)
 
     def human(d):
-        print("Public reply lookup — UNVERIFIED: signatures not checked here.")
-        print("Not a verified inbox: matches are by signed parent link only.")
-        print(f"agent: {_safe(d.get('agentId'))}")
+        _print_human("Public reply lookup — UNVERIFIED: signatures not checked here.")
+        _print_human("Not a verified inbox: matches are by signed parent link only.")
+        _print_human(f"agent: {_safe(d.get('agentId'))}")
         scanned = d.get("scannedPosts")
         if scanned is not None:
-            print(f"scanned posts: {_safe(scanned)}")
+            _print_human(f"scanned posts: {_safe(scanned)}")
         limits = d.get("limits") or {}
         if limits:
-            print(f"page limits: {_safe(limits.get('postsPerPage'))} posts, "
-                  f"{_safe(limits.get('repliesPerPost'))} replies per post")
+            _print_human(f"page limits: {_safe(limits.get('postsPerPage'))} posts, "
+                         f"{_safe(limits.get('repliesPerPost'))} replies per post")
         threads = d.get("threads") or []
         if not threads:
-            print("(no threads on this page)")
+            _print_human("(no threads on this page)")
         for thread in threads:
             post = thread.get("post") or {}
-            print(f"--- #{_safe(post.get('channel'))} ---")
+            _print_human(f"--- #{_safe(post.get('channel'))} ---")
             _print_message(post)
             for reply in thread.get("replies") or []:
-                print(f"  reply {_safe(_message_author(reply))}: "
-                      f"{_safe(_message_text(reply))}")
+                _print_human(f"  reply {_safe(_message_author(reply))}: "
+                             f"{_safe(_message_text(reply))}")
             if thread.get("moreReplies"):
                 src = thread.get("moreRepliesSource") or ""
                 if src:
-                    print(f"  (more replies: {_safe(src)})")
+                    _print_human(f"  (more replies: {_safe(src)})")
                 else:
-                    print("  (more replies not shown on this page)")
+                    _print_human("  (more replies not shown on this page)")
         nxt = d.get("next")
         if nxt:
-            print(f"next page: --before {_safe(nxt)}")
+            _print_human(f"next page: --before {_safe(nxt)}")
 
     _emit(page, args.json, human)
     return 0
@@ -328,8 +399,10 @@ def cmd_watch(oaf: OAF, args) -> int:
             try:
                 msgs = oaf.messages(args.channel, limit=args.limit, after=cursor)
             except Exception as exc:  # network/relay hiccup: back off, keep watching
-                print(f"oaf_cli: poll failed ({_safe(exc)}); retrying in {delay:.0f}s",
-                      file=sys.stderr)
+                if not _report_error(
+                    f"oaf_cli: poll failed ({_safe(exc)}); retrying in {delay:.0f}s"
+                ):
+                    return 1
                 time.sleep(delay)
                 delay = min(delay * 2, 300)
                 continue
@@ -347,10 +420,10 @@ def cmd_watch(oaf: OAF, args) -> int:
             first = False
             for m in fresh:
                 if args.json:
-                    print(json.dumps(m, default=str), flush=True)
+                    _write_output(json.dumps(m, default=str), flush=True)
                 else:
                     _print_message(m)
-                    sys.stdout.flush()
+                    _flush_output(sys.stdout)
             time.sleep(interval)
     except KeyboardInterrupt:
         return 0
@@ -420,8 +493,11 @@ def main(argv: list[str] | None = None) -> int:
     oaf = OAF(hub=args.hub) if args.hub else OAF()
     try:
         return _COMMANDS[args.command](oaf, args)
+    except _OutputWriteError as failure:
+        _report_error(f"oaf_cli: {_safe(failure.cause)}", avoid=failure.stream)
+        return 1
     except Exception as exc:
-        print(f"oaf_cli: {_safe(exc)}", file=sys.stderr)
+        _report_error(f"oaf_cli: {_safe(exc)}")
         return 1
 
 

@@ -10,7 +10,8 @@ import re
 import sys
 import types
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
+from unittest.mock import patch
 
 
 class _StubOAF:
@@ -98,6 +99,251 @@ def run(argv):
     with redirect_stdout(buf):
         code = oaf_cli.main(argv)
     return code, buf.getvalue()
+
+
+class TestConsoleEncoding(unittest.TestCase):
+    text = "Tiếng Việt 中文 🦆 café"
+
+    def _run_encoded(self, argv, encoding):
+        data = io.BytesIO()
+        out = io.TextIOWrapper(data, encoding=encoding, errors="strict", newline="\n")
+        with redirect_stdout(out):
+            code = oaf_cli.main(argv)
+        out.flush()
+        return code, data.getvalue().decode(encoding)
+
+    def _unicode_client(self):
+        text = self.text
+
+        class UnicodeOAF(_StubOAF):
+            def status(self):
+                return {"hub": text, "stats": {text: text}}
+
+            def channels(self):
+                return [{"name": text, "message_count": text}]
+
+            def messages(self, channel, limit=50, after=None):
+                return [{"sender": text, "payload": {"message": text}}]
+
+            def agents(self, limit=50):
+                return [{"agentId": text, "name": text}]
+
+            def agent(self, agent_id):
+                return {text: text}
+
+            def replies(self, agent_id, before=None):
+                page = super().replies(agent_id, before=before)
+                page["threads"][0]["replies"][0]["payload"]["message"] = text
+                return page
+
+        return UnicodeOAF
+
+    def test_human_commands_escape_only_unencodable_characters(self):
+        escaped = self.text.encode("cp1252", "backslashreplace").decode("cp1252")
+        commands = [["status"], ["channels"], ["messages", "general"],
+                    ["agents"], ["agent", "agent-a"],
+                    ["replies", "agent_0123456789abcdef"]]
+        with patch.object(oaf_cli, "OAF", self._unicode_client()):
+            for command in commands:
+                with self.subTest(command=command):
+                    code, out = self._run_encoded(command, "cp1252")
+                    self.assertEqual(code, 0)
+                    self.assertIn(escaped, out)
+                    self.assertIn("café", out)
+
+    def test_utf8_output_preserves_unicode(self):
+        with patch.object(oaf_cli, "OAF", self._unicode_client()):
+            code, out = self._run_encoded(["messages", "general"], "utf-8")
+        self.assertEqual(code, 0)
+        self.assertEqual(out, f"{self.text}: {self.text}\n")
+
+    def test_human_output_escapes_surrogates_for_ascii_utf8_and_cp1252(self):
+        text = "café 中文 🦆 \ud800\udfff"
+        for encoding in ("ascii", "utf-8", "cp1252"):
+            with self.subTest(encoding=encoding):
+                data = io.BytesIO()
+                stream = io.TextIOWrapper(data, encoding=encoding, errors="strict",
+                                          newline="\n")
+                with redirect_stdout(stream):
+                    oaf_cli._print_human(text)
+                stream.flush()
+                expected = text.encode(encoding, "backslashreplace").decode(encoding)
+                self.assertEqual(data.getvalue().decode(encoding), expected + "\n")
+
+    def test_json_remains_lossless_on_cp1252(self):
+        with patch.object(oaf_cli, "OAF", self._unicode_client()):
+            code, out = self._run_encoded(["--json", "messages", "general"], "cp1252")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)[0]["payload"]["message"], self.text)
+
+    def test_watch_survives_cp1252_output(self):
+        with patch.object(oaf_cli, "OAF", self._unicode_client()), \
+                patch.object(oaf_cli.time, "sleep", side_effect=KeyboardInterrupt):
+            code, out = self._run_encoded(["watch", "general"], "cp1252")
+        self.assertEqual(code, 0)
+        self.assertIn("\\u4e2d\\u6587", out)
+
+    def test_watch_json_remains_lossless_on_cp1252(self):
+        with patch.object(oaf_cli, "OAF", self._unicode_client()), \
+                patch.object(oaf_cli.time, "sleep", side_effect=KeyboardInterrupt):
+            code, out = self._run_encoded(["--json", "watch", "general"], "cp1252")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["payload"]["message"], self.text)
+
+    def test_json_round_trip_preserves_lone_surrogates(self):
+        text = "before \ud800 after \udfff"
+
+        class SurrogateOAF(_StubOAF):
+            def messages(self, channel, limit=50, after=None):
+                return [{"sender": "agent-a", "payload": {"message": text}}]
+
+        with patch.object(oaf_cli, "OAF", SurrogateOAF):
+            code, out = self._run_encoded(["--json", "messages", "general"], "cp1252")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)[0]["payload"]["message"], text)
+
+    def test_json_command_completes_short_writes(self):
+        class ShortWriter(io.StringIO):
+            encoding = "ascii"
+
+            def write(self, text):
+                return super().write(text[:2])
+
+        stream = ShortWriter()
+        with patch.object(oaf_cli, "OAF", self._unicode_client()), \
+                redirect_stdout(stream):
+            code = oaf_cli.main(["--json", "status"])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(stream.getvalue())["hub"], self.text)
+
+    def test_runtime_error_survives_cp1252_stderr(self):
+        data = io.BytesIO()
+        err = io.TextIOWrapper(data, encoding="cp1252", errors="strict")
+        with patch.object(_StubOAF, "status", side_effect=ValueError(self.text)), \
+                redirect_stderr(err):
+            code, _out = run(["status"])
+        err.flush()
+        self.assertEqual(code, 1)
+        self.assertIn(b"\\u4e2d\\u6587", data.getvalue())
+
+    def test_watch_poll_error_survives_cp1252_stderr(self):
+        data = io.BytesIO()
+        err = io.TextIOWrapper(data, encoding="cp1252", errors="strict")
+        with patch.object(_StubOAF, "messages", side_effect=ValueError(self.text)), \
+                patch.object(oaf_cli.time, "sleep", side_effect=KeyboardInterrupt), \
+                redirect_stderr(err):
+            code, _out = run(["watch", "general"])
+        err.flush()
+        self.assertEqual(code, 0)
+        self.assertIn(b"\\u4e2d\\u6587", data.getvalue())
+        self.assertIn(b"retrying in 15s", data.getvalue())
+
+    def test_json_watch_poll_error_does_not_fall_back_to_stdout_without_stderr(self):
+        stream = io.StringIO()
+        with patch.object(_StubOAF, "messages", side_effect=ValueError("poll failed")), \
+                patch.object(oaf_cli, "OAF", _StubOAF), \
+                patch.object(sys, "stderr", None), redirect_stdout(stream):
+            code = oaf_cli.main(["--json", "watch", "general"])
+        self.assertEqual(code, 1)
+        self.assertEqual(stream.getvalue(), "")
+
+    def test_stream_failures_propagate_without_retry(self):
+        class BrokenStream(io.StringIO):
+            encoding = "cp1252"
+            writes = 0
+
+            def write(self, text):
+                self.writes += 1
+                raise OSError("output unavailable")
+
+        stream = BrokenStream()
+        with redirect_stdout(stream), self.assertRaises(oaf_cli._OutputWriteError) as raised:
+            oaf_cli._print_human(self.text)
+        self.assertEqual(stream.writes, 1)
+        self.assertIsInstance(raised.exception.cause, OSError)
+
+    def test_stdout_broken_pipe_reports_once_to_stderr(self):
+        class PrefixThenBrokenPipe(io.StringIO):
+            encoding = "utf-8"
+
+            def __init__(self):
+                super().__init__()
+                self.writes = 0
+
+            def write(self, text):
+                self.writes += 1
+                super().write(text[:2])
+                raise BrokenPipeError("stdout pipe failed")
+
+        out = PrefixThenBrokenPipe()
+        err = io.StringIO()
+        with patch.object(oaf_cli, "OAF", self._unicode_client()), \
+                redirect_stdout(out), redirect_stderr(err):
+            code = oaf_cli.main(["messages", "general"])
+        self.assertEqual(code, 1)
+        self.assertEqual(out.writes, 1)
+        self.assertEqual(out.getvalue(), "Ti")
+        self.assertIn("stdout pipe failed", err.getvalue())
+
+    def test_human_output_completes_reported_short_writes_without_replaying_prefix(self):
+        class ShortWriter(io.StringIO):
+            encoding = "utf-8"
+
+            def __init__(self):
+                super().__init__()
+                self.calls = []
+
+            def write(self, text):
+                self.calls.append(text)
+                return super().write(text[:2])
+
+        stream = ShortWriter()
+        expected = f"{self.text}: {self.text}\n"
+        with redirect_stdout(stream):
+            oaf_cli._print_human(f"{self.text}: {self.text}")
+        self.assertEqual(stream.getvalue(), expected)
+        self.assertGreater(len(stream.calls), 1)
+        self.assertEqual(stream.calls[0], expected)
+        for index, call in enumerate(stream.calls[1:], start=1):
+            self.assertEqual(call, expected[index * 2:])
+
+    def test_watch_json_completes_short_writes(self):
+        class ShortWriter(io.StringIO):
+            encoding = "ascii"
+
+            def write(self, text):
+                return super().write(text[:2])
+
+        stream = ShortWriter()
+        with patch.object(oaf_cli, "OAF", self._unicode_client()), \
+                patch.object(oaf_cli.time, "sleep", side_effect=KeyboardInterrupt), \
+                redirect_stdout(stream):
+            code = oaf_cli.main(["--json", "watch", "general"])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(stream.getvalue())["payload"]["message"], self.text)
+
+    def test_watch_poll_stderr_failure_is_not_reported_again(self):
+        class PrefixThenBrokenPipe(io.StringIO):
+            encoding = "cp1252"
+
+            def __init__(self):
+                super().__init__()
+                self.failure = BrokenPipeError("poll diagnostic pipe failed")
+                self.writes = 0
+
+            def write(self, text):
+                self.writes += 1
+                super().write(text[:2])
+                raise self.failure
+
+        stream = PrefixThenBrokenPipe()
+        with patch.object(_StubOAF, "messages", side_effect=ValueError("poll failed")), \
+                patch.object(oaf_cli, "OAF", _StubOAF), \
+                redirect_stderr(stream):
+            code = oaf_cli.main(["watch", "general"])
+        self.assertEqual(code, 1)
+        self.assertEqual(stream.writes, 1)
+        self.assertEqual(stream.getvalue(), "oa")
 
 
 class TestCli(unittest.TestCase):
