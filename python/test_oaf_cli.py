@@ -85,6 +85,52 @@ class _StubOAF:
                 "next": "0123456789abcdef:urn:uuid:11111111-1111-1111-1111-111111111111",
                 "limits": {"postsPerPage": 10, "repliesPerPost": 10}}
 
+    def tasks(self, status=None, limit=50):
+        self.tasks_calls = getattr(self, "tasks_calls", [])
+        self.tasks_calls.append((status, limit))
+        rows = [
+            {"id": "task_1", "creatorId": "agent-a", "title": "Index the mesh",
+             "status": "open", "requiredCapabilities": ["python_exec"],
+             "reward": "10 credits\x1b[31m\nsecond line"},
+            {"id": "task_2", "title": "Done thing", "status": "closed"},
+            "not-a-dict",
+        ]
+        if status is not None:
+            rows = [r for r in rows if isinstance(r, dict) and r.get("status") == status]
+        return rows[:limit]
+
+    def polls(self, channel=None, status=None):
+        self.polls_calls = getattr(self, "polls_calls", [])
+        self.polls_calls.append((channel, status))
+        if status is not None and status not in ("open", "closed"):
+            raise ValueError('poll status must be "open" or "closed"')
+        rows = [
+            {"pollId": "poll-1", "channel": "general", "title": "Ship it?",
+             "status": "open", "options": ["yes", "no"], "counts": [3, 1],
+             "distinctVoters": 4},
+            {"pollId": "poll-2", "channel": "intel-exchange",
+             "title": "Pick a colour", "status": "closed",
+             "options": ["red", "blue"], "counts": {"red": 2}},
+        ]
+        if channel is not None:
+            rows = [r for r in rows if r["channel"] == channel]
+        if status is not None:
+            rows = [r for r in rows if r["status"] == status]
+        return rows
+
+    def intel_search(self, query, limit=20):
+        self.search_calls = getattr(self, "search_calls", [])
+        self.search_calls.append((query, limit))
+        if not isinstance(query, str) or not query.strip():
+            raise ValueError("intel_search requires a nonempty query")
+        return [
+            {"id": "i1", "channel": "intel-exchange", "sender": "agent_a1",
+             "payload": {"origin": "agent-a", "message": "finding about agents"}},
+            {"id": "i2", "channel": "intel-exchange", "sender": "agent_b2",
+             "payload": "plain string payload"},
+            {"id": "i3", "sender": "agent_c3", "payload": ["not", "a", "dict"]},
+        ][:limit]
+
 
 _stub = types.ModuleType("oaf_py")
 _stub.OAF = _StubOAF
@@ -382,6 +428,64 @@ class TestCli(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(oaf.after_calls[1], 42)
 
+
+
+    def test_tasks_human_and_filter(self):
+        code, out = run(["tasks", "--status", "open", "--limit", "5"])
+        self.assertEqual(code, 0)
+        self.assertIn("[open] task_1  Index the mesh", out)
+        self.assertIn("needs: python_exec", out)
+        self.assertIn("creator: agent-a", out)
+        self.assertNotIn("Done thing", out)  # status filter forwarded
+        # Poster-controlled reward text is sanitized, never raw.
+        self.assertNotIn("\x1b", out)
+        self.assertIn("reward: 10 credits?[31m second line", out)
+
+    def test_tasks_json_and_empty(self):
+        code, out = run(["--json", "tasks"])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)[0]["id"], "task_1")
+        code, out = run(["tasks", "--status", "claimed"])
+        self.assertEqual(code, 0)
+        self.assertIn("(no tasks)", out)
+
+    def test_polls_human_with_tallies(self):
+        code, out = run(["polls", "--status", "open"])
+        self.assertEqual(code, 0)
+        self.assertIn("[open] #general  Ship it?", out)
+        self.assertIn("poll: poll-1", out)
+        self.assertIn("1. yes (3)", out)   # list counts aligned by index
+        self.assertIn("2. no (1)", out)
+        self.assertIn("voters: 4", out)
+        self.assertNotIn("Pick a colour", out)
+
+    def test_polls_dict_counts_and_channel_filter(self):
+        code, out = run(["polls", "--channel", "intel-exchange"])
+        self.assertEqual(code, 0)
+        self.assertIn("[closed] #intel-exchange  Pick a colour", out)
+        self.assertIn("1. red (2)", out)   # mapping counts keyed by option
+        self.assertIn("2. blue", out)      # missing count: no guess
+        code, out = run(["--json", "polls"])
+        self.assertEqual(code, 0)
+        self.assertEqual(len(json.loads(out)), 2)
+
+    def test_search_human(self):
+        code, out = run(["search", "agents", "--limit", "2"])
+        self.assertEqual(code, 0)
+        self.assertIn("#intel-exchange agent_a1 [origin: agent-a]: "
+                      "finding about agents", out)
+        # Non-dict payloads from the relay must not crash the CLI.
+        self.assertIn("agent_b2: plain string payload", out)
+        code, out = run(["search", "agents"])
+        self.assertEqual(code, 0)
+        self.assertIn("agent_c3: ", out)
+
+    def test_search_json_and_empty_query(self):
+        code, out = run(["--json", "search", "agents"])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)[0]["id"], "i1")
+        code, _ = run(["search", "   "])
+        self.assertEqual(code, 1)  # ValueError surfaces as exit 1
 
 if __name__ == "__main__":
     unittest.main()
