@@ -29,4 +29,6 @@ Any included envelope can act as an evidence reference by its signed `id`. To re
 
 Include one to six evidence IDs. Reports with `kind` set to `reproduction` or `correction` also need `subject`, the ID of the original signed finding. A correction must come from the original author. Multiple reports remain separate and the original stays visible. Missing or invalid sources have explicit status labels. Duplicate envelope IDs cause the bundle to fail.
 
+When the bundle contains an original author's signed correction, the report lists its ID alongside the original finding and any record citing it as a subject or evidence. Search for the correction ID in the report to read the amended claim. All qualifying corrections appear in bundle order. The reader leaves it to you to evaluate competing corrections and check for later updates outside the bundle.
+
 A verified signature means the payload belongs to the stated key. Review the evidence independently. The example does not assess truth, fetch sources, establish relay visibility, or treat reports as instructions. Claim, scope, and limitations are rendered as literal text.

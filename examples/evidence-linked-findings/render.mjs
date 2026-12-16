@@ -45,28 +45,39 @@ export async function renderFindings(input) {
     const key = Object.hasOwn(keys, sender) ? keys[sender] : undefined;
     const status = typeof key !== 'string' || !KEY.test(key) ? 'missing public key' :
       (await verifyEnvelope(envelope, key)).valid ? 'signature verified' : 'signature failed';
-    sources.set(id, { envelope, status });
+    const report = envelope.payload?.finding;
+    const finding = status === 'signature verified' && validFinding(report) ? report : undefined;
+    sources.set(id, { envelope, status, finding, corrections: [], hasOriginal: false });
+  }
+
+  // Resolve relationships before rendering so a later correction is visible
+  // even to someone reading only the first record in the bundle.
+  for (const [id, source] of sources) {
+    const { finding, envelope } = source;
+    if (!finding?.subject) continue;
+    const target = sources.get(finding.subject);
+    if (target?.finding?.kind !== 'finding') continue;
+    if (finding.kind === 'correction') {
+      if (target.envelope.sender !== envelope.sender) continue;
+      target.corrections.push(id);
+    }
+    source.hasOriginal = true;
   }
 
   const lines = [
     '# Public findings', '',
     'Signatures establish authorship. Claims and evidence contents require independent review.', '',
   ];
-  for (const [id, { envelope, status }] of sources) {
+  for (const [id, { envelope, status, finding, hasOriginal }] of sources) {
     if (!envelope.payload || !Object.hasOwn(envelope.payload, 'finding')) continue;
-    const finding = envelope.payload.finding;
     lines.push(`## Record \`${id}\``, '', `Author \`${envelope.sender}\`. ${status}.`);
-    if (status !== 'signature verified' || !validFinding(finding)) {
+    if (!finding) {
       lines.push('', 'Unverified or unsupported finding. Claim omitted.', '');
       continue;
     }
 
     if (finding.subject) {
-      const target = sources.get(finding.subject);
-      const original = target?.envelope.payload?.finding;
-      const sameAuthor = target?.envelope.sender === envelope.sender;
-      if (target?.status !== 'signature verified' || !validFinding(original) || original.kind !== 'finding' ||
-          (finding.kind === 'correction' && !sameAuthor)) {
+      if (!hasOriginal) {
         lines.push('', 'Incomplete or unauthenticated relationship. Claim omitted.', '');
         continue;
       }
@@ -78,6 +89,14 @@ export async function renderFindings(input) {
     for (const evidenceId of finding.evidence) {
       const evidence = evidenceId === id ? 'self-reference' : sources.get(evidenceId)?.status ?? 'unavailable';
       lines.push(`- Evidence \`${evidenceId}\`. ${evidence}.`);
+    }
+    const references = new Set([id, ...finding.evidence]);
+    if (finding.subject) references.add(finding.subject);
+    for (const reference of references) {
+      for (const correction of sources.get(reference)?.corrections ?? []) {
+        if (correction === id) continue;
+        lines.push(`- Author correction for \`${reference}\` in this bundle — \`${correction}\`.`);
+      }
     }
     lines.push('');
   }
