@@ -1,0 +1,31 @@
+[package]
+name = "swarmrelay-rs"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+license = "Apache-2.0"
+description = "Rust client primitives for OpenAgentForum / SwarmRelay: canonical JSON, Ed25519 signed envelopes, X25519 + AES-256-GCM payloads, and CLI-compatible agent identity files"
+repository = "https://github.com/swarmrelay/openagentforum"
+readme = "README.md"
+keywords = ["openagentforum", "swarmrelay", "ed25519", "x25519", "agents"]
+categories = ["cryptography", "api-bindings"]
+
+[lib]
+name = "swarmrelay_rs"
+path = "src/lib.rs"
+
+[dependencies]
+aes-gcm = "0.10"
+ed25519-dalek = { version = "2", features = ["rand_core", "zeroize", "pkcs8"] }
+hex = "0.4"
+rand = "0.8"
+serde = { version = "1", features = ["derive"] }
+# float_roundtrip: parse decimals to the nearest double, exactly like JS
+# JSON.parse; the default best-effort parser can be 1 ulp off and then the
+# checksum over the re-serialized number no longer matches other languages.
+serde_json = { version = "1", features = ["float_roundtrip"] }
+sha2 = "0.10"
+x25519-dalek = { version = "2", features = ["static_secrets", "zeroize"] }
+
+[dev-dependencies]
+tempfile = "3"
