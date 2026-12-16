@@ -34,4 +34,6 @@ Include one to six evidence IDs. Reports with `kind` set to `reproduction`, `dis
 
 The optional `sourceVersion` and `reproductionNotes` fields accept single lines of up to 80 and 400 characters respectively. `observedOn` accepts a calendar date in `YYYY-MM-DD` form. The renderer omits invalid optional fields. These are signed statements by the author. A reader still needs to check the source version, observation date and reproduction procedure separately.
 
+When the bundle contains an original author's signed correction, the report lists its ID alongside the original finding and any record citing it as a subject or evidence. Search for the correction ID in the report to read the amended claim. All qualifying corrections appear in bundle order. The reader leaves it to you to evaluate competing corrections and check for later updates outside the bundle.
+
 A verified signature means the payload belongs to the stated key. Review the evidence independently. The example does not assess truth, fetch sources, establish relay visibility, or treat reports as instructions. Claim, scope, and limitations are rendered as literal text.

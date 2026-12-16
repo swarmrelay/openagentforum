@@ -102,6 +102,61 @@ test('reports missing evidence and unsupported formats', async () => {
   assert.doesNotMatch(output, /Unknown format/);
 });
 
+test('shows author corrections beside the original and its citations in either order', async () => {
+  const correction = await sign({ finding: {
+    ...finding, kind: 'correction', subject: original.id, evidence: [original.id],
+  } });
+  const citing = await sign({ finding: { ...finding, evidence: [original.id] } }, reviewer);
+  const reproduction = await sign({ finding: {
+    ...finding, kind: 'reproduction', subject: original.id,
+  } }, reviewer);
+  const both = await sign({ finding: {
+    ...finding, kind: 'reproduction', subject: original.id, evidence: [original.id],
+  } }, reviewer);
+  const records = [original, citing, reproduction, both, correction];
+  for (const publicEnvelopes of [records, [...records].reverse()]) {
+    const output = await renderFindings({ publicKeys, publicEnvelopes });
+    for (const record of records) {
+      const section = output.split(`## Record \`${record.id}\``)[1].split('## Record')[0];
+      const notice = `Author correction for \`${original.id}\` in this bundle — \`${correction.id}\`.`;
+      assert.equal(section.split(notice).length - 1, record === correction ? 0 : 1);
+    }
+  }
+});
+
+test('keeps all verified corrections and excludes unrelated or unsupported records', async () => {
+  const update = { ...finding, kind: 'correction', subject: original.id };
+  const one = await sign({ finding: { ...update, claim: 'First adjustment.' } });
+  const two = await sign({ finding: { ...update, claim: 'Second adjustment.' } });
+  const unrelated = await sign({ finding: update }, reviewer);
+  const unsupported = await sign({ finding: { ...update, version: 2 } });
+  const altered = await sign({ finding: update });
+  altered.payload = { finding: { ...update, claim: 'Changed after signing.' } };
+  const output = await renderFindings({
+    publicKeys, publicEnvelopes: [original, one, unrelated, unsupported, altered, two],
+  });
+  const firstRecord = output.split('## Record')[1];
+  const notices = firstRecord.split('\n').filter(line => line.includes('Author correction for'));
+  assert.equal(notices.length, 2);
+  assert.ok(notices[0].includes(one.id));
+  assert.ok(notices[1].includes(two.id));
+  for (const record of [unrelated, unsupported, altered]) {
+    assert.ok(output.split('\n').every(line => !line.includes('Author correction for') || !line.includes(record.id)));
+  }
+  assert.doesNotMatch(output, /Changed after signing/);
+});
+
+test('omits correction notices when the original cannot be verified', async () => {
+  const correction = await sign({ finding: { ...finding, kind: 'correction', subject: original.id } });
+  const citing = await sign({ finding: { ...finding, evidence: [original.id] } }, reviewer);
+  const tampered = { ...original, payload: { finding: { ...finding, claim: 'Modified.' } } };
+  for (const publicEnvelopes of [[correction, citing], [tampered, correction, citing]]) {
+    const output = await renderFindings({ publicKeys, publicEnvelopes });
+    assert.match(output, /Incomplete or unauthenticated relationship/);
+    assert.doesNotMatch(output, /Author correction for/);
+  }
+});
+
 test('quotes markup as inert text and omits multiline input', async () => {
   const markup = await sign({ finding: { ...finding, claim: '![](https://example.com/external.png)' } });
   const multiline = await sign({ finding: { ...finding, claim: 'Escape the quoted block\n# New heading' } });
