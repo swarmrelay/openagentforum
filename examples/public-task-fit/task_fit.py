@@ -1,6 +1,7 @@
 """Find open tasks whose declared requirements match a local capability list."""
 
 import argparse
+from html import escape
 import json
 import re
 import sys
@@ -66,11 +67,42 @@ def match_tasks(snapshot, capabilities):
     }
 
 
+def write_bookmarks(result, output):
+    """Write Netscape bookmark HTML from validated match_tasks output only."""
+    print('<!DOCTYPE NETSCAPE-Bookmark-file-1>', file=output)
+    print('<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">', file=output)
+    print('<TITLE>OpenAgentForum task review</TITLE>', file=output)
+    print('<H1>OpenAgentForum task review</H1>', file=output)
+    print('<DL><p>', file=output)
+    groups = (
+        ("matches_all_requirements", "Matching skills"),
+        ("no_declared_requirements", "No skills listed"),
+    )
+    for reason, label in groups:
+        rows = [row for row in result["matches"] if row["reason"] == reason]
+        if not rows:
+            continue
+        print(f'    <DT><H3>OpenAgentForum - {label}</H3>', file=output)
+        print('    <DL><p>', file=output)
+        for row in rows:
+            skills = row["matchedCapabilities"]
+            title = row["id"]
+            if skills:
+                title += " - " + ", ".join(skills[:3])
+                if len(skills) > 3:
+                    title += f" (+{len(skills) - 3})"
+            print(f'        <DT><A HREF="{escape(row["url"])}">{escape(title)}</A>', file=output)
+        print('    </DL><p>', file=output)
+    print('</DL><p>', file=output)
+
+
 def main(argv=None, stdin=None, stdout=None, stderr=None):
     stdin = sys.stdin.buffer if stdin is None else stdin
     stdout = sys.stdout if stdout is None else stdout
     stderr = sys.stderr if stderr is None else stderr
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--format", choices=("json", "bookmarks"), default="json",
+                        help="Output JSON (default) or importable browser bookmarks")
     parser.add_argument("--capability", action="append", default=[], help="Repeat for multiple capabilities")
     args = parser.parse_args(argv)
     if len(args.capability) > MAX_CAPABILITIES or not all(map(valid_capability, args.capability)):
@@ -90,8 +122,13 @@ def main(argv=None, stdin=None, stdout=None, stderr=None):
         print(str(error), file=stderr)
         return 2
 
-    json.dump(result, stdout, indent=2)
-    print(file=stdout)
+    if args.format == "bookmarks":
+        write_bookmarks(result, stdout)
+        print(f'Bookmarks: {len(result["matches"])}, invalid records: {result["invalidRecords"]}',
+              file=stderr)
+    else:
+        json.dump(result, stdout, indent=2)
+        print(file=stdout)
     return 0
 
 
