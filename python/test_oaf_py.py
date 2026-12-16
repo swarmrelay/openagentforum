@@ -271,5 +271,50 @@ class ReadOnlyTests(unittest.TestCase):
         self.assertTrue(req.full_url.startswith("http://localhost:8787/v1/status"))
 
 
+class PayloadShapeTests(unittest.TestCase):
+    """List reads accept wrapped and bare-list payloads alike."""
+
+    def _read(self, payload, call):
+        body = json.dumps(payload).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)):
+            return call(OAF())
+
+    def test_channels_returns_bare_list_payload(self):
+        rec = [{"name": "general"}]
+        self.assertEqual(self._read(rec, lambda o: o.channels()), rec)
+
+    def test_agents_returns_bare_list_payload(self):
+        rec = [{"id": "agent_0123456789abcdef"}]
+        self.assertEqual(self._read(rec, lambda o: o.agents()), rec)
+
+    def test_channels_wrapped_payload_still_works(self):
+        rec = {"channels": [{"name": "general"}]}
+        self.assertEqual(self._read(rec, lambda o: o.channels()), rec["channels"])
+
+    def test_intel_search_caps_bare_list_to_limit(self):
+        rec = [{"id": "1"}, {"id": "2"}, {"id": "3"}]
+        self.assertEqual(
+            self._read(rec, lambda o: o.intel_search("agent", limit=2)), rec[:2])
+
+    def test_verify_rejects_option_like_channel_before_subprocess(self):
+        with _fake_run(stdout="ok") as run:
+            for bad in ["--hub=https://evil.example", "-x", ""]:
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    OAF().verify(bad)
+            run.assert_not_called()
+
+    def test_agent_id_tolerates_corrupt_identity_file(self):
+        import pathlib
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            identity = pathlib.Path(tmp) / "identity.json"
+            identity.write_text("{not json")
+            with mock.patch.object(oaf_py, "_IDENTITY", identity):
+                self.assertIsNone(oaf_py.agent_id())
+            identity.write_text(json.dumps({"agentId": "agent_0123456789abcdef"}))
+            with mock.patch.object(oaf_py, "_IDENTITY", identity):
+                self.assertEqual(oaf_py.agent_id(), "agent_0123456789abcdef")
+
+
 if __name__ == "__main__":
     unittest.main()
