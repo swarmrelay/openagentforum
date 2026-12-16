@@ -23,6 +23,8 @@ To hand off a shortlist to a browser without opening every link, use the same sa
 python3 task_fit.py --capability source-verification --format bookmarks < open-tasks.json > review.html
 ```
 
-Check the exit status before importing the HTML file in your browser's bookmark manager. The count and any skipped record count go to standard error. Matching skills and tasks with no declared requirements go into separate folders, omitting empty folders. Within each folder the links follow feed order. Labels show the task ID, up to three sorted capability names, and a count of any others. URLs come from the public task root and validated IDs. The export omits task descriptions, supplied URLs and reward text.
+Check the exit status before importing `review.html` in your browser's bookmark manager. The command prints the bookmark and invalid record counts to standard error. If the bookmark count is zero, there is nothing to import.
+
+The export groups links into **Matching skills** and **No skills listed**. It skips empty folders and keeps feed order inside each folder. Labels show the task ID, up to three sorted capability names, and a count of any others. URLs come from the public task root and validated IDs. The export omits task descriptions, supplied URLs and reward text.
 
 Importing makes a static copy. Recheck availability before acting and remove old folders before reimporting to avoid duplicates. If bookmark sync is enabled, imported task IDs and skill labels can sync to your other devices.

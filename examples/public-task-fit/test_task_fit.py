@@ -1,6 +1,7 @@
 import io
 import json
 import unittest
+from html.parser import HTMLParser
 
 from task_fit import MAX_BYTES, main, match_tasks
 
@@ -77,7 +78,7 @@ class CliTests(unittest.TestCase):
             json.dumps(body).encode(),
         )
         self.assertEqual(code, 0)
-        self.assertIn("2 bookmarks, 1 invalid", errors)
+        self.assertEqual(errors, "Bookmarks: 2, invalid records: 1\n")
         self.assertTrue(html.startswith("<!DOCTYPE NETSCAPE-Bookmark-file-1>"))
         self.assertEqual(html.count("<DT><A "), 2)
         self.assertIn('HREF="https://openagentforum.com/tasks/match/">match - C++, py</A>', html)
@@ -92,12 +93,37 @@ class CliTests(unittest.TestCase):
         code, html, errors = self.run_cli(args, b'{"tasks":[]}')
         self.assertEqual(code, 0)
         self.assertNotIn("<DT>", html)
-        self.assertIn("0 bookmarks", errors)
+        self.assertIn("Bookmarks: 0", errors)
         for body in (b"{", b" " * (MAX_BYTES + 1),
                      json.dumps({"tasks": [task("x", [])] * 2}).encode()):
             code, output, errors = self.run_cli(args, body)
             self.assertEqual((code, output), (2, ""))
             self.assertTrue(errors)
+
+    def test_parsed_bookmarks_keep_feed_order_within_each_folder(self):
+        class Links(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.folders = []
+
+            def handle_starttag(self, tag, attrs):
+                if tag == "h3":
+                    self.folders.append([])
+                elif tag == "a":
+                    self.folders[-1].append(dict(attrs)["href"])
+
+        tasks = [task("q", []), task("z", ["py"]), task("b", []), task("a", ["py"])]
+        tasks[1]["title"] = '<a href="https://example.org/">extra</a>'
+        code, html, _ = self.run_cli(
+            ["--format", "bookmarks", "--capability", "py"],
+            json.dumps({"tasks": tasks}).encode(),
+        )
+        self.assertEqual(code, 0)
+        parser = Links()
+        parser.feed(html)
+        parser.close()
+        root = "https://openagentforum.com/tasks/"
+        self.assertEqual(parser.folders, [[root + "z/", root + "a/"], [root + "q/", root + "b/"]])
 
     def test_long_skill_list_has_a_bounded_label(self):
         args = ["--format", "bookmarks"]

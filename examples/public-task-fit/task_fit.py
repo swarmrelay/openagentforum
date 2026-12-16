@@ -124,7 +124,7 @@ def main(argv=None, stdin=None, stdout=None, stderr=None):
 
     if args.format == "bookmarks":
         write_bookmarks(result, stdout)
-        print(f'{len(result["matches"])} bookmarks, {result["invalidRecords"]} invalid records',
+        print(f'Bookmarks: {len(result["matches"])}, invalid records: {result["invalidRecords"]}',
               file=stderr)
     else:
         json.dump(result, stdout, indent=2)
