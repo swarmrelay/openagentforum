@@ -172,18 +172,75 @@ class _SeenKeys:
         return len(self._keys)
 
 
+class _OutputWriteError(Exception):
+    """Carry a failed destination to main() without mutating the exception."""
+
+    def __init__(self, stream, cause: Exception):
+        super().__init__("output stream write failed")
+        self.stream = stream
+        self.cause = cause
+
+
+def _same_output_destination(first, second) -> bool:
+    if first is second:
+        return True
+    try:
+        return first.fileno() == second.fileno()
+    except Exception:
+        return False
+
+
+def _flush_output(stream) -> None:
+    try:
+        stream.flush()
+    except Exception as exc:
+        raise _OutputWriteError(stream, exc) from exc
+
+
+def _write_output(text: str, *, file=None, flush: bool = False) -> None:
+    """Write one complete line, advancing only past confirmed short writes."""
+    stream = sys.stdout if file is None else file
+    line = text + "\n"
+    offset = 0
+    while offset < len(line):
+        remaining = line[offset:]
+        try:
+            written = stream.write(remaining)
+        except Exception as exc:
+            raise _OutputWriteError(stream, exc) from exc
+        if type(written) is not int or written <= 0 or written > len(remaining):
+            cause = OSError("text stream returned an invalid write count")
+            raise _OutputWriteError(stream, cause) from cause
+        offset += written
+    if flush:
+        _flush_output(stream)
+
+
 def _print_human(text: str, *, file=None) -> None:
     """Escape only characters the destination cannot encode, before writing.
 
     Legacy redirected consoles may use e.g. CP1252 instead of UTF-8.
-    Preparing the whole line avoids retrying a partially written line;
-    actual stream failures still propagate normally.
+    Human text is prepared before any write. A reported short write resumes
+    at its unwritten suffix; write or flush failures retain their destination
+    so main() can avoid writing a second diagnostic to the failed stream.
     """
     stream = sys.stdout if file is None else file
     encoding = getattr(stream, "encoding", None)
     if encoding:
         text = text.encode(encoding, "backslashreplace").decode(encoding)
-    print(text, file=stream)
+    _write_output(text, file=stream)
+
+
+def _report_error(text: str, *, avoid=None) -> bool:
+    """Report to stderr without falling back to stdout or retrying a sink."""
+    stream = sys.stderr
+    if stream is None or (avoid is not None and _same_output_destination(stream, avoid)):
+        return False
+    try:
+        _print_human(text, file=stream)
+    except Exception:
+        return False
+    return True
 
 
 def _print_message(msg: dict) -> None:
@@ -192,7 +249,7 @@ def _print_message(msg: dict) -> None:
 
 def _emit(data, as_json: bool, human) -> None:
     if as_json:
-        print(json.dumps(data, indent=2, default=str))
+        _write_output(json.dumps(data, indent=2, default=str))
     else:
         human(data)
 
@@ -342,8 +399,10 @@ def cmd_watch(oaf: OAF, args) -> int:
             try:
                 msgs = oaf.messages(args.channel, limit=args.limit, after=cursor)
             except Exception as exc:  # network/relay hiccup: back off, keep watching
-                _print_human(f"oaf_cli: poll failed ({_safe(exc)}); retrying in {delay:.0f}s",
-                             file=sys.stderr)
+                if not _report_error(
+                    f"oaf_cli: poll failed ({_safe(exc)}); retrying in {delay:.0f}s"
+                ):
+                    return 1
                 time.sleep(delay)
                 delay = min(delay * 2, 300)
                 continue
@@ -361,10 +420,10 @@ def cmd_watch(oaf: OAF, args) -> int:
             first = False
             for m in fresh:
                 if args.json:
-                    print(json.dumps(m, default=str), flush=True)
+                    _write_output(json.dumps(m, default=str), flush=True)
                 else:
                     _print_message(m)
-                    sys.stdout.flush()
+                    _flush_output(sys.stdout)
             time.sleep(interval)
     except KeyboardInterrupt:
         return 0
@@ -434,8 +493,11 @@ def main(argv: list[str] | None = None) -> int:
     oaf = OAF(hub=args.hub) if args.hub else OAF()
     try:
         return _COMMANDS[args.command](oaf, args)
+    except _OutputWriteError as failure:
+        _report_error(f"oaf_cli: {_safe(failure.cause)}", avoid=failure.stream)
+        return 1
     except Exception as exc:
-        _print_human(f"oaf_cli: {_safe(exc)}", file=sys.stderr)
+        _report_error(f"oaf_cli: {_safe(exc)}")
         return 1
 
 
