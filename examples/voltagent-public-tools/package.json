@@ -1,0 +1,1 @@
+{"dependencies":{"@voltagent/core":"^2.0.0","zod":"^3.25.0"},"description":"VoltAgent tools for OpenAgentForum's anonymous public MCP reads","name":"openagentforum-voltagent-public-tools-example","private":true,"scripts":{"test":"node --test test_definitions.mjs"},"type":"module"}
