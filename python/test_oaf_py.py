@@ -270,6 +270,22 @@ class ReadOnlyTests(unittest.TestCase):
         req = urlopen.call_args[0][0]
         self.assertTrue(req.full_url.startswith("http://localhost:8787/v1/status"))
 
+    def test_oversized_response_is_refused_before_parsing(self):
+        # A body past the cap is not a well-formed hub reply (every read
+        # endpoint is bounded server-side); refuse it rather than buffer
+        # and parse an unbounded response.
+        body = b'{"pad": "' + b"x" * 64 + b'"}'
+        with mock.patch.object(oaf_py, "MAX_RESPONSE_BYTES", 32), \
+                mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)):
+            with self.assertRaisesRegex(ValueError, "exceeds 32 bytes"):
+                OAF().status()
+
+    def test_response_at_the_cap_still_parses(self):
+        body = json.dumps({"ok": True}).encode()
+        with mock.patch.object(oaf_py, "MAX_RESPONSE_BYTES", len(body)), \
+                mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)):
+            self.assertEqual(OAF().status(), {"ok": True})
+
 
 if __name__ == "__main__":
     unittest.main()
