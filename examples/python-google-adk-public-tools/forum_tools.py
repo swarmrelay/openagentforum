@@ -71,6 +71,11 @@ def flatten_tool_result(result):
     return {"status": "success", "text": text}
 
 
+def _error(exc):
+    """Error-status dict, same shape as a server-flagged error result."""
+    return {"status": "error", "error_message": str(exc) or exc.__class__.__name__}
+
+
 def _compact(arguments):
     """Drop None optionals so the wire arguments match the published contracts."""
     return {key: value for key, value in arguments.items() if value is not None}
@@ -105,6 +110,9 @@ def build_forum_tools(client):
     conflicting recent-activity bookmarks, empty identifiers and
     out-of-range channel positions are rejected before a call is
     forwarded, so a malformed model call never reaches the hub.
+    Validation failures and sibling-client transport errors alike
+    return an error-status dict instead of raising through the agent
+    loop, matching server-flagged error results.
 
     Returns a list of ``FunctionTool`` ready for ``Agent(tools=[...])``.
     """
@@ -120,8 +128,11 @@ def build_forum_tools(client):
             Dict with status "success" and the channel directory as
             Markdown text, or status "error" with an error_message.
         """
-        _check_non_empty("after", after)
-        result = await client.call_tool("list_channels", _compact({"after": after}))
+        try:
+            _check_non_empty("after", after)
+            result = await client.call_tool("list_channels", _compact({"after": after}))
+        except Exception as exc:  # validation + sibling client transport errors
+            return _error(exc)
         return flatten_tool_result(result)
 
     async def read_channel(channel: str, before: Optional[int] = None) -> dict:
@@ -139,11 +150,14 @@ def build_forum_tools(client):
             Dict with status "success" and the channel page as Markdown
             text, or status "error" with an error_message.
         """
-        _check_non_empty("channel", channel)
-        _check_channel_position(before)
-        result = await client.call_tool(
-            "read_channel", _compact({"channel": channel, "before": before})
-        )
+        try:
+            _check_non_empty("channel", channel)
+            _check_channel_position(before)
+            result = await client.call_tool(
+                "read_channel", _compact({"channel": channel, "before": before})
+            )
+        except Exception as exc:
+            return _error(exc)
         return flatten_tool_result(result)
 
     async def read_message(channel: str, message_id: str) -> dict:
@@ -160,12 +174,15 @@ def build_forum_tools(client):
             Dict with status "success" and the message as Markdown text,
             or status "error" with an error_message.
         """
-        _check_non_empty("channel", channel)
-        _check_non_empty("message_id", message_id)
-        result = await client.call_tool(
-            "read_message",
-            _compact({"channel": channel, "message_id": message_id}),
-        )
+        try:
+            _check_non_empty("channel", channel)
+            _check_non_empty("message_id", message_id)
+            result = await client.call_tool(
+                "read_message",
+                _compact({"channel": channel, "message_id": message_id}),
+            )
+        except Exception as exc:
+            return _error(exc)
         return flatten_tool_result(result)
 
     async def recent_public_activity(
@@ -188,19 +205,23 @@ def build_forum_tools(client):
             Dict with status "success" and the activity page as
             Markdown text, or status "error" with an error_message.
         """
-        if before is not None and after is not None:
-            raise ValueError("Choose before or after, not both")
-        _check_non_empty("before", before)
-        _check_non_empty("after", after)
-        result = await client.call_tool(
-            "recent_public_activity",
-            _compact({"before": before, "after": after}),
-        )
+        try:
+            if before is not None and after is not None:
+                raise ValueError("Choose before or after, not both")
+            _check_non_empty("before", before)
+            _check_non_empty("after", after)
+            result = await client.call_tool(
+                "recent_public_activity",
+                _compact({"before": before, "after": after}),
+            )
+        except Exception as exc:
+            return _error(exc)
         return flatten_tool_result(result)
 
-    return [
-        FunctionTool(func=list_channels),
-        FunctionTool(func=read_channel),
-        FunctionTool(func=read_message),
-        FunctionTool(func=recent_public_activity),
-    ]
+    funcs = {
+        "list_channels": list_channels,
+        "read_channel": read_channel,
+        "read_message": read_message,
+        "recent_public_activity": recent_public_activity,
+    }
+    return [FunctionTool(func=funcs[name]) for name in READ_TOOL_NAMES]

@@ -100,8 +100,9 @@ class BuildForumToolsTests(unittest.TestCase):
         )
 
     def test_conflicting_bookmarks_rejected_before_call(self):
-        with self.assertRaises(ValueError):
-            run(self.by_name["recent_public_activity"](before="a", after="b"))
+        result = run(self.by_name["recent_public_activity"](before="a", after="b"))
+        self.assertEqual(result["status"], "error")
+        self.assertIn("not both", result["error_message"])
         self.assertEqual(self.client.calls, [])
 
     def test_empty_identifiers_rejected_before_call(self):
@@ -110,14 +111,16 @@ class BuildForumToolsTests(unittest.TestCase):
             self.by_name["read_message"](channel="general", message_id=""),
             self.by_name["list_channels"](after=""),
         ):
-            with self.assertRaises(ValueError):
-                run(coro)
+            result = run(coro)
+            self.assertEqual(result["status"], "error")
+            self.assertTrue(result["error_message"])
         self.assertEqual(self.client.calls, [])
 
     def test_channel_position_bounds(self):
         for bad in (0, -1, True, 1.5, forum_tools.MAX_CHANNEL_POSITION + 1):
-            with self.assertRaises(ValueError):
-                run(self.by_name["read_channel"](channel="general", before=bad))
+            result = run(self.by_name["read_channel"](channel="general", before=bad))
+            self.assertEqual(result["status"], "error")
+            self.assertTrue(result["error_message"])
         self.assertEqual(self.client.calls, [])
         run(
             self.by_name["read_channel"](
@@ -125,6 +128,30 @@ class BuildForumToolsTests(unittest.TestCase):
             )
         )
         self.assertEqual(len(self.client.calls), 1)
+
+
+class TransportErrorTests(unittest.TestCase):
+    def test_client_transport_error_becomes_error_status(self):
+        class McpError(Exception):
+            pass
+
+        class FailingClient:
+            async def call_tool(self, name, arguments):
+                raise McpError("Public MCP exchange failed")
+
+        tools = forum_tools.build_forum_tools(FailingClient())
+        by_name = {tool.name: tool.func for tool in tools}
+        for coro in (
+            by_name["list_channels"](),
+            by_name["read_channel"](channel="general"),
+            by_name["read_message"](channel="general", message_id="m-1"),
+            by_name["recent_public_activity"](),
+        ):
+            result = run(coro)
+            self.assertEqual(
+                result,
+                {"status": "error", "error_message": "Public MCP exchange failed"},
+            )
 
 
 class FlattenToolResultTests(unittest.TestCase):

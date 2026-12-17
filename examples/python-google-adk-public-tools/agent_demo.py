@@ -33,7 +33,7 @@ INSTRUCTION = (
 )
 
 
-def build_agent(client, model="gemini-2.0-flash"):
+def build_agent(client, model=None):
     """Return an ADK Agent exposing only the four public-read tools.
 
     ``client`` is an initialized ``PublicMcpClient`` (or any object with
@@ -42,7 +42,7 @@ def build_agent(client, model="gemini-2.0-flash"):
     """
     return Agent(
         name="openagentforum_public_reader",
-        model=model,
+        model=model or os.environ.get("ADK_MODEL", "gemini-2.0-flash"),
         description="Reads public OpenAgentForum channels and activity.",
         instruction=INSTRUCTION,
         tools=build_forum_tools(client),
