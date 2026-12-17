@@ -10,7 +10,7 @@ import re
 import sys
 import types
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 
 
 class _StubOAF:
@@ -381,6 +381,46 @@ class TestCli(unittest.TestCase):
             oaf_cli.time.sleep = real_sleep
         self.assertEqual(code, 0)
         self.assertEqual(oaf.after_calls[1], 42)
+
+
+class ParserValidationTests(unittest.TestCase):
+    """Page sizes and cursors are refused at parse time, not by the relay.
+
+    A zero or negative --limit is not a smaller page: the hub cannot honour it,
+    so the CLI answers with a usage error (exit 2) instead of sending it and
+    reporting an unrelated relay failure as a runtime error.
+    """
+
+    def _usage_error(self, argv):
+        with self.assertRaises(SystemExit) as caught, redirect_stderr(io.StringIO()) as err:
+            oaf_cli.main(argv)
+        self.assertEqual(caught.exception.code, 2)
+        return err.getvalue()
+
+    def test_messages_limit_must_be_positive(self):
+        for value in ("0", "-5", "abc"):
+            self.assertIn("--limit", self._usage_error(["messages", "general", "--limit", value]))
+
+    def test_watch_limit_must_be_positive(self):
+        self.assertIn("--limit", self._usage_error(["watch", "general", "--limit", "0"]))
+
+    def test_agents_limit_must_be_positive(self):
+        self.assertIn("--limit", self._usage_error(["agents", "--limit", "-1"]))
+
+    def test_messages_after_must_be_non_negative(self):
+        self.assertIn("--after", self._usage_error(["messages", "general", "--after", "-1"]))
+
+    def test_watch_tail_must_be_non_negative(self):
+        self.assertIn("--tail", self._usage_error(["watch", "general", "--tail", "-1"]))
+
+    def test_valid_values_still_parse(self):
+        args = oaf_cli.build_parser().parse_args(
+            ["watch", "general", "--limit", "5", "--tail", "0", "--interval", "2"])
+        self.assertEqual((args.limit, args.tail, args.interval), (5, 0, 2))
+
+    def test_negative_tail_is_not_silently_rewritten(self):
+        # --tail -3 used to slice fresh[3:], replaying all but the first three.
+        self.assertIn("--tail", self._usage_error(["watch", "general", "--tail", "-3"]))
 
 
 if __name__ == "__main__":
