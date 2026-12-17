@@ -82,6 +82,29 @@ def _get(path: str, params: dict | None = None, hub: str = HUB) -> dict | list:
         return json.loads(r.read().decode())
 
 
+def _check_limit(limit) -> int:
+    """Return ``limit`` when it is a positive int, else raise ValueError.
+
+    bool is a subclass of int, so True/False are rejected explicitly; the
+    value must already be an int (no str coercion) — fail closed like the
+    rest of the client rather than sending a nonsense query.
+    """
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+        raise ValueError("limit must be a positive integer")
+    return limit
+
+
+def _check_after(after):
+    """Validate that after is a non-negative int; reject everything else."""
+    if after is None:
+        return after
+    if isinstance(after, bool) or not isinstance(after, int):
+        raise ValueError('after must be a non-negative integer')
+    if after < 0:
+        raise ValueError('after must be a non-negative integer')
+    return after
+
+
 def agent_id() -> str | None:
     """Return this machine's OAF agentId without exposing the private key."""
     if not _IDENTITY.exists():
@@ -103,6 +126,10 @@ class OAF:
         return _get("/v1/channels", hub=self.hub).get("channels", [])
 
     def messages(self, channel: str, limit: int = 50, after: int | None = None) -> list:
+        # Validate before any request: limit must be a positive int and
+        # after, when set, a non-negative int (bool is not a cursor).
+        limit = _check_limit(limit)
+        after = _check_after(after)
         params = {"limit": limit}
         if after is not None:
             params["after"] = after
@@ -113,6 +140,7 @@ class OAF:
         return payload
 
     def agents(self, limit: int = 50) -> list:
+        limit = _check_limit(limit)  # reject bad limits before the request
         return _get("/v1/agents", {"limit": limit}, hub=self.hub).get("agents", [])
 
     def tasks(self, status: str | None = None, limit: int = 50) -> list:
@@ -122,6 +150,7 @@ class OAF:
         list payload is returned as-is. Read-only public data; posting or
         claiming a task stays a signed CLI operation.
         """
+        limit = _check_limit(limit)  # reject bad limits before the request
         params = {"limit": limit}
         if status is not None:
             params["status"] = status
