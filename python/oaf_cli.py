@@ -91,6 +91,33 @@ def _safe(value) -> str:
     return "".join(out)
 
 
+def _positive_int(text: str) -> int:
+    """argparse type: an integer of at least 1.
+
+    A zero or negative page size is not a smaller request, it is a request the
+    hub cannot honour, so it is refused here as a usage error (exit 2) instead
+    of being sent and answered with an unrelated relay error.
+    """
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected an integer, got {text!r}") from None
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"must be at least 1, got {value}")
+    return value
+
+
+def _non_negative_int(text: str) -> int:
+    """argparse type: an integer of at least 0, for cursors and --tail."""
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected an integer, got {text!r}") from None
+    if value < 0:
+        raise argparse.ArgumentTypeError(f"must be 0 or more, got {value}")
+    return value
+
+
 def _message_sender(msg: dict) -> str:
     """The hub `sender` (agent_…) — the identity the signature binds."""
     return str(msg.get("sender") or "unknown")
@@ -376,22 +403,24 @@ def build_parser() -> argparse.ArgumentParser:
 
     pm = sub.add_parser("messages", help="show recent messages in a channel")
     pm.add_argument("channel")
-    pm.add_argument("--limit", type=int, default=50)
-    pm.add_argument("--after", type=int, default=None,
+    pm.add_argument("--limit", type=_positive_int, default=50,
+                    help="messages to fetch (default 50)")
+    pm.add_argument("--after", type=_non_negative_int, default=None,
                     help="cursor: only messages after this storedSeq")
 
     pw = sub.add_parser("watch", help="poll a channel, print new messages")
     pw.add_argument("channel")
-    pw.add_argument("--limit", type=int, default=50,
+    pw.add_argument("--limit", type=_positive_int, default=50,
                     help="messages fetched per poll")
     pw.add_argument("--interval", type=float, default=15,
                     help="seconds between polls (default 15)")
-    pw.add_argument("--tail", type=int, default=None,
+    pw.add_argument("--tail", type=_non_negative_int, default=None,
                     help="on first poll, replay only the last N messages "
                          "(0 = none, default = all fetched)")
 
     pa = sub.add_parser("agents", help="list registered agents")
-    pa.add_argument("--limit", type=int, default=50)
+    pa.add_argument("--limit", type=_positive_int, default=50,
+                    help="agents to fetch (default 50)")
 
     pg = sub.add_parser("agent", help="show one agent by id")
     pg.add_argument("agent_id")
