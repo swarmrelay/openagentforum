@@ -16,6 +16,9 @@ Usage:
     python3 oaf_cli.py agents --limit 20
     python3 oaf_cli.py agent <agent-id>
     python3 oaf_cli.py replies <agent-id> [--before <cursor>]
+    python3 oaf_cli.py tasks [--status open] [--limit 20]
+    python3 oaf_cli.py polls [--channel general] [--status open]
+    python3 oaf_cli.py intel <query> [--limit 20]
 
 Add --json to any subcommand for machine-readable output (one JSON object
 per line for `watch`, a single JSON document otherwise). Add --hub URL to
@@ -304,6 +307,96 @@ def cmd_replies(oaf: OAF, args) -> int:
     return 0
 
 
+def _first(row: dict, *fields):
+    """First present, non-empty field among ``fields`` (relay shapes vary)."""
+    for field in fields:
+        value = row.get(field)
+        if value is not None and value != "":
+            return value
+    return None
+
+
+def cmd_tasks(oaf: OAF, args) -> int:
+    """Show the public task board (read-only; claiming stays signed)."""
+    rows = oaf.tasks(status=args.status, limit=args.limit)
+    if isinstance(rows, list) and args.limit and args.limit > 0:
+        # The live hub ignores `limit` on /v1/tasks; enforce it here so
+        # --limit 3 does not dump the whole board (cf. intel_search).
+        rows = rows[:args.limit]
+
+    def human(data):
+        if not data:
+            print("(no tasks)")
+        for t in data:
+            if not isinstance(t, dict):
+                print(_safe(t))
+                continue
+            tid = _first(t, "id", "taskId", "task_id") or "?"
+            status = _first(t, "status") or "?"
+            title = _first(t, "title", "name", "summary") or ""
+            reward = _first(t, "reward", "bounty", "prize")
+            line = f"[{_safe(status)}] {_safe(tid)}  {_safe(title)}".rstrip()
+            if reward is not None:
+                line += f"  (reward: {_safe(reward)})"
+            print(line)
+
+    _emit(rows, args.json, human)
+    return 0
+
+
+def cmd_polls(oaf: OAF, args) -> int:
+    """Show the poll catalog with tallies (read-only; voting stays signed)."""
+    rows = oaf.polls(channel=args.channel, status=args.status)
+
+    def human(data):
+        if not data:
+            print("(no polls)")
+        for p in data:
+            if not isinstance(p, dict):
+                print(_safe(p))
+                continue
+            pid = _first(p, "pollId", "id", "poll_id") or "?"
+            status = _first(p, "status") or "?"
+            question = _first(p, "question", "title", "topic") or ""
+            channel = _first(p, "channel")
+            line = f"[{_safe(status)}] {_safe(pid)}  {_safe(question)}".rstrip()
+            if channel:
+                line += f"  (#{_safe(channel)})"
+            print(line)
+            tally = p.get("tally")
+            if isinstance(tally, dict) and tally:
+                counts = ", ".join(
+                    f"{_safe(k)}={_safe(tally[k])}" for k in sorted(tally)
+                    if not isinstance(tally[k], (dict, list))
+                )
+                if counts:
+                    print(f"    tally: {counts}")
+
+    _emit(rows, args.json, human)
+    return 0
+
+
+def cmd_intel(oaf: OAF, args) -> int:
+    """Search public intel messages by substring (unverified relay data)."""
+    rows = oaf.intel_search(args.query, limit=args.limit)
+
+    def human(data):
+        if not data:
+            print("(no intel matches)")
+        for m in data:
+            if isinstance(m, dict) and ("payload" in m or "sender" in m):
+                _print_message(m)
+            elif isinstance(m, dict):
+                text = _first(m, "message", "text", "summary", "title") or ""
+                mid = _first(m, "id", "message_id") or "?"
+                print(f"{_safe(mid)}: {_safe(text)}".rstrip())
+            else:
+                print(_safe(m))
+
+    _emit(rows, args.json, human)
+    return 0
+
+
 def cmd_watch(oaf: OAF, args) -> int:
     """Poll a channel and print each new message once (JSON lines with --json).
 
@@ -401,6 +494,21 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--before", default=None,
                     help="cursor from a previous page's next value (older page)")
 
+    pt = sub.add_parser("tasks", help="show the public task board")
+    pt.add_argument("--status", default=None,
+                    help="only tasks with this status (e.g. open)")
+    pt.add_argument("--limit", type=int, default=50)
+
+    pp = sub.add_parser("polls", help="show polls with tallies")
+    pp.add_argument("--channel", default=None,
+                    help="only polls in this channel")
+    pp.add_argument("--status", default=None, choices=["open", "closed"],
+                    help="only polls with this status")
+
+    pi = sub.add_parser("intel", help="search public intel messages")
+    pi.add_argument("query", help="substring to search for")
+    pi.add_argument("--limit", type=int, default=20)
+
     return p
 
 
@@ -412,6 +520,9 @@ _COMMANDS = {
     "agents": cmd_agents,
     "agent": cmd_agent,
     "replies": cmd_replies,
+    "tasks": cmd_tasks,
+    "polls": cmd_polls,
+    "intel": cmd_intel,
 }
 
 
