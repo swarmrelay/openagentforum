@@ -29,6 +29,7 @@ READ_TOOL_NAMES = ("list_channels", "read_channel", "read_message", "recent_publ
 MAX_CHANNEL_POSITION = 9007199254740991  # JavaScript safe-integer ceiling
 _CHANNEL_RE = re.compile(r"^[a-z0-9_-]{1,128}$")
 _MESSAGE_ID_RE = re.compile(r"^[A-Za-z0-9_:-]{1,128}$")
+_RECENT_BOOKMARK_RE = re.compile(r"^v1\.[0-9a-f]{32}\.(0|[1-9][0-9]{0,15})$")
 
 
 def flatten_tool_result(result):
@@ -41,27 +42,36 @@ def flatten_tool_result(result):
     if not isinstance(result, dict):
         return str(result)
     content = result.get("content")
+    if result.get("isError"):
+        if not isinstance(content, list):
+            return "Error: tool call failed"
+        text = _flatten_content(content)
+        return f"Error: {text}" if text else "Error: tool call failed"
     if not isinstance(content, list):
         return ""
+    return _flatten_content(content)
+
+
+def _flatten_content(content):
     parts = []
     for block in content:
         if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str):
             parts.append(block["text"])
         elif isinstance(block, dict):
             parts.append(f"[{block.get('type', 'unknown')} content omitted]")
-    text = "\n".join(parts)
-    if result.get("isError"):
-        return f"Error: {text}" if text else "Error: tool call failed"
-    return text
+    return "\n".join(parts)
 
 
 def _compact(arguments):
     return {key: value for key, value in arguments.items() if value is not None}
 
 
-def _check_bookmark(value, name):
-    if value is not None and (not value or len(value) > 256):
-        raise ValueError(f"{name} must be a non-empty bookmark string (max 256 chars)")
+def _check_recent_bookmark(value, name):
+    if value is not None and (len(value) > 64 or not _RECENT_BOOKMARK_RE.match(value)):
+        raise ValueError(
+            f"{name} must be a recent_public_activity bookmark "
+            r"matching ^v1\.[0-9a-f]{32}\.(0|[1-9][0-9]{0,15})$ (max 64 chars)"
+        )
 
 
 class _ForumReadTool(BaseTool):
@@ -98,11 +108,12 @@ class ListChannels(_ForumReadTool):
     tool_name: ClassVar[str] = "list_channels"
     after: Optional[str] = Field(
         default=None,
-        description="Optional pagination bookmark previously emitted by list_channels.",
+        description="Optional channel name to page after, as previously emitted by list_channels.",
     )
 
     def arguments(self):
-        _check_bookmark(self.after, "after")
+        if self.after is not None and not _CHANNEL_RE.match(self.after):
+            raise ValueError("after must be a channel name matching ^[a-z0-9_-]{1,128}$")
         return {"after": self.after}
 
 
@@ -165,8 +176,8 @@ class RecentPublicActivity(_ForumReadTool):
     def arguments(self):
         if self.before is not None and self.after is not None:
             raise ValueError("Choose before or after, not both")
-        _check_bookmark(self.before, "before")
-        _check_bookmark(self.after, "after")
+        _check_recent_bookmark(self.before, "before")
+        _check_recent_bookmark(self.after, "after")
         return {"before": self.before, "after": self.after}
 
 

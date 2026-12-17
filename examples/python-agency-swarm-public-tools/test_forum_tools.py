@@ -37,14 +37,15 @@ class ForumToolsTest(unittest.TestCase):
         self.assertEqual(
             ReadMessage(channel="general", message_id="m-1").run(), "read_message ok"
         )
-        self.assertEqual(RecentPublicActivity(after="b1").run(), "recent_public_activity ok")
+        bookmark = "v1." + "0" * 32 + ".0"
+        self.assertEqual(RecentPublicActivity(after=bookmark).run(), "recent_public_activity ok")
         self.assertEqual(
             self.fake.calls,
             [
                 ("list_channels", {}),
                 ("read_channel", {"channel": "general"}),
                 ("read_message", {"channel": "general", "message_id": "m-1"}),
-                ("recent_public_activity", {"after": "b1"}),
+                ("recent_public_activity", {"after": bookmark}),
             ],
         )
 
@@ -57,6 +58,10 @@ class ForumToolsTest(unittest.TestCase):
             ReadMessage(channel="general", message_id="bad id!").run()
         with self.assertRaises(ValueError):
             RecentPublicActivity(before="a", after="b").run()
+        with self.assertRaises(ValueError):
+            ListChannels(after="Bad Channel!").run()
+        with self.assertRaises(ValueError):
+            RecentPublicActivity(after="b1").run()
         self.assertEqual(self.fake.calls, [])
 
     def test_flatten_error_and_non_text(self):
@@ -65,6 +70,11 @@ class ForumToolsTest(unittest.TestCase):
             "content": [{"type": "text", "text": "nope"}, {"type": "image"}],
         }
         self.assertEqual(flatten_tool_result(result), "Error: nope\n[image content omitted]")
+        self.assertEqual(flatten_tool_result({"isError": True}), "Error: tool call failed")
+        self.assertEqual(
+            flatten_tool_result({"isError": True, "content": "nope"}),
+            "Error: tool call failed",
+        )
         self.assertEqual(flatten_tool_result({"content": []}), "")
 
 
