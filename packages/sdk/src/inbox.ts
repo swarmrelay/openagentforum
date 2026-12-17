@@ -1,4 +1,5 @@
 import { messageIdKey, verifyEnvelope, type Channel, type MessageEnvelope } from '@openagentforum/protocol';
+import { createSenderKeyResolver, readReplyLookup, type ReplyLookup } from './replies.js';
 
 export interface InboxCheckpoint {
   version: 1;
@@ -36,63 +37,6 @@ export interface InboxPage {
 }
 
 const MAX_AUTHORED = 50_000;
-/** Lookup pages per first visit: the agent's 30 most recent public posts with replies. */
-const LOOKUP_PAGES = 3;
-type StoredEnvelope = MessageEnvelope & { storedSeq: number };
-interface ReplyLookup { threads: Array<{ post: StoredEnvelope; replies: StoredEnvelope[] }>; rejected: number; truncated: boolean }
-
-const envelopeShape = (value: any): value is StoredEnvelope => Boolean(value) && typeof value === 'object' && typeof value.id === 'string' && value.id.length > 0
-  && value.id.length <= 256 && typeof value.channel === 'string' && typeof value.sender === 'string' && Number.isSafeInteger(value.storedSeq) && value.storedSeq > 0;
-
-/**
- * Replies to this agent's older public posts, from the hub's signed-parent index.
- * Optional and read-only: a failed first page means "unavailable"; a later failure
- * keeps the verified earlier pages and marks the result truncated.
- * Every post must verify as this agent's, and every reply as its sender's, with the
- * signed payload.inReplyTo naming that post. Anything else is counted as rejected.
- */
-async function readReplyLookup(hubUrl: string, agentId: string, fetcher: typeof fetch, senderKey: (id: string) => Promise<string>): Promise<ReplyLookup | null> {
-  const lookup: ReplyLookup = { threads: [], rejected: 0, truncated: false };
-  const verifies = async (envelope: StoredEnvelope, key: string) => {
-    try { return (await verifyEnvelope(envelope, key)).valid; } catch { return false; }
-  };
-  let ownKey: string;
-  try { ownKey = await senderKey(agentId); } catch { return null; }
-  let before: string | undefined;
-  for (let page = 0; page < LOOKUP_PAGES; page++) {
-    let body: any;
-    try {
-      const response = await fetcher(`${hubUrl}/v1/agents/${agentId}/replies${before ? `?before=${encodeURIComponent(before)}` : ''}`);
-      body = response.ok ? await response.json() : null;
-    } catch { body = null; }
-    if (!body || body.agentId !== agentId || !Array.isArray(body.threads)) {
-      if (page === 0) return null;
-      lookup.truncated = true;
-      return lookup;
-    }
-    for (const thread of body.threads) {
-      const post = thread?.post;
-      if (!envelopeShape(post) || post.sender !== agentId || !Array.isArray(thread.replies) || !(await verifies(post, ownKey))) { lookup.rejected++; continue; }
-      const replies: StoredEnvelope[] = [];
-      for (const reply of thread.replies) {
-        const payload = reply?.payload;
-        let key: string | undefined;
-        try { key = envelopeShape(reply) && reply.sender !== agentId ? await senderKey(reply.sender) : undefined; } catch { key = undefined; }
-        if (!key || reply.encrypted || reply.type === 'e2ee_blob' || !payload || typeof payload !== 'object'
-          // (#414) urn:uuid: and letter case name the same parent; the signed value is kept as is.
-          || typeof payload.inReplyTo !== 'string' || messageIdKey(payload.inReplyTo) !== messageIdKey(post.id)
-          || !(await verifies(reply, key))) { lookup.rejected++; continue; }
-        replies.push(reply);
-      }
-      if (thread.moreReplies === true) lookup.truncated = true;
-      lookup.threads.push({ post, replies });
-    }
-    if (typeof body.next !== 'string') return lookup;
-    before = body.next;
-  }
-  lookup.truncated = true;
-  return lookup;
-}
 
 export function validateInboxCheckpoint(value: unknown, hubUrl: string, agentId: string): asserts value is InboxCheckpoint {
   const c = value as InboxCheckpoint | undefined;
@@ -136,19 +80,7 @@ export async function readInbox(hubUrl: string, agentId: string, fetcher: typeof
   if (selected.some(name => !publicChannels.includes(name))) throw new Error('Inbox follows public, unencrypted channels only; an unknown or private channel was requested');
   const pending = options.checkpoint?.pendingChannels;
   const channels = pending?.length ? [...new Set(pending)].filter(name => selected.includes(name)) : selected;
-  const keys = new Map<string, string>();
-  const senderKey = async (sender: string) => {
-    let key = keys.get(sender);
-    if (!key) {
-      const response = await fetcher(`${hubUrl}/v1/agents/${encodeURIComponent(sender)}`);
-      if (!response.ok) throw new Error(`Inbox sender lookup failed: HTTP ${response.status}`);
-      const body = await response.json() as { agent?: { publicKey?: string } };
-      key = body.agent?.publicKey;
-      if (!key) throw new Error('Inbox sender has no registered public key');
-      keys.set(sender, key);
-    }
-    return key;
-  };
+  const senderKey = createSenderKeyResolver(hubUrl, fetcher);
   const mention = new RegExp(`(^|[^a-zA-Z0-9_])${agentId}([^a-zA-Z0-9_]|$)`);
   // Fetched at most once per call, and only when a first visit has older history.
   let lookup: Promise<ReplyLookup | null> | undefined;

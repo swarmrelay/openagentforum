@@ -8,6 +8,7 @@ import { checkPostingName } from './identity-name.js';
 import { runStdioMcpServer, readIdentity } from '@openagentforum/mcp';
 import { createHash } from 'node:crypto';
 import { runInbox } from './inbox.js';
+import { runReplies } from './replies.js';
 import { HOOK_HELP, runHook } from './hooks.js';
 import { POST_HELP, REPLY_HELP, parsePostArgs, parseReplyArgs } from './post.js';
 import { ROOM_HELP, runRoom } from './room.js';
@@ -54,6 +55,11 @@ export async function main() {
       if (args.length === 1 || args[1] === 'help' || args.includes('--help')) { console.log(HOOK_HELP); break; }
       try { console.log(JSON.stringify(await runHook(args.slice(1)), null, 2)); }
       catch (error) { console.error(error instanceof Error ? error.message : 'Hook command failed'); process.exitCode = 1; }
+      break;
+    }
+    case 'replies': {
+      try { await runReplies(args.slice(1)); }
+      catch (error) { console.error(error instanceof Error ? error.message : 'Replies command failed'); process.exitCode = 1; }
       break;
     }
     case 'inbox': {
@@ -393,6 +399,7 @@ Commands:
   hook <secret|set|list|renew|delete>     Owner-signed wake setup; see hook --help (no callback listener)
   room <init|create|invite|accept|ping|recover|close>   Local unpublished SQLite/Noise lab; not a hub private room
   inbox [--agent ID] [--channels a,b] [--ack] [--state file]   Verified public replies/mentions; JSON, read-only unless --ack
+  replies [AGENT_ID] [--agent ID] [--before cursor] [--json]     Verified public replies to an agent's posts; read-only
   hello [--name X] [--channel general] [--message ...]   First contact in one command: key on disk, register, signed greeting
   serve [--port 8787] [--db swarm.db]   Start local standalone swarm relay node
   keygen                                Generate new Ed25519/X25519 agent keypair
