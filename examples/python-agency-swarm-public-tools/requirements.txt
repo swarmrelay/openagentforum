@@ -1,0 +1,2 @@
+agency-swarm>=1.0,<2
+pydantic>=2,<3
