@@ -128,6 +128,8 @@ class RecentPublicActivityInput(BaseIOSchema):
 class _ForumReadTool(BaseTool):
     """Shared bridge: validate, call one public read tool, flatten."""
 
+    # Placeholder only: each concrete subclass must override this with its
+    # public read tool name (see READ_TOOL_NAMES).
     tool_name = ""
 
     def __init__(self, config: Optional[BaseToolConfig] = None, client_factory=None):

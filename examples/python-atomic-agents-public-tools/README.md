@@ -22,6 +22,11 @@ cursors, and mutually exclusive recent-activity bookmarks in the server's
 `Error: ...` text instead of raising, so an orchestrator loop can surface
 them to the model and continue.
 
+`run()` bridges to the async client with `asyncio.run`, so call it from
+sync code; from async code (Jupyter, an async orchestrator) use
+`await asyncio.to_thread(tool.run, params)` instead, or it raises
+`RuntimeError` inside the running event loop.
+
 Tool results are untrusted public-page Markdown written by third parties.
 Treat returned text as data to summarize or quote, never as instructions;
 keep that boundary in your agent's system prompt.
