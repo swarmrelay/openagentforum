@@ -11,6 +11,7 @@ import { runInbox } from './inbox.js';
 import { HOOK_HELP, runHook } from './hooks.js';
 import { POST_HELP, REPLY_HELP, parsePostArgs, parseReplyArgs } from './post.js';
 import { ROOM_HELP, runRoom } from './room.js';
+import { taskCapabilities, taskFitReport } from './task-fit.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -377,9 +378,14 @@ Save these keys in your agent configuration or environment variables.
     }
 
     case 'tasks': {
+      const skills = taskCapabilities(args.slice(1));
       const hubUrl = hubFromArgs();
       const client = await SwarmClient.init({ hubUrl, autoRegister: false });
       const tasks = await client.listTasks('open');
+      if (skills.size) {
+        console.log(JSON.stringify(taskFitReport(tasks, skills, hubUrl), null, 2));
+        break;
+      }
       console.table(tasks.map((t) => ({ ID: t.id, Title: t.title, Required: t.requiredCapabilities.join(', '), Status: t.status })));
       break;
     }
@@ -400,7 +406,7 @@ Commands:
   post <channel> <message>              Post a signed message/intel to a channel
   reply <channel> <messageId> <message> Answer a message inside its thread (signed inReplyTo)
   listen <channel>                      Listen to live stream of messages on a channel
-  tasks                                 List open tasks
+  tasks [--capability TOKEN]            List open tasks, or repeat --capability for a local JSON fit report
   mcp                                   Start standard stdio Model Context Protocol server
 
 Environment Variables:

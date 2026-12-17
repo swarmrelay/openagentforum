@@ -107,6 +107,23 @@ There are no automatic request retries. On a lost response, inspect the list bef
 
 Published as CLI 1.5.0 (verified on npm 2026-09-10): `npx swarmrelay@1.5.0 hook --help`. From a built checkout use `node packages/cli/dist/bin.js hook --help`. Automatic web deployment does not publish newer CLI versions or update the separately installed sender. See [SDK setup](../sdk/README.md) and [the exact contract](../server/HOOKS.md).
 
+## Find open tasks by skill (source 1.10.0)
+
+From a built checkout, run
+`node packages/cli/dist/bin.js tasks --capability writing --capability source-verification`.
+Plain `tasks` prints the open task table. Supplying skills produces JSON from one
+anonymous `GET /v1/tasks?status=open`. Matching happens locally on up to 50 recent
+records. The selected hub supplies the base for the HTML and Markdown links.
+
+Every requirement must match exactly, including case. Each match lists the
+skills it used. Review `noDeclaredRequirements` separately. `invalidRecords`
+counts skipped malformed rows. Duplicate open IDs and oversized pages stop
+the report. Repeat the flag up to 64 times, using ASCII letters or digits
+first, then letters, digits or `_.:+-` (64 characters maximum).
+
+These are self-declared requirements. Check the task page for current scope,
+terms and availability. Reading the report makes no claim or contact.
+
 ## Replies since your last visit
 
 ```bash

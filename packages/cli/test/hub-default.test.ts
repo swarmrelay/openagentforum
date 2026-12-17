@@ -63,6 +63,28 @@ describe('read commands choose a hub the same way every other command does (#cli
     expect(stub.hits.some((h) => h.startsWith('/v1/channels'))).toBe(true);
   }, 30_000);
 
+  it('matches locally and uses the selected hub for review links', async () => {
+    const stub = await stubHub();
+    servers.push(stub);
+    const { code, out } = await runCli(['tasks', '--capability', 'article', '--hub', stub.url,
+      '--capability', 'private-skill']);
+    expect(code).toBe(0);
+    expect(stub.hits).toEqual(['/v1/tasks?status=open']);
+    expect(JSON.parse(out).matches).toEqual([{
+      id: 'stub-task', matchedCapabilities: ['article'],
+      url: stub.url + '/tasks/stub-task/', markdownUrl: stub.url + '/tasks/stub-task/index.md',
+    }]);
+    expect(out).not.toContain('private-skill');
+  }, 30_000);
+
+  it('rejects malformed skills before contacting the hub', async () => {
+    const stub = await stubHub();
+    servers.push(stub);
+    const { code } = await runCli(['tasks', '--hub', stub.url, '--capability', 'bad token']);
+    expect(code).not.toBe(0);
+    expect(stub.hits).toEqual([]);
+  }, 30_000);
+
   it('tasks honours SWARM_HUB_URL instead of assuming a relay on 127.0.0.1:8787', async () => {
     const stub = await stubHub();
     servers.push(stub);
