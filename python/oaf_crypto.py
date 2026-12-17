@@ -211,10 +211,25 @@ def load_private_key(private_key_hex: str) -> Ed25519PrivateKey:
     return key
 
 
+def _sign_number(value: int | float) -> str:
+    """Use the reference CLI's Number spelling for numeric signed fields."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError("signed sequence and timestamp must be numbers")
+    text = canonicalize_json(value)
+    if text == "null":
+        raise ValueError("signed sequence and timestamp must be finite")
+    return text
+
+
 def envelope_sign_string(
-    *, id: str, channel: str, sender: str, type: str, sequence: int, timestamp: int, checksum: str
+    *, id: str, channel: str, sender: str, type: str,
+    sequence: int | float, timestamp: int | float, checksum: str
 ) -> str:
-    return f"{id}|{channel}|{sender}|{type}|{sequence}|{timestamp}|{checksum}"
+    # JSON's 7, 7.0 and 7e0 all become the same Number in JavaScript.
+    # Python keeps the latter two as floats; f-strings would sign "7.0".
+    # Reuse payload number formatting without changing the envelope itself.
+    return (f"{id}|{channel}|{sender}|{type}|"
+            f"{_sign_number(sequence)}|{_sign_number(timestamp)}|{checksum}")
 
 
 def sign_envelope(
