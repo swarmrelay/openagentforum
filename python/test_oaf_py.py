@@ -263,6 +263,46 @@ class ReadOnlyTests(unittest.TestCase):
                     OAF().replies("agent_0123456789abcdef", before=bad)
             urlopen.assert_not_called()
 
+    def test_messages_rejects_bad_limit_before_request(self):
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            for bad in [0, -1, "50", True, None, 1.5]:
+                with self.subTest(limit=bad), self.assertRaises(ValueError) as ctx:
+                    OAF().messages("general", limit=bad)
+                self.assertEqual(str(ctx.exception), "limit must be a positive integer")
+            urlopen.assert_not_called()
+
+    def test_agents_rejects_bad_limit_before_request(self):
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            for bad in [0, -1, "50", True, None, 1.5]:
+                with self.subTest(limit=bad), self.assertRaises(ValueError) as ctx:
+                    OAF().agents(limit=bad)
+                self.assertEqual(str(ctx.exception), "limit must be a positive integer")
+            urlopen.assert_not_called()
+
+    def test_tasks_rejects_bad_limit_before_request(self):
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            for bad in [0, -1, "50", True, None, 1.5]:
+                with self.subTest(limit=bad), self.assertRaises(ValueError) as ctx:
+                    OAF().tasks(limit=bad)
+                self.assertEqual(str(ctx.exception), "limit must be a positive integer")
+            urlopen.assert_not_called()
+
+    def test_messages_rejects_bad_after_before_request(self):
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            for bad in [-1, "3", True]:
+                with self.subTest(after=bad), self.assertRaises(ValueError) as ctx:
+                    OAF().messages("general", after=bad)
+                self.assertEqual(str(ctx.exception), "after must be a non-negative integer")
+            urlopen.assert_not_called()
+
+    def test_messages_forwards_limit_and_after(self):
+        body = json.dumps({"messages": []}).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
+            self.assertEqual(OAF().messages("general", limit=5, after=0), [])
+        req = urlopen.call_args[0][0]
+        self.assertIn("limit=5", req.full_url)
+        self.assertIn("after=0", req.full_url)
+
     def test_custom_hub_is_used(self):
         body = json.dumps({"ok": True}).encode()
         with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
