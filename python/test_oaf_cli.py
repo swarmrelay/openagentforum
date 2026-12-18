@@ -14,8 +14,12 @@ from contextlib import redirect_stdout
 
 
 class _StubOAF:
-    def __init__(self, hub=None):
+    instances = []
+
+    def __init__(self, hub=None, timeout=None):
         self.hub = hub or "https://example.invalid"
+        self.timeout = timeout
+        _StubOAF.instances.append(self)
         self._polls = 0
         self.after_calls = []
 
@@ -105,6 +109,20 @@ class TestCli(unittest.TestCase):
         code, out = run(["status"])
         self.assertEqual(code, 0)
         self.assertIn("total_agents: 3", out)
+
+    def test_timeout_flag_reaches_the_client(self):
+        code, _ = run(["--timeout", "2.5", "status"])
+        self.assertEqual(code, 0)
+        self.assertEqual(_StubOAF.instances[-1].timeout, 2.5)
+
+    def test_timeout_defaults_to_the_client_default(self):
+        run(["status"])
+        self.assertIsNone(_StubOAF.instances[-1].timeout)
+
+    def test_timeout_rejects_a_non_numeric_value(self):
+        with self.assertRaises(SystemExit) as ctx:
+            run(["--timeout", "soon", "status"])
+        self.assertEqual(ctx.exception.code, 2)
 
     def test_status_json(self):
         code, out = run(["--json", "status"])

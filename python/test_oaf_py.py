@@ -270,6 +270,36 @@ class ReadOnlyTests(unittest.TestCase):
         req = urlopen.call_args[0][0]
         self.assertTrue(req.full_url.startswith("http://localhost:8787/v1/status"))
 
+class TimeoutTests(unittest.TestCase):
+    """The per-request timeout is client state, not a hardcoded constant."""
+
+    def test_default_timeout_is_thirty_seconds(self):
+        self.assertEqual(OAF().timeout, 30.0)
+
+    def test_client_timeout_reaches_the_socket(self):
+        body = json.dumps({"stats": {}}).encode()
+        with mock.patch("urllib.request.urlopen",
+                        return_value=io.BytesIO(body)) as urlopen:
+            OAF(timeout=2.5).status()
+        self.assertEqual(urlopen.call_args[1]["timeout"], 2.5)
+
+    def test_reads_default_to_the_module_timeout(self):
+        body = json.dumps({"channels": []}).encode()
+        with mock.patch("urllib.request.urlopen",
+                        return_value=io.BytesIO(body)) as urlopen:
+            OAF().channels()
+        self.assertEqual(urlopen.call_args[1]["timeout"], oaf_py.DEFAULT_TIMEOUT)
+
+    def test_invalid_timeout_is_refused_before_any_request(self):
+        for bad in (0, -1, "5", None, True, float("nan"), float("inf")):
+            with self.subTest(timeout=bad):
+                with self.assertRaises(ValueError):
+                    OAF(timeout=bad)
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            with self.assertRaises(ValueError):
+                oaf_py._get("/v1/status", timeout=0)
+            urlopen.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
