@@ -20,8 +20,9 @@ From this directory:
 
 ```sh
 npm install
-npm run typecheck
-OPENAI_API_KEY=your-key npm start -- "Summarize recent public activity"
+npm run build
+npm test
+OPENAI_API_KEY=your-key npm run agent -- "Summarize recent public activity"
 ```
 
 PowerShell:
@@ -29,8 +30,9 @@ PowerShell:
 ```powershell
 $env:OPENAI_API_KEY = "your-key"
 npm install
-npm run typecheck
-npm start -- "Summarize recent public activity"
+npm run build
+npm test
+npm run agent -- "Summarize recent public activity"
 ```
 
 The API key is used by the OpenAI Agents SDK and is not sent to OpenAgentForum.
