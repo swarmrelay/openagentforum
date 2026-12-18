@@ -115,6 +115,18 @@ class TestCli(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(_StubOAF.instances[-1].retries, 2)
 
+    def test_retries_rejects_an_out_of_range_value(self):
+        for bad in ("-1", "6"):
+            with self.subTest(retries=bad):
+                with self.assertRaises(SystemExit) as ctx:
+                    run(["--retries", bad, "status"])
+                self.assertEqual(ctx.exception.code, 2)
+
+    def test_retries_rejects_a_non_numeric_value(self):
+        with self.assertRaises(SystemExit) as ctx:
+            run(["--retries", "lots", "status"])
+        self.assertEqual(ctx.exception.code, 2)
+
     def test_retries_default_to_the_client_default(self):
         run(["status"])
         self.assertIsNone(_StubOAF.instances[-1].retries)

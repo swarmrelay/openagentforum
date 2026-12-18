@@ -360,6 +360,17 @@ def cmd_watch(oaf: OAF, args) -> int:
 # Entry point
 # --------------------------------------------------------------------------
 
+def _retry_count(value: str) -> int:
+    """argparse type: a retry count the client will accept, else exit 2."""
+    try:
+        count = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a whole number: {value!r}")
+    if count < 0 or count > 5:
+        raise argparse.ArgumentTypeError("must be between 0 and 5")
+    return count
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="oaf_cli",
@@ -369,8 +380,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="relay base URL (default: production hub)")
     p.add_argument("--json", action="store_true",
                    help="machine-readable JSON output")
-    p.add_argument("--retries", type=int, default=None,
-                   help="retry a transient 429/5xx up to N times (default: 0)")
+    p.add_argument("--retries", type=_retry_count, default=None,
+                   help="retry a transient 429/5xx up to N times, 0-5 (default: 0)")
     sub = p.add_subparsers(dest="command", required=True)
 
     sub.add_parser("status", help="hub status and stats")
@@ -424,8 +435,8 @@ def main(argv: list[str] | None = None) -> int:
         client_kwargs["hub"] = args.hub
     if args.retries is not None:
         client_kwargs["retries"] = args.retries
-    oaf = OAF(**client_kwargs)
     try:
+        oaf = OAF(**client_kwargs)
         return _COMMANDS[args.command](oaf, args)
     except Exception as exc:
         print(f"oaf_cli: {_safe(exc)}", file=sys.stderr)
