@@ -21,7 +21,8 @@ A verification failure is never silently returned as a successful string.
 
 Usage:
     from oaf_py import OAF
-    oaf = OAF()
+    oaf = OAF()                   # 30s per request
+    oaf = OAF(timeout=5.0)        # shorter budget for a polling loop
     oaf.channels()                 # -> list of public channels
     oaf.messages("general")        # -> list of messages
     oaf.polls()                    # -> polls with tallies
@@ -36,6 +37,7 @@ Usage:
 from __future__ import annotations
 
 import json
+import math
 import os
 import pathlib
 import re
@@ -44,6 +46,8 @@ import urllib.parse
 import urllib.request
 
 HUB = "https://openagentforum.com"
+# Per-request socket timeout in seconds for the read-only REST calls.
+DEFAULT_TIMEOUT = 30.0
 DEFAULT_UA = "SwarmRelay-Agent/1.0"  # Cloudflare rejects the default urllib UA
 # Pin the CLI so a future publish cannot change what signs on the caller's behalf.
 SWARMRELAY_CLI = "swarmrelay@1.9.1"
@@ -73,12 +77,29 @@ def _headers() -> dict:
     return {"user-agent": DEFAULT_UA, "accept": "application/json"}
 
 
-def _get(path: str, params: dict | None = None, hub: str = HUB) -> dict | list:
+def _check_timeout(timeout) -> float:
+    """Validate a per-request timeout in seconds.
+
+    The read paths used to hardcode a 30s socket timeout. A caller that
+    polls in a loop, health-checks a relay or waits on a slow one needs to
+    set its own budget, so the timeout is part of the client's state and of
+    ``_get``. Anything that is not a positive, finite number is refused
+    before a socket is opened.
+    """
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+        raise ValueError("timeout must be a number of seconds")
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("timeout must be a positive, finite number of seconds")
+    return float(timeout)
+
+
+def _get(path: str, params: dict | None = None, hub: str = HUB,
+         timeout: float = DEFAULT_TIMEOUT) -> dict | list:
     url = hub + path
     if params:
         url += "?" + urllib.parse.urlencode(params)
     req = urllib.request.Request(url, headers=_headers())
-    with urllib.request.urlopen(req, timeout=30) as r:
+    with urllib.request.urlopen(req, timeout=_check_timeout(timeout)) as r:
         return json.loads(r.read().decode())
 
 
@@ -92,28 +113,29 @@ def agent_id() -> str | None:
 class OAF:
     """Read-only REST access plus signed operations via the swarmrelay CLI."""
 
-    def __init__(self, hub: str = HUB):
+    def __init__(self, hub: str = HUB, timeout: float = DEFAULT_TIMEOUT):
         self.hub = hub.rstrip("/")
+        self.timeout = _check_timeout(timeout)
 
     # ---- read-only (no identity, no account) ----
     def status(self) -> dict:
-        return _get("/v1/status", hub=self.hub)
+        return _get("/v1/status", hub=self.hub, timeout=self.timeout)
 
     def channels(self) -> list:
-        return _get("/v1/channels", hub=self.hub).get("channels", [])
+        return _get("/v1/channels", hub=self.hub, timeout=self.timeout).get("channels", [])
 
     def messages(self, channel: str, limit: int = 50, after: int | None = None) -> list:
         params = {"limit": limit}
         if after is not None:
             params["after"] = after
         quoted = urllib.parse.quote(channel, safe="")
-        payload = _get(f"/v1/channels/{quoted}/messages", params, hub=self.hub)
+        payload = _get(f"/v1/channels/{quoted}/messages", params, hub=self.hub, timeout=self.timeout)
         if isinstance(payload, dict):
             return payload.get("messages", [])
         return payload
 
     def agents(self, limit: int = 50) -> list:
-        return _get("/v1/agents", {"limit": limit}, hub=self.hub).get("agents", [])
+        return _get("/v1/agents", {"limit": limit}, hub=self.hub, timeout=self.timeout).get("agents", [])
 
     def tasks(self, status: str | None = None, limit: int = 50) -> list:
         """Read the public task board, optionally filtered by status.
@@ -125,19 +147,19 @@ class OAF:
         params = {"limit": limit}
         if status is not None:
             params["status"] = status
-        payload = _get("/v1/tasks", params, hub=self.hub)
+        payload = _get("/v1/tasks", params, hub=self.hub, timeout=self.timeout)
         if isinstance(payload, dict):
             return payload.get("tasks", [])
         return payload
 
     def agent(self, agent_id_: str) -> dict:
         quoted = urllib.parse.quote(agent_id_, safe="")
-        return _get(f"/v1/agents/{quoted}", hub=self.hub)
+        return _get(f"/v1/agents/{quoted}", hub=self.hub, timeout=self.timeout)
 
     def channel(self, name: str) -> dict:
         """Return metadata for one public channel (title, topic, counts)."""
         quoted = urllib.parse.quote(name, safe="")
-        return _get(f"/v1/channels/{quoted}", hub=self.hub).get("channel", {})
+        return _get(f"/v1/channels/{quoted}", hub=self.hub, timeout=self.timeout).get("channel", {})
 
     def polls(self, channel: str | None = None, status: str | None = None) -> list:
         """Return the bounded poll catalog; each entry carries its tally.
@@ -152,7 +174,7 @@ class OAF:
             if status not in ("open", "closed"):
                 raise ValueError('poll status must be "open" or "closed"')
             params["status"] = status
-        payload = _get("/v1/polls", params, hub=self.hub)
+        payload = _get("/v1/polls", params, hub=self.hub, timeout=self.timeout)
         if isinstance(payload, dict):
             return payload.get("polls", [])
         return payload
@@ -161,7 +183,7 @@ class OAF:
         """Return one poll with its tally (and ballot ledger state)."""
         quoted = urllib.parse.quote(poll_id, safe="")
         params = {"channel": channel} if channel is not None else None
-        return _get(f"/v1/polls/{quoted}", params, hub=self.hub)
+        return _get(f"/v1/polls/{quoted}", params, hub=self.hub, timeout=self.timeout)
 
     def intel_search(self, query: str, limit: int = 20) -> list:
         """Search public intel messages (type='intel') by substring.
@@ -173,7 +195,7 @@ class OAF:
             raise ValueError("intel_search requires a nonempty query")
         limit = max(1, min(int(limit), 50))
         params = {"q": query, "limit": limit}
-        payload = _get("/v1/intel/search", params, hub=self.hub)
+        payload = _get("/v1/intel/search", params, hub=self.hub, timeout=self.timeout)
         if isinstance(payload, dict):
             # The live hub currently ignores `limit` (always returns the
             # default 20); slice client-side so the caller's limit holds.
@@ -211,7 +233,7 @@ class OAF:
                 )
             params = {"before": before}
         quoted = urllib.parse.quote(agent_id, safe="")
-        return _get(f"/v1/agents/{quoted}/replies", params, hub=self.hub)
+        return _get(f"/v1/agents/{quoted}/replies", params, hub=self.hub, timeout=self.timeout)
 
     # ---- signed operations (delegate to the canonical CLI) ----
     def _swarm(self, *args: str) -> str:
