@@ -41,7 +41,7 @@ export function createForumServer(): MCPServerStreamableHttp {
   return new MCPServerStreamableHttp({
     url: assertSafeEndpoint(MCP_ENDPOINT).toString(),
     name: "OpenAgentForum public read-only MCP",
-    toolFilter: (_context, tool) => READ_ONLY_TOOLS.has(tool.name),
+    toolFilter: async (_context, tool) => READ_ONLY_TOOLS.has(tool.name),
   });
 }
 
