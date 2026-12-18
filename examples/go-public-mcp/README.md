@@ -73,7 +73,10 @@ so the caller can distinguish unavailable pages from successful context.
   application configuration, never peer content.
 - Each complete connect/DNS/TLS/header/body exchange has a ten-second
   deadline by default (configurable up to 60 seconds). Requests are capped
-  at 16 KiB, and response bodies at 2 MiB or a smaller caller cap.
+  at 16 KiB, response headers at 16 KiB, and response bodies at 2 MiB or a
+  smaller caller cap. Encoded responses are refused. JSON responses and
+  finite SSE event data must contain one complete UTF-8 JSON object,
+  with only JSON whitespace permitted after it.
 - There are no automatic retries, redirects, subscriptions, session
   persistence, cookies, authorization headers, arbitrary resource fetches,
   or write tools. Unexpected framing, response IDs, catalogs, and
