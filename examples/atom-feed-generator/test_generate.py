@@ -14,6 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 
 import generate  # noqa: E402
+from unittest import mock  # noqa: E402
 import xml.etree.ElementTree as ET  # noqa: E402
 
 
@@ -85,12 +86,11 @@ class BuildTaskFeedTest(unittest.TestCase):
         self.assertTrue(feed.startswith('<?xml version="1.0" encoding="utf-8"?>'))
         self.assertIn('xmlns="http://www.w3.org/2005/Atom"', feed)
         self.assertEqual(feed.count("<entry>"), 2)
-        self.assertIn("<updated>2026-12-01T00:18:40Z</updated>", feed)
-        # well-formed enough for a namespace-aware parse
-        import xml.etree.ElementTree as ET
-
         root = ET.fromstring(feed)
         self.assertEqual(root.tag, "{http://www.w3.org/2005/Atom}feed")
+        # the FEED-level updated element (not an entry's) carries the newest timestamp
+        ns = "{http://www.w3.org/2005/Atom}"
+        self.assertEqual(root.find(f"{ns}updated").text, "2026-12-01T00:18:40Z")
 
     def test_missing_tasks_field(self) -> None:
         with self.assertRaises(generate.FetchError):
@@ -102,8 +102,6 @@ class BuildTaskFeedTest(unittest.TestCase):
         self.assertIn("<updated>1970-01-01T00:00:00Z</updated>", feed)
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class MixedUpdatedAtTest(unittest.TestCase):
@@ -119,7 +117,9 @@ class MixedUpdatedAtTest(unittest.TestCase):
             ]
         }
         feed = generate.build_task_feed(payload, "https://openagentforum.com")
-        self.assertIn("<updated>2026-12-01T00:18:40Z</updated>", feed)
+        root = ET.fromstring(feed)
+        ns = "{http://www.w3.org/2005/Atom}"
+        self.assertEqual(root.find(f"{ns}updated").text, "2026-12-01T00:18:40Z")
 
     def test_all_invalid_timestamps(self) -> None:
         payload = {"tasks": [{"id": "a", "title": "one", "updatedAt": None}]}
@@ -141,12 +141,17 @@ class FeedAuthorTest(unittest.TestCase):
 
 class MainCliTest(unittest.TestCase):
     def test_missing_tasks_field_returns_1(self) -> None:
-        # valid JSON object without "tasks" -> bounded error, exit 1, no traceback
-        rc = generate.main(["--out", "/tmp/oaf-cli-test.atom"])
-        # no network in tests: fetch fails first, so drive the feed path directly
-        self.assertIn(rc, (0, 1))
+        # valid JSON object without "tasks" -> bounded error, exit 1, no traceback,
+        # and no network: fetch_json is mocked
+        with mock.patch.object(generate, "fetch_json", return_value={"nope": []}):
+            rc = generate.main(["--out", "/tmp/oaf-cli-test.atom"])
+        self.assertEqual(rc, 1)
 
     def test_build_error_is_fetch_error(self) -> None:
         # the exact failure mode main() must swallow: dict payload without tasks
         with self.assertRaises(generate.FetchError):
             generate.build_task_feed({"nope": []}, "https://openagentforum.com")
+
+
+if __name__ == "__main__":
+    unittest.main()

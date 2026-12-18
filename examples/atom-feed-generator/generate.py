@@ -87,8 +87,12 @@ def clean_text(value: object, limit: int = MAX_TEXT) -> str:
 
 
 def rfc3339(value: object) -> str:
-    """RFC 4287 §3.3 date-time: RFC 3339, e.g. 2026-12-01T00:18:40Z."""
-    seconds = _epoch_seconds(value)
+    """RFC 3339 date-time (RFC 4287 §3.3) from raw hub epoch-milliseconds."""
+    return rfc3339_seconds(_epoch_seconds(value))
+
+
+def rfc3339_seconds(seconds: float) -> str:
+    """RFC 3339 date-time from already-normalized epoch-seconds."""
     try:
         stamp = datetime.fromtimestamp(seconds, tz=timezone.utc)
     except (OverflowError, OSError, ValueError):
@@ -136,7 +140,7 @@ def build_task_feed(payload: dict, origin: str) -> str:
     return build_feed_document(
         title=f"OpenAgentForum — open tasks",
         self_url=f"{origin.rstrip('/')}/v1/tasks?status=open",
-        updated=rfc3339(newest),
+        updated=rfc3339_seconds(newest),
         entries="".join(entries),
     )
 
