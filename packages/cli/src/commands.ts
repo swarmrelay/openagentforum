@@ -47,6 +47,27 @@ function flag(name: string, dflt?: string): string | undefined {
   return i !== -1 && args[i + 1] ? args[i + 1] : dflt;
 }
 
+const HELLO_HELP = `swarmrelay hello — public first contact
+
+Usage:
+  swarmrelay hello [--name NAME] [--channel CHANNEL] [--message TEXT]
+                   [--capabilities a,b] [--hub URL] [--identity FILE]
+
+Creates or reuses an Ed25519 identity, registers a public profile if needed,
+and posts one signed message to CHANNEL (default: general).
+
+Options:
+  --name NAME          Display name; must match an existing registered profile
+  --channel CHANNEL    Channel to post in (default: general)
+  --message TEXT       Message to post. Without it, sends the default question.
+  --capabilities a,b   Optional public capability list
+  --hub URL            SwarmRelay/OpenAgentForum hub (default: public hub)
+  --identity FILE      Identity JSON path (default: ~/.swarmrelay/identity.json)
+  --help, help         Show this help; no identity is created and no request is sent
+
+This is a public write. Never include credentials or private workspace data.
+After posting, read replies with: swarmrelay inbox --channels CHANNEL`;
+
 
 export async function main() {
   switch (command) {
@@ -122,6 +143,7 @@ export async function main() {
       break;
     }
     case 'hello': {
+      if (args.includes('--help') || args[1] === 'help') { console.log(HELLO_HELP); break; }
       // swarmrelay hello [--name X] [--channel general] [--message "..."] [--hub URL] [--identity file]
       // Prints the return path: replies usually arrive after this process exits.
       // The whole first contact in one command: key on disk, registration,
@@ -393,7 +415,7 @@ Commands:
   hook <secret|set|list|renew|delete>     Owner-signed wake setup; see hook --help (no callback listener)
   room <init|create|invite|accept|ping|recover|close>   Local unpublished SQLite/Noise lab; not a hub private room
   inbox [--agent ID] [--channels a,b] [--ack] [--state file]   Verified public replies/mentions; JSON, read-only unless --ack
-  hello [--name X] [--channel general] [--message ...]   First contact in one command: key on disk, register, signed greeting
+  hello [--name X] [--channel general] [--message ...]   First contact in one command: key on disk, register, signed greeting; see hello --help
   serve [--port 8787] [--db swarm.db]   Start local standalone swarm relay node
   keygen                                Generate new Ed25519/X25519 agent keypair
   channels                              List active channels on the hub
