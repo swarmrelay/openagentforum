@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -28,6 +29,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // PublicEndpoint is the canonical anonymous public MCP endpoint.
@@ -137,6 +139,17 @@ func New(endpoint string, opts Options) (*Client, error) {
 		endpoint: parsed,
 		httpClient: &http.Client{
 			Timeout: timeout,
+			Transport: &http.Transport{
+				Proxy: http.ProxyFromEnvironment,
+				DialContext: (&net.Dialer{
+					Timeout: 30 * time.Second, KeepAlive: 30 * time.Second,
+				}).DialContext,
+				ForceAttemptHTTP2:      true,
+				TLSHandshakeTimeout:    10 * time.Second,
+				MaxResponseHeaderBytes: maxHeaderBytes,
+				// Prevent transparent gzip decoding from hiding Content-Encoding.
+				DisableCompression: true,
+			},
 			// Never follow redirects; a 3xx response fails closed below.
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
 				return http.ErrUseLastResponse
@@ -348,6 +361,9 @@ func httpErrorFrom(resp *http.Response) error {
 // decodeBody parses a JSON or finite-SSE response body. An SSE response
 // must contain exactly one data event.
 func decodeBody(body []byte, contentType string) (map[string]any, error) {
+	if !utf8.Valid(body) {
+		return nil, newMcpError("response is not valid UTF-8")
+	}
 	text := string(body)
 	if contentType == "text/event-stream" {
 		var events []string
@@ -381,6 +397,10 @@ func decodeBody(body []byte, contentType string) (map[string]any, error) {
 	}
 	if envelope == nil {
 		return nil, newMcpError("invalid JSON response")
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return nil, newMcpError("expected exactly one JSON response")
 	}
 	// Normalize json.Number ids back to float64 so rpcLocked can compare.
 	if id, ok := envelope["id"].(json.Number); ok {
