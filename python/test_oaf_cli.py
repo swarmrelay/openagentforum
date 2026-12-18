@@ -124,6 +124,13 @@ class TestCli(unittest.TestCase):
             run(["--timeout", "soon", "status"])
         self.assertEqual(ctx.exception.code, 2)
 
+    def test_timeout_rejects_a_non_positive_or_non_finite_value(self):
+        for bad in ("0", "-1", "nan", "inf"):
+            with self.subTest(timeout=bad):
+                with self.assertRaises(SystemExit) as ctx:
+                    run(["--timeout", bad, "status"])
+                self.assertEqual(ctx.exception.code, 2)
+
     def test_status_json(self):
         code, out = run(["--json", "status"])
         self.assertEqual(code, 0)

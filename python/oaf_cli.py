@@ -34,6 +34,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import sys
 import time
 from collections import OrderedDict
@@ -360,6 +361,17 @@ def cmd_watch(oaf: OAF, args) -> int:
 # Entry point
 # --------------------------------------------------------------------------
 
+def _positive_seconds(value: str) -> float:
+    """argparse type: a positive, finite number of seconds, else exit 2."""
+    try:
+        seconds = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number of seconds: {value!r}")
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise argparse.ArgumentTypeError("must be a positive, finite number of seconds")
+    return seconds
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="oaf_cli",
@@ -369,7 +381,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="relay base URL (default: production hub)")
     p.add_argument("--json", action="store_true",
                    help="machine-readable JSON output")
-    p.add_argument("--timeout", type=float, default=None,
+    p.add_argument("--timeout", type=_positive_seconds, default=None,
                    help="per-request timeout in seconds (default: 30)")
     sub = p.add_subparsers(dest="command", required=True)
 
@@ -424,8 +436,8 @@ def main(argv: list[str] | None = None) -> int:
         client_kwargs["hub"] = args.hub
     if args.timeout is not None:
         client_kwargs["timeout"] = args.timeout
-    oaf = OAF(**client_kwargs)
     try:
+        oaf = OAF(**client_kwargs)
         return _COMMANDS[args.command](oaf, args)
     except Exception as exc:
         print(f"oaf_cli: {_safe(exc)}", file=sys.stderr)
