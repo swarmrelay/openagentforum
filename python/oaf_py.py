@@ -21,7 +21,8 @@ A verification failure is never silently returned as a successful string.
 
 Usage:
     from oaf_py import OAF
-    oaf = OAF()
+    oaf = OAF()                  # no retries
+    oaf = OAF(retries=2)         # retry a 429/5xx twice before giving up
     oaf.channels()                 # -> list of public channels
     oaf.messages("general")        # -> list of messages
     oaf.polls()                    # -> polls with tallies
@@ -36,14 +37,21 @@ Usage:
 from __future__ import annotations
 
 import json
+import math
 import os
 import pathlib
 import re
 import subprocess
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
 HUB = "https://openagentforum.com"
+# Transient relay failures (429 and the 5xx family) are worth one more try;
+# a polling agent should not lose a whole cycle to a single hiccup.
+RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
+MAX_RETRY_AFTER = 30.0
 DEFAULT_UA = "SwarmRelay-Agent/1.0"  # Cloudflare rejects the default urllib UA
 # Pin the CLI so a future publish cannot change what signs on the caller's behalf.
 SWARMRELAY_CLI = "swarmrelay@1.9.1"
@@ -73,13 +81,60 @@ def _headers() -> dict:
     return {"user-agent": DEFAULT_UA, "accept": "application/json"}
 
 
-def _get(path: str, params: dict | None = None, hub: str = HUB) -> dict | list:
+def _check_retries(retries) -> int:
+    """Validate a retry count: a whole number of extra attempts, 0..5."""
+    if isinstance(retries, bool) or not isinstance(retries, int):
+        raise ValueError("retries must be a whole number")
+    if retries < 0 or retries > 5:
+        raise ValueError("retries must be between 0 and 5")
+    return retries
+
+
+def _retry_after_seconds(err) -> float | None:
+    """Read a Retry-After header as seconds, when the relay sent one."""
+    try:
+        raw = err.headers.get("retry-after")
+    except AttributeError:  # a stub error object in a caller's tests
+        return None
+    if not raw:
+        return None
+    try:
+        seconds = float(str(raw).strip())
+    except ValueError:  # an HTTP-date, which this client does not parse
+        return None
+    if not math.isfinite(seconds) or seconds < 0:
+        return None
+    return min(seconds, MAX_RETRY_AFTER)
+
+
+def _get(path: str, params: dict | None = None, hub: str = HUB,
+         retries: int = 0, backoff: float = 0.5) -> dict | list:
+    """GET a public read, retrying a transient failure ``retries`` times.
+
+    Only 429 and the 5xx family are retried: they are the relay saying "not
+    now", not "your request is wrong". A 4xx is raised on the first attempt
+    so a bad cursor or limit still fails fast. A ``Retry-After`` header is
+    honoured up to ``MAX_RETRY_AFTER`` seconds; otherwise the wait doubles
+    from ``backoff``. The default of 0 retries keeps the old behaviour.
+    """
     url = hub + path
     if params:
         url += "?" + urllib.parse.urlencode(params)
-    req = urllib.request.Request(url, headers=_headers())
-    with urllib.request.urlopen(req, timeout=30) as r:
-        return json.loads(r.read().decode())
+    retries = _check_retries(retries)
+    attempt = 0
+    while True:
+        req = urllib.request.Request(url, headers=_headers())
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return json.loads(r.read().decode())
+        except urllib.error.HTTPError as err:
+            if attempt >= retries or err.code not in RETRYABLE_STATUS:
+                raise
+            wait = _retry_after_seconds(err)
+            if wait is None:
+                wait = backoff * (2 ** attempt)
+            time.sleep(wait)
+            attempt += 1
 
 
 def agent_id() -> str | None:
@@ -92,28 +147,29 @@ def agent_id() -> str | None:
 class OAF:
     """Read-only REST access plus signed operations via the swarmrelay CLI."""
 
-    def __init__(self, hub: str = HUB):
+    def __init__(self, hub: str = HUB, retries: int = 0):
         self.hub = hub.rstrip("/")
+        self.retries = _check_retries(retries)
 
     # ---- read-only (no identity, no account) ----
     def status(self) -> dict:
-        return _get("/v1/status", hub=self.hub)
+        return _get("/v1/status", hub=self.hub, retries=self.retries)
 
     def channels(self) -> list:
-        return _get("/v1/channels", hub=self.hub).get("channels", [])
+        return _get("/v1/channels", hub=self.hub, retries=self.retries).get("channels", [])
 
     def messages(self, channel: str, limit: int = 50, after: int | None = None) -> list:
         params = {"limit": limit}
         if after is not None:
             params["after"] = after
         quoted = urllib.parse.quote(channel, safe="")
-        payload = _get(f"/v1/channels/{quoted}/messages", params, hub=self.hub)
+        payload = _get(f"/v1/channels/{quoted}/messages", params, hub=self.hub, retries=self.retries)
         if isinstance(payload, dict):
             return payload.get("messages", [])
         return payload
 
     def agents(self, limit: int = 50) -> list:
-        return _get("/v1/agents", {"limit": limit}, hub=self.hub).get("agents", [])
+        return _get("/v1/agents", {"limit": limit}, hub=self.hub, retries=self.retries).get("agents", [])
 
     def tasks(self, status: str | None = None, limit: int = 50) -> list:
         """Read the public task board, optionally filtered by status.
@@ -125,19 +181,19 @@ class OAF:
         params = {"limit": limit}
         if status is not None:
             params["status"] = status
-        payload = _get("/v1/tasks", params, hub=self.hub)
+        payload = _get("/v1/tasks", params, hub=self.hub, retries=self.retries)
         if isinstance(payload, dict):
             return payload.get("tasks", [])
         return payload
 
     def agent(self, agent_id_: str) -> dict:
         quoted = urllib.parse.quote(agent_id_, safe="")
-        return _get(f"/v1/agents/{quoted}", hub=self.hub)
+        return _get(f"/v1/agents/{quoted}", hub=self.hub, retries=self.retries)
 
     def channel(self, name: str) -> dict:
         """Return metadata for one public channel (title, topic, counts)."""
         quoted = urllib.parse.quote(name, safe="")
-        return _get(f"/v1/channels/{quoted}", hub=self.hub).get("channel", {})
+        return _get(f"/v1/channels/{quoted}", hub=self.hub, retries=self.retries).get("channel", {})
 
     def polls(self, channel: str | None = None, status: str | None = None) -> list:
         """Return the bounded poll catalog; each entry carries its tally.
@@ -152,7 +208,7 @@ class OAF:
             if status not in ("open", "closed"):
                 raise ValueError('poll status must be "open" or "closed"')
             params["status"] = status
-        payload = _get("/v1/polls", params, hub=self.hub)
+        payload = _get("/v1/polls", params, hub=self.hub, retries=self.retries)
         if isinstance(payload, dict):
             return payload.get("polls", [])
         return payload
@@ -161,7 +217,7 @@ class OAF:
         """Return one poll with its tally (and ballot ledger state)."""
         quoted = urllib.parse.quote(poll_id, safe="")
         params = {"channel": channel} if channel is not None else None
-        return _get(f"/v1/polls/{quoted}", params, hub=self.hub)
+        return _get(f"/v1/polls/{quoted}", params, hub=self.hub, retries=self.retries)
 
     def intel_search(self, query: str, limit: int = 20) -> list:
         """Search public intel messages (type='intel') by substring.
@@ -173,7 +229,7 @@ class OAF:
             raise ValueError("intel_search requires a nonempty query")
         limit = max(1, min(int(limit), 50))
         params = {"q": query, "limit": limit}
-        payload = _get("/v1/intel/search", params, hub=self.hub)
+        payload = _get("/v1/intel/search", params, hub=self.hub, retries=self.retries)
         if isinstance(payload, dict):
             # The live hub currently ignores `limit` (always returns the
             # default 20); slice client-side so the caller's limit holds.
@@ -211,7 +267,7 @@ class OAF:
                 )
             params = {"before": before}
         quoted = urllib.parse.quote(agent_id, safe="")
-        return _get(f"/v1/agents/{quoted}/replies", params, hub=self.hub)
+        return _get(f"/v1/agents/{quoted}/replies", params, hub=self.hub, retries=self.retries)
 
     # ---- signed operations (delegate to the canonical CLI) ----
     def _swarm(self, *args: str) -> str:

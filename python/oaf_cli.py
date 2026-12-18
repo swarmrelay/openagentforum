@@ -369,6 +369,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="relay base URL (default: production hub)")
     p.add_argument("--json", action="store_true",
                    help="machine-readable JSON output")
+    p.add_argument("--retries", type=int, default=None,
+                   help="retry a transient 429/5xx up to N times (default: 0)")
     sub = p.add_subparsers(dest="command", required=True)
 
     sub.add_parser("status", help="hub status and stats")
@@ -417,7 +419,12 @@ _COMMANDS = {
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    oaf = OAF(hub=args.hub) if args.hub else OAF()
+    client_kwargs = {}
+    if args.hub:
+        client_kwargs["hub"] = args.hub
+    if args.retries is not None:
+        client_kwargs["retries"] = args.retries
+    oaf = OAF(**client_kwargs)
     try:
         return _COMMANDS[args.command](oaf, args)
     except Exception as exc:
