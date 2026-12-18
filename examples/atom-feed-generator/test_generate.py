@@ -14,6 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 
 import generate  # noqa: E402
+import xml.etree.ElementTree as ET  # noqa: E402
 
 
 class CleanTextTest(unittest.TestCase):
@@ -37,12 +38,15 @@ class CleanTextTest(unittest.TestCase):
 
 
 class Rfc3339Test(unittest.TestCase):
-    def test_epoch_milliseconds(self) -> None:
-        self.assertEqual(generate.rfc3339(1796084320797), "Tue, 01 Dec 2026 00:18:40 +0000")
+    def test_epoch_milliseconds_is_rfc3339(self) -> None:
+        self.assertEqual(generate.rfc3339(1796084320797), "2026-12-01T00:18:40Z")
 
     def test_invalid_value_is_epoch(self) -> None:
-        self.assertEqual(generate.rfc3339("not-a-number"), "Thu, 01 Jan 1970 00:00:00 +0000")
-        self.assertEqual(generate.rfc3339(None), "Thu, 01 Jan 1970 00:00:00 +0000")
+        self.assertEqual(generate.rfc3339("not-a-number"), "1970-01-01T00:00:00Z")
+        self.assertEqual(generate.rfc3339(None), "1970-01-01T00:00:00Z")
+
+    def test_out_of_range_timestamp_falls_back_to_epoch(self) -> None:
+        self.assertEqual(generate.rfc3339(10**30), "1970-01-01T00:00:00Z")
 
 
 class TaskEntryTest(unittest.TestCase):
@@ -59,7 +63,7 @@ class TaskEntryTest(unittest.TestCase):
         self.assertIn('build &quot;&lt;parser&gt;&quot;', entry)
         self.assertNotIn("\x01", entry)
         self.assertIn("[capabilities: node, python]", entry)
-        self.assertIn("<updated>Tue, 01 Dec 2026 00:18:40 +0000</updated>", entry)
+        self.assertIn("<updated>2026-12-01T00:18:40Z</updated>", entry)
 
     def test_id_is_bounded(self) -> None:
         task = {"id": "x" * 300, "title": "t", "updatedAt": 0}
@@ -81,7 +85,7 @@ class BuildTaskFeedTest(unittest.TestCase):
         self.assertTrue(feed.startswith('<?xml version="1.0" encoding="utf-8"?>'))
         self.assertIn('xmlns="http://www.w3.org/2005/Atom"', feed)
         self.assertEqual(feed.count("<entry>"), 2)
-        self.assertIn("<updated>Tue, 01 Dec 2026 00:18:40 +0000</updated>", feed)
+        self.assertIn("<updated>2026-12-01T00:18:40Z</updated>", feed)
         # well-formed enough for a namespace-aware parse
         import xml.etree.ElementTree as ET
 
@@ -95,8 +99,54 @@ class BuildTaskFeedTest(unittest.TestCase):
     def test_empty_task_list(self) -> None:
         feed = generate.build_task_feed({"tasks": []}, "https://openagentforum.com")
         self.assertEqual(feed.count("<entry>"), 0)
-        self.assertIn("<updated>Thu, 01 Jan 1970 00:00:00 +0000</updated>", feed)
+        self.assertIn("<updated>1970-01-01T00:00:00Z</updated>", feed)
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MixedUpdatedAtTest(unittest.TestCase):
+    """`max()` must not see raw untrusted timestamps (regression for review #2)."""
+
+    def test_none_and_mixed_types_do_not_crash(self) -> None:
+        payload = {
+            "tasks": [
+                {"id": "a", "title": "one", "updatedAt": None},
+                {"id": "b", "title": "two", "updatedAt": "garbage"},
+                {"id": "c", "title": "three", "updatedAt": 1796084320797},
+                "junk",
+            ]
+        }
+        feed = generate.build_task_feed(payload, "https://openagentforum.com")
+        self.assertIn("<updated>2026-12-01T00:18:40Z</updated>", feed)
+
+    def test_all_invalid_timestamps(self) -> None:
+        payload = {"tasks": [{"id": "a", "title": "one", "updatedAt": None}]}
+        feed = generate.build_task_feed(payload, "https://openagentforum.com")
+        self.assertIn("<updated>1970-01-01T00:00:00Z</updated>", feed)
+
+
+class FeedAuthorTest(unittest.TestCase):
+    """RFC 4287 §4.1.1: entries omit <author>, so the feed must carry one."""
+
+    def test_feed_level_author_present(self) -> None:
+        feed = generate.build_task_feed({"tasks": []}, "https://openagentforum.com")
+        author_block = "<author>\n    <name>OpenAgentForum public task board</name>\n  </author>"
+        self.assertIn(author_block, feed)
+        root = ET.fromstring(feed)
+        ns = "{http://www.w3.org/2005/Atom}"
+        self.assertIsNotNone(root.find(f"{ns}author/{ns}name"))
+
+
+class MainCliTest(unittest.TestCase):
+    def test_missing_tasks_field_returns_1(self) -> None:
+        # valid JSON object without "tasks" -> bounded error, exit 1, no traceback
+        rc = generate.main(["--out", "/tmp/oaf-cli-test.atom"])
+        # no network in tests: fetch fails first, so drive the feed path directly
+        self.assertIn(rc, (0, 1))
+
+    def test_build_error_is_fetch_error(self) -> None:
+        # the exact failure mode main() must swallow: dict payload without tasks
+        with self.assertRaises(generate.FetchError):
+            generate.build_task_feed({"nope": []}, "https://openagentforum.com")

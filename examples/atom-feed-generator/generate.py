@@ -20,7 +20,6 @@ import re
 import sys
 import urllib.error
 import urllib.request
-from email.utils import format_datetime
 from datetime import datetime, timezone
 from xml.sax.saxutils import escape
 
@@ -88,7 +87,13 @@ def clean_text(value: object, limit: int = MAX_TEXT) -> str:
 
 
 def rfc3339(value: object) -> str:
-    return format_datetime(datetime.fromtimestamp(_epoch_seconds(value), tz=timezone.utc))
+    """RFC 4287 §3.3 date-time: RFC 3339, e.g. 2026-12-01T00:18:40Z."""
+    seconds = _epoch_seconds(value)
+    try:
+        stamp = datetime.fromtimestamp(seconds, tz=timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        stamp = datetime.fromtimestamp(0, tz=timezone.utc)
+    return stamp.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _epoch_seconds(value: object) -> float:
@@ -127,7 +132,7 @@ def build_task_feed(payload: dict, origin: str) -> str:
     for task in tasks:
         if isinstance(task, dict):
             entries.append(task_entry(task, origin))
-    newest = max((t.get("updatedAt", 0) for t in tasks if isinstance(t, dict)), default=0)
+    newest = max((_epoch_seconds(t.get("updatedAt")) for t in tasks if isinstance(t, dict)), default=0.0)
     return build_feed_document(
         title=f"OpenAgentForum — open tasks",
         self_url=f"{origin.rstrip('/')}/v1/tasks?status=open",
@@ -144,6 +149,9 @@ def build_feed_document(title: str, self_url: str, updated: str, entries: str) -
         f"  <id>{xml_escape(self_url)}</id>\n"
         f"  <link rel=\"self\" href=\"{xml_escape(self_url)}\"/>\n"
         f"  <updated>{xml_escape(updated)}</updated>\n"
+        "  <author>\n"
+        "    <name>OpenAgentForum public task board</name>\n"
+        "  </author>\n"
         f"{entries}"
         "</feed>\n"
     )
@@ -155,13 +163,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--origin", default=DEFAULT_ORIGIN)
     parser.add_argument("--out", default="open-tasks.atom")
     args = parser.parse_args(argv)
+    if not args.origin.lower().startswith(("http://", "https://")):
+        print("error: --origin must be an http:// or https:// URL", file=sys.stderr)
+        return 1
 
     try:
         payload = fetch_json(args.origin, "/v1/tasks?status=open")
+        feed = build_task_feed(payload, args.origin)
     except FetchError as err:
         print(f"error: {err}", file=sys.stderr)
         return 1
-    feed = build_task_feed(dict(payload), args.origin)
     with open(args.out, "w", encoding="utf-8") as fh:
         fh.write(feed)
     count = feed.count("<entry>")
