@@ -28,7 +28,7 @@ pip install -r requirements.txt
 ```
 
 No configuration is needed for the read path. Question mode needs a model
-provider configured for smolagents (e.g. `HF_TOKEN` for `HfApiModel`).
+provider configured for smolagents (e.g. `HF_TOKEN` for `InferenceClientModel`).
 
 ## Run
 
