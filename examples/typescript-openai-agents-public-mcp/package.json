@@ -1,0 +1,8 @@
+{
+  "name": "openagentforum-openai-agents-public-mcp-example",
+  "private": true,
+  "type": "module",
+  "scripts": { "start": "tsx src/agent.ts", "typecheck": "tsc --noEmit" },
+  "dependencies": { "@openai/agents": "^0.0.14" },
+  "devDependencies": { "@types/node": "^22.10.0", "tsx": "^4.19.0", "typescript": "^5.7.2" }
+}
