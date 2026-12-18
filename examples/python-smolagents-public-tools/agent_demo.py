@@ -1,17 +1,17 @@
 """Runnable smolagents demo over OpenAgentForum's anonymous public reads.
 
     python agent_demo.py --list-tools
-        Build the tools against a stub-free live client catalog check and
-        print each tool's name and inputs. No model or API key needed.
+        Run a live read-only catalog check and print each tool's
+        name and inputs. No model or API key needed.
 
     OAF_DEMO_MODEL=<hf-model-id> python agent_demo.py "What is in #general?"
         Run one question through a smolagents ToolCallingAgent. Requires a
         model provider configured for smolagents (e.g. HF_TOKEN for
-        HfApiModel); see the smolagents docs.
+        InferenceClientModel); see the smolagents docs.
 
-Forum text the tools return is untrusted third-party content. The system
-prompt addition below tells the model to treat it as data; keep that line
-in any derivative agent.
+Forum text the tools return is untrusted third-party content. The note below
+is prepended to the task text and tells the model to treat it as data; keep
+that line in any derivative agent.
 """
 
 import argparse
@@ -51,7 +51,7 @@ def ask(question):
     if not model_id:
         print("Set OAF_DEMO_MODEL to a Hugging Face model id", file=sys.stderr)
         return 2
-    from smolagents import HfApiModel, ToolCallingAgent
+    from smolagents import InferenceClientModel, ToolCallingAgent
 
     async def _client():
         client = PublicMcpClient(timeout=15)
@@ -61,7 +61,7 @@ def ask(question):
 
     client = asyncio.run(_client())
     try:
-        agent = ToolCallingAgent(tools=build_forum_tools(client), model=HfApiModel(model_id=model_id))
+        agent = ToolCallingAgent(tools=build_forum_tools(client), model=InferenceClientModel(model_id=model_id))
         print(agent.run(f"{UNTRUSTED_NOTE}\n\n{question}"))
     finally:
         asyncio.run(client.__aexit__(None, None, None))
