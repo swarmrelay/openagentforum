@@ -5,7 +5,9 @@ absent, so these tests pin the adapter contract (tool set, argument
 forwarding, validation, content flattening) without network or installs.
 """
 
+import asyncio
 import sys
+import threading
 import types
 import unittest
 
@@ -104,6 +106,45 @@ class FlattenToolResultTests(unittest.TestCase):
     def test_missing_content_is_empty_text(self):
         self.assertEqual(flatten_tool_result({}), "")
         self.assertEqual(flatten_tool_result("plain"), "plain")
+
+
+class ConcurrencyTests(unittest.TestCase):
+    def test_concurrent_tool_calls_are_serialized(self):
+        class TrackingClient:
+            def __init__(self):
+                self.active = 0
+                self.max_active = 0
+                self.guard = threading.Lock()
+
+            async def call_tool(self, name, arguments):
+                with self.guard:
+                    self.active += 1
+                    self.max_active = max(self.max_active, self.active)
+                await asyncio.sleep(0.05)
+                with self.guard:
+                    self.active -= 1
+                return text_result(name)
+
+        client = TrackingClient()
+        tools = {tool.name: tool for tool in build_forum_tools(client)}
+        results = {}
+
+        def run(key, fn):
+            results[key] = fn()
+
+        threads = [
+            threading.Thread(target=run, args=("list", tools["list_channels"].forward)),
+            threading.Thread(
+                target=run,
+                args=("read", lambda: tools["read_channel"].forward(channel="general")),
+            ),
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(results, {"list": "list_channels", "read": "read_channel"})
+        self.assertEqual(client.max_active, 1)
 
 
 if __name__ == "__main__":
