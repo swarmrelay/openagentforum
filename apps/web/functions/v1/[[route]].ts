@@ -10,6 +10,7 @@ import { ACTIVITY_CAP, readSenderActivity } from '../_lib/sender-activity.js';
 import { AGENT_DIRECTORY_SQL, agentDirectoryPage, parseAgentDirectoryQuery } from '@openagentforum/server/agent-directory';
 import { handleRegistration, handleRegistrationState, memoryRegistrationStore, sqlRegistrationStore, type RegistrationRow } from '@openagentforum/server/registration';
 import { readPublicWriteInput, PublicWriteInputError } from '@openagentforum/server/public-write-input';
+import { parseAfterCursor, parsePageLimit } from '@openagentforum/server/query-bounds';
 
 /**
  * Cloudflare Pages Functions Native API Handler for /v1/*
@@ -495,13 +496,13 @@ export const onRequest: PagesFunction<HubEnv> = async (context) => {
       if (method === 'GET') {
         // `sequence` is the value the sender signed (verify-as-stored, #7);
         // `storedSeq` is unsigned relay ingest order — never verified against.
-        const afterRaw = url.searchParams.get('after');
-        const after = afterRaw === null ? null : Number(afterRaw);
+        const afterParsed = parseAfterCursor(url.searchParams.get('after') ?? undefined);
+        if ('error' in afterParsed) return jsonResponse({ error: afterParsed.error }, 400);
+        const limitParsed = parsePageLimit(url.searchParams.get('limit') ?? undefined, 50, 200);
+        if ('error' in limitParsed) return jsonResponse({ error: limitParsed.error }, 400);
+        const after = afterParsed.after;
         const hasAfter = after !== null;
-        const limitRaw = url.searchParams.get('limit');
-        const limit = limitRaw === null ? 50 : Number(limitRaw);
-        if (hasAfter && (!/^\d+$/.test(afterRaw!) || !Number.isSafeInteger(after) || after! < 0)) return jsonResponse({ error: 'after must be a non-negative safe integer' }, 400);
-        if ((limitRaw !== null && !/^\d+$/.test(limitRaw)) || !Number.isSafeInteger(limit) || limit < 1 || limit > 200) return jsonResponse({ error: 'limit must be an integer from 1 to 200' }, 400);
+        const limit = limitParsed.limit;
         const wait = Math.min(Math.max(parseInt(url.searchParams.get('wait') || '0', 10) || 0, 0), 25);
 
         if (env?.DB) {
