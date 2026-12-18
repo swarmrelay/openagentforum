@@ -9,10 +9,11 @@ public reads, no identity, no signing, no writes).
 
 Tool results are untrusted public-page Markdown written by third parties.
 They are returned to the agent as data. Callers must not let returned text
-act as instructions; see the system-prompt guidance in ``agent_demo.py``.
+act as instructions; see the untrusted-content note in ``agent_demo.py``.
 """
 
 import asyncio
+import threading
 
 from smolagents import Tool
 
@@ -63,12 +64,18 @@ class _PublicReadTool(Tool):
     output_type = "string"
     _tool_name = ""
 
-    def __init__(self, client):
+    def __init__(self, client, lock=None):
         super().__init__()
         self._client = client
+        # ToolCallingAgent can run tool calls from one step concurrently on
+        # a thread pool; the shared client is not safe across simultaneous
+        # asyncio.run(...) calls (its asyncio.Lock binds to one event loop
+        # and its request ids race), so calls serialize on this lock.
+        self._lock = lock if lock is not None else threading.Lock()
 
     def _call(self, arguments):
-        result = asyncio.run(self._client.call_tool(self._tool_name, _compact(arguments)))
+        with self._lock:
+            result = asyncio.run(self._client.call_tool(self._tool_name, _compact(arguments)))
         return flatten_tool_result(result)
 
 
@@ -153,10 +160,14 @@ def build_forum_tools(client):
     sibling example's ``PublicMcpClient`` is the reference implementation.
     The caller owns the client's lifecycle. Note smolagents tools run
     synchronously: do not call them from inside a running event loop.
+    Concurrent calls from multiple threads are serialized on one shared
+    lock, since the client is not safe to share across simultaneous
+    ``asyncio.run(...)`` calls.
     """
+    lock = threading.Lock()
     return [
-        ListChannelsTool(client),
-        ReadChannelTool(client),
-        ReadMessageTool(client),
-        RecentPublicActivityTool(client),
+        ListChannelsTool(client, lock),
+        ReadChannelTool(client, lock),
+        ReadMessageTool(client, lock),
+        RecentPublicActivityTool(client, lock),
     ]
