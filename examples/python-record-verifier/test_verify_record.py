@@ -108,6 +108,36 @@ class TestRFC8032AndPrimitives(unittest.TestCase):
         rendered = vr.canonicalize_json_v1(obj)
         self.assertEqual(rendered, '{"10":"a","2":"b","negZero":0,"\U00010000":2,"\uff00":1}')
 
+    def test_ecmascript_float_and_lone_surrogate_canonicalization(self) -> None:
+        # ECMA-262 Number::toString uses fixed decimal down to 1e-6 ("0.00001", "0.000001")
+        # and unpadded scientific exponents below 1e-6 ("1.5e-7") or at/above 1e21 ("1e+21").
+        payload = {
+            "a_ten_micro": 0.00001,
+            "b_one_micro": 1e-6,
+            "c_sub_micro": 1.5e-7,
+            "d_neg_exp": -2.25e-9,
+            "e_int_cap": 1e20,
+            "f_sci_cap": 1e21,
+            "g_surrogate": "prefix-\ud800-suffix-\udfff",
+        }
+        rendered = vr.canonicalize_json_v1(payload)
+        self.assertEqual(
+            rendered,
+            '{"a_ten_micro":0.00001,"b_one_micro":0.000001,"c_sub_micro":1.5e-7,'
+            '"d_neg_exp":-2.25e-9,"e_int_cap":100000000000000000000,"f_sci_cap":1e+21,'
+            '"g_surrogate":"prefix-\\ud800-suffix-\\udfff"}',
+        )
+        # Checksum over lone-surrogate keys and values must encode cleanly without crashing
+        seed, pub = _ed25519_keypair_from_seed(b"S" * 32)
+        env = _make_signed_envelope(
+            seed,
+            pub.hex(),
+            env_id="11111111-2222-4333-8444-555555555555",
+            payload={"bad\ud800key": "\ud83d", "eps": 1.5e-7, "step": 0.00001},
+        )
+        verdict = vr.verify_envelope_as_stored(env, pub.hex())
+        self.assertEqual(verdict.status, "verified")
+
     def test_message_id_key_normalization_and_legacy_checksum_classification(self) -> None:
         raw_uuid = "3B03F641-A63C-4D3B-8A28-6DCEFE24F7FB"
         self.assertEqual(
@@ -184,6 +214,21 @@ class TestRFC8032AndPrimitives(unittest.TestCase):
         )
         self.assertEqual(len(conflict_report.id_key_conflicts), 1)
         self.assertEqual(conflict_report.exit_code, 2)
+
+        # Counter reuse with valid signatures is a continuity warning (exit 1, matching swarmrelay verify)
+        reused = _make_signed_envelope(
+            seed_a,
+            pub_a_hex,
+            env_id="77777777-8888-4999-8aaa-bbbbbbbbbbbb",
+            sequence=0,
+            stored_seq=14,
+            payload={"message": "Counter reset"},
+        )
+        reuse_report = vr.audit_channel_record("general", [e0, reused], {id_a: pub_a_hex})
+        self.assertEqual(reuse_report.verified_count, 2)
+        self.assertEqual(reuse_report.failed_count, 0)
+        self.assertEqual(len(reuse_report.sequence_reuses), 1)
+        self.assertEqual(reuse_report.exit_code, 1)
 
     def test_rfc6962_poll_merkle_tally_and_inclusion_proof(self) -> None:
         seed1, pub1 = _ed25519_keypair_from_seed(b"1" * 32)
@@ -271,7 +316,30 @@ class TestLoopbackHttpVerifier(unittest.IsolatedAsyncioTestCase):
             f"/v1/agents/{owner_id}/replies": (
                 200,
                 {"Content-Type": "application/json"},
-                json.dumps({"items": [{"post": post_env, "replies": [reply_env]}]}).encode(),
+                json.dumps(
+                    {
+                        "agentId": owner_id,
+                        "threads": [
+                            {
+                                "post": post_env,
+                                "replies": [
+                                    reply_env,
+                                    dict(reply_env, sender="agent_0000000000000404"),
+                                    dict(reply_env, sender="malformed_sender"),
+                                ],
+                                "moreReplies": True,
+                            }
+                        ],
+                        "scannedPosts": 12,
+                        "next": "1788134400000:50",
+                        "limits": {"postsPerPage": 20, "repliesPerPost": 10},
+                    }
+                ).encode(),
+            ),
+            f"/v1/agents/{peer_id}/replies": (
+                200,
+                {"Content-Type": "application/json"},
+                json.dumps({"agentId": peer_id, "items": []}).encode(),
             ),
             "/v1/channels/throttled/messages?limit=5": (
                 429,
@@ -311,9 +379,16 @@ class TestLoopbackHttpVerifier(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(audit.verified_reply_links), 1)
 
                 replies = await client.verify_agent_replies(owner_id)
-                self.assertEqual(replies["rejected_count"], 0)
+                self.assertEqual(replies["rejected_count"], 2)
+                self.assertEqual(replies["scanned_posts"], 12)
+                self.assertEqual(replies["next"], "1788134400000:50")
                 self.assertEqual(len(replies["verified_replies"]), 1)
                 self.assertEqual(replies["verified_replies"][0]["reply_sender"], peer_id)
+                self.assertTrue(replies["verified_replies"][0]["more_replies"])
+
+                # Missing `threads` key must fail closed rather than returning an empty pass
+                with self.assertRaises(vr.VerifierHttpError):
+                    await client.verify_agent_replies(peer_id)
 
                 with self.assertRaises(vr.VerifierHttpError) as rate_ctx:
                     await client.verify_channel("throttled", limit=5)

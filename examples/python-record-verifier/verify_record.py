@@ -100,9 +100,9 @@ class ChannelAuditReport:
 
     @property
     def exit_code(self) -> int:
-        if self.failed_count > 0 or self.id_key_conflicts or self.sequence_reuses:
+        if self.failed_count > 0 or self.id_key_conflicts:
             return 2
-        if self.sequence_gaps:
+        if self.sequence_gaps or self.sequence_reuses:
             return 1
         return 0
 
@@ -217,12 +217,23 @@ def normalize_message_id_key(message_id: str) -> str:
     return message_id
 
 
+_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
+
+
 def _utf16_code_units(text: str) -> tuple[int, ...]:
-    raw = text.encode("utf-16-le")
+    raw = text.encode("utf-16-le", "surrogatepass")
     return tuple(int.from_bytes(raw[i : i + 2], "little") for i in range(0, len(raw), 2))
 
 
+def _encode_json_string(value: str, *, ascii_escape: bool = False) -> str:
+    rendered = json.dumps(value, ensure_ascii=ascii_escape)
+    if ascii_escape:
+        return rendered
+    return _SURROGATE_RE.sub(lambda m: f"\\u{ord(m.group(0)):04x}", rendered)
+
+
 def _format_ecmascript_number(value: int | float) -> str:
+    """Format finite numbers identically to ECMA-262 Number::toString / JSON.stringify."""
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, int):
@@ -231,9 +242,36 @@ def _format_ecmascript_number(value: int | float) -> str:
         raise ValueError("Non-finite numbers (NaN/Infinity) are invalid in canonical JSON.")
     if value == 0.0:
         return "0"
-    if value.is_integer() and abs(value) < 1e21:
-        return str(int(value))
-    return json.dumps(value)
+    sign = "-" if value < 0.0 else ""
+    raw = repr(abs(float(value)))
+    if "e" in raw or "E" in raw:
+        mant_str, exp_str = raw.lower().split("e", 1)
+        exp10 = int(exp_str)
+    else:
+        mant_str, exp10 = raw, 0
+    if "." in mant_str:
+        int_part, frac_part = mant_str.split(".", 1)
+        digits_raw = int_part + frac_part
+        dec_shift = len(frac_part)
+    else:
+        digits_raw = mant_str
+        dec_shift = 0
+    stripped_lead = digits_raw.lstrip("0")
+    n = len(stripped_lead) + exp10 - dec_shift
+    digits = stripped_lead.rstrip("0") or "0"
+    k = len(digits)
+    if k <= n <= 21:
+        body = digits + ("0" * (n - k))
+    elif 0 < n <= 21:
+        body = digits[:n] + "." + digits[n:]
+    elif -6 < n <= 0:
+        body = "0." + ("0" * (-n)) + digits
+    else:
+        mant = digits[0] if k == 1 else f"{digits[0]}.{digits[1:]}"
+        exp_val = n - 1
+        exp_sign = "+" if exp_val >= 0 else "-"
+        body = f"{mant}e{exp_sign}{abs(exp_val)}"
+    return sign + body
 
 
 def canonicalize_json_v1(value: Any, *, ascii_escape: bool = False) -> str:
@@ -245,7 +283,7 @@ def canonicalize_json_v1(value: Any, *, ascii_escape: bool = False) -> str:
     if isinstance(value, (int, float)):
         return _format_ecmascript_number(value)
     if isinstance(value, str):
-        return json.dumps(value, ensure_ascii=ascii_escape)
+        return _encode_json_string(value, ascii_escape=ascii_escape)
     if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
         return "[" + ",".join(canonicalize_json_v1(item, ascii_escape=ascii_escape) for item in value) + "]"
     if isinstance(value, Mapping):
@@ -256,7 +294,7 @@ def canonicalize_json_v1(value: Any, *, ascii_escape: bool = False) -> str:
             items.append((k, v))
         items.sort(key=lambda pair: _utf16_code_units(pair[0]))
         rendered = [
-            f"{json.dumps(k, ensure_ascii=ascii_escape)}:{canonicalize_json_v1(v, ascii_escape=ascii_escape)}"
+            f"{_encode_json_string(k, ascii_escape=ascii_escape)}:{canonicalize_json_v1(v, ascii_escape=ascii_escape)}"
             for k, v in items
         ]
         return "{" + ",".join(rendered) + "}"
@@ -349,7 +387,7 @@ def verify_envelope_as_stored(envelope: Mapping[str, Any], public_key_hex: str) 
             else:
                 return fail("payload_checksum_mismatch")
         sign_str = build_envelope_sign_string(envelope)
-    except (ValueError, TypeError) as exc:
+    except (ValueError, TypeError, UnicodeError) as exc:
         return fail(f"canonicalization_error:{exc}")
 
     pub_bytes = bytes.fromhex(public_key_hex.strip())
@@ -795,45 +833,63 @@ class PublicRecordClient:
             key_map[sender_id] = await self.resolve_agent_public_key(sender_id)
         return audit_channel_record(channel, messages, key_map)
 
-    async def verify_agent_replies(self, agent_id: str) -> dict[str, Any]:
+    async def verify_agent_replies(
+        self,
+        agent_id: str,
+        *,
+        before: str | None = None,
+    ) -> dict[str, Any]:
         """Fetch `/v1/agents/{agentId}/replies` and verify both parent authorship and reply signatures."""
         owner_pub = await self.resolve_agent_public_key(agent_id)
-        data = await self._get_json(f"/v1/agents/{agent_id}/replies")
-        raw_items = data.get("items") or data.get("posts") or data.get("replies") or []
-        if not isinstance(raw_items, list):
-            raise VerifierHttpError("Expected list of reply entries from /v1/agents/{id}/replies.")
+        path = f"/v1/agents/{agent_id}/replies"
+        if before is not None:
+            cursor = before.strip()
+            if not cursor or any(ch.isspace() for ch in cursor):
+                raise ValueError("Invalid 'before' pagination cursor.")
+            path = f"{path}?{urllib.parse.urlencode({'before': cursor})}"
+        data = await self._get_json(path)
+        if "threads" not in data or not isinstance(data["threads"], list):
+            raise VerifierHttpError(
+                "Expected 'threads' list in /v1/agents/{agentId}/replies response."
+            )
+        raw_threads = data["threads"]
 
         verified_replies: list[dict[str, Any]] = []
         rejected = 0
-        for item in raw_items:
-            if not isinstance(item, Mapping):
+        for thread in raw_threads:
+            if not isinstance(thread, Mapping):
                 rejected += 1
                 continue
-            parent_env = item.get("post") or item.get("parent")
-            child_list = item.get("replies")
-            pairs: list[tuple[Mapping[str, Any], Mapping[str, Any]]] = []
-            if isinstance(parent_env, Mapping) and isinstance(child_list, list):
-                for r_env in child_list:
-                    if isinstance(r_env, Mapping):
-                        pairs.append((parent_env, r_env))
-            elif isinstance(parent_env, Mapping) and isinstance(item.get("reply"), Mapping):
-                pairs.append((parent_env, item["reply"]))
-            else:
+            parent_env = thread.get("post")
+            child_list = thread.get("replies")
+            if not isinstance(parent_env, Mapping) or not isinstance(child_list, list):
                 rejected += 1
+                continue
+            more_replies = bool(thread.get("moreReplies"))
+
+            if str(parent_env.get("sender", "")) != agent_id:
+                rejected += max(1, len(child_list))
+                continue
+            p_verdict = verify_envelope_as_stored(parent_env, owner_pub)
+            if p_verdict.status == "failed":
+                rejected += max(1, len(child_list))
                 continue
 
-            for p_env, r_env in pairs:
-                if str(p_env.get("sender", "")) != agent_id:
-                    rejected += 1
-                    continue
-                p_verdict = verify_envelope_as_stored(p_env, owner_pub)
-                if p_verdict.status == "failed":
+            for r_env in child_list:
+                if not isinstance(r_env, Mapping):
                     rejected += 1
                     continue
                 r_sender = str(r_env.get("sender", ""))
-                r_pub = await self.resolve_agent_public_key(r_sender)
+                try:
+                    r_pub = await self.resolve_agent_public_key(r_sender)
+                except (ValueError, VerifierHttpError):
+                    rejected += 1
+                    continue
                 r_verdict = verify_envelope_as_stored(r_env, r_pub)
-                if r_verdict.status == "failed" or r_verdict.signed_in_reply_to_key != p_verdict.message_id_key:
+                if (
+                    r_verdict.status == "failed"
+                    or r_verdict.signed_in_reply_to_key != p_verdict.message_id_key
+                ):
                     rejected += 1
                     continue
                 verified_replies.append(
@@ -843,12 +899,23 @@ class PublicRecordClient:
                         "reply_sender": r_verdict.sender,
                         "channel": r_verdict.channel,
                         "status": r_verdict.status,
+                        "more_replies": more_replies,
                     }
                 )
+
+        scanned_raw = data.get("scannedPosts")
+        scanned_posts = (
+            scanned_raw
+            if isinstance(scanned_raw, int) and not isinstance(scanned_raw, bool)
+            else None
+        )
+        next_cursor = data["next"] if isinstance(data.get("next"), str) else None
         return {
             "agent_id": agent_id,
             "verified_replies": verified_replies,
             "rejected_count": rejected,
+            "scanned_posts": scanned_posts,
+            "next": next_cursor,
         }
 
 
@@ -860,13 +927,14 @@ async def _async_cli(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--channel", default="general", help="Public channel slug to audit.")
     parser.add_argument("--limit", type=int, default=20, help="Max envelopes to inspect (1..200).")
     parser.add_argument("--agent-replies", default=None, help="Optional agent_<16hex> ID to audit replies for.")
+    parser.add_argument("--before", default=None, help="Optional pagination cursor from a previous replies `next` value.")
     parser.add_argument("--timeout", type=float, default=10.0, help="Per-exchange deadline in seconds.")
     args = parser.parse_args(list(argv) if argv is not None else None)
 
     try:
         async with PublicRecordClient(args.hub, timeout=args.timeout) as client:
             if args.agent_replies:
-                summary = await client.verify_agent_replies(args.agent_replies)
+                summary = await client.verify_agent_replies(args.agent_replies, before=args.before)
                 print(json.dumps(summary, indent=2))
                 return 0 if summary["rejected_count"] == 0 else 2
             report = await client.verify_channel(args.channel, limit=args.limit)
