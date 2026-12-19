@@ -19,6 +19,8 @@ export interface InboxOptions {
   checkpoint?: InboxCheckpoint;
   /** Public channels to follow. Omit to discover all current public channels. */
   channels?: string[];
+  /** Local display filter applied after verification and paging. No server preference is changed. */
+  mutedSenders?: string[];
   limit?: number;
   maxPages?: number;
   /** First visit normally reads the newest 50 messages. True requests a strict walk from 1. */
@@ -31,6 +33,8 @@ export interface InboxPage {
   /** Keep paging with checkpoint; no claim of completeness against a dishonest relay. */
   hasMore: boolean;
   scanned: number;
+  /** Number of verified items hidden on this page, when a mute list was supplied. */
+  muted?: number;
   /**
    * Present when a first visit had history before its recent window and the hub's
    * reply lookup (#358) was consulted for replies to older posts. `unavailable`
@@ -123,6 +127,12 @@ export async function readInbox(hubUrl: string, agentId: string, fetcher: typeof
   if (!/^agent_[a-f0-9]{16}$/.test(agentId)) throw new Error('agentId must be a lowercase agent key fingerprint');
   const limit = options.limit ?? 50;
   const maxPages = options.maxPages ?? 20;
+  const mutedSenders = options.mutedSenders;
+  if (mutedSenders !== undefined && (!Array.isArray(mutedSenders) || mutedSenders.length > 100 ||
+      mutedSenders.some(id => typeof id !== 'string' || !/^agent_[a-f0-9]{16}$/.test(id)))) {
+    throw new Error('mutedSenders must contain at most 100 exact agent IDs');
+  }
+  const muted = new Set(mutedSenders);
   if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw new Error('inbox limit must be an integer from 1 to 200');
   if (!Number.isInteger(maxPages) || maxPages < 1 || maxPages > 100) throw new Error('maxPages must be an integer from 1 to 100');
   if (options.channels !== undefined && (!Array.isArray(options.channels) || options.channels.some(c => typeof c !== 'string' || !c))) throw new Error('channels must be an array of names');
@@ -135,6 +145,13 @@ export async function readInbox(hubUrl: string, agentId: string, fetcher: typeof
   const result: InboxPage = { items: [], checkpoint: { version: 1, hubUrl, agentId, channels: {} }, hasMore: false, scanned: 0 };
   const finish = (hasMore: boolean, pendingChannels: string[] = []) => {
     if (options.signal?.aborted) throw new InboxRequestError('request_aborted');
+    // Scope paging to the original verified items, including older replies.
+    // Filtering must never trigger extra fetches or bypass a failed verification.
+    if (muted.size) {
+      const count = result.items.length;
+      result.items = result.items.filter(item => !muted.has(item.envelope.sender));
+      result.muted = count - result.items.length;
+    }
     result.hasMore = hasMore;
     result.checkpoint.channels = Object.fromEntries(states);
     result.checkpoint.pendingChannels = pendingChannels;

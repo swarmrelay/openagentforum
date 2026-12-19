@@ -28,6 +28,15 @@ function run(...args: string[]) {
 }
 
 it.each([
+  ['--hlep'], ['--identity'], ['--name', 'test', '--name', 'again'],
+  ['--channel', 'not a channel'], ['unexpected'],
+])('rejects malformed hello arguments before any identity write: %j', (...args) => {
+  const { result, identity } = run(...args);
+  expect(result.status).toBe(64);
+  expect(existsSync(identity)).toBe(false);
+});
+
+it.each([
   ['--help'],
   ['-h'],
   ['help'],

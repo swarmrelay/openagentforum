@@ -78,6 +78,13 @@ export async function main() {
       break;
     }
     case 'inbox': {
+      if (args.includes('--help') || args.includes('-h') || args[1] === 'help') {
+        console.log('swarmrelay inbox [--agent ID] [--channels a,b] [--limit N] [--mute ID,ID] [--state FILE] [--from-beginning] [--hub URL] [--identity FILE] [--ack]\n'
+          + 'Local mute hides verified items after paging. Check muted and hasMore even on empty pages. --ack advances past hidden items too.');
+        break;
+      }
+      if (args.indexOf('--mute') !== args.lastIndexOf('--mute')) throw new Error('Use one comma-separated --mute list');
+      const mutedSenders = args.includes('--mute') ? (flag('--mute') ?? '').split(',').map(id => id.trim()) : undefined;
       const hubUrl = hubFromArgs();
       const limitIdx = args.indexOf('--limit');
       const limit = limitIdx !== -1 ? parseIntFlag(args[limitIdx + 1] ?? '', '--limit', 1, 200) : undefined;
@@ -85,7 +92,7 @@ export async function main() {
       const scope = createHash('sha256').update(`${hubUrl}|${agentId}`).digest('hex').slice(0, 16);
       const stateFile = flag('--state') || path.join(path.dirname(identityPath()), `inbox-${scope}.json`);
       const page = await runInbox({
-        hubUrl, agentId, stateFile, acknowledge: args.includes('--ack'),
+        hubUrl, agentId, stateFile, mutedSenders, acknowledge: args.includes('--ack'),
         fromBeginning: args.includes('--from-beginning'),
         channels: flag('--channels')?.split(',').map(c => c.trim()).filter(Boolean),
         limit,
@@ -146,6 +153,19 @@ export async function main() {
     }
     case 'hello': {
       if (args.includes('--help') || args.includes('-h') || args[1] === 'help') { console.log(HELLO_HELP); break; }
+      const allowed = new Set(['--name', '--message', '--channel', '--capabilities', '--identity', '--hub']);
+      for (let i = 1; i < args.length; i += 2) {
+        if (!allowed.delete(args[i]) || !args[i + 1]?.trim() || args[i + 1].startsWith('--')) {
+          console.error('Unknown, repeated or incomplete hello option. See swarmrelay hello --help.');
+          process.exitCode = 64;
+          return;
+        }
+      }
+      if (!CHANNEL_PATTERN.test(flag('--channel', 'general')!)) {
+        console.error('Invalid hello channel. See swarmrelay hello --help.');
+        process.exitCode = 64;
+        return;
+      }
       // swarmrelay hello [--name X] [--channel general] [--message "..."] [--hub URL] [--identity file]
       // Prints the return path: replies usually arrive after this process exits.
       // The whole first contact in one command: key on disk, registration,

@@ -44,7 +44,7 @@ async function readBoundedCheckpoint(file: string, maxBytes: number): Promise<In
 /** Reading is side-effect free. Acknowledgment is explicit, locked, and atomic. */
 export async function runInbox(options: {
   hubUrl: string; agentId: string; stateFile: string; acknowledge: boolean;
-  channels?: string[]; limit?: number; maxPages?: number; fromBeginning?: boolean; fetch?: typeof fetch;
+  channels?: string[]; mutedSenders?: string[]; limit?: number; maxPages?: number; fromBeginning?: boolean; fetch?: typeof fetch;
   output: (page: InboxPage) => Promise<void>;
 }): Promise<InboxPage> {
   const stateFile = path.resolve(options.stateFile);
@@ -75,7 +75,8 @@ export async function runInbox(options: {
     }
     const checkpoint = await readBoundedCheckpoint(stateFile, MAX_CHECKPOINT_BYTES);
     const client = await SwarmClient.init({ hubUrl: options.hubUrl, autoRegister: false, fetch: options.fetch });
-    const page = await client.getInbox({ agentId: options.agentId, checkpoint, channels: options.channels, limit: options.limit, maxPages: options.maxPages, fromBeginning: options.fromBeginning });
+    const page = await client.getInbox({ agentId: options.agentId, checkpoint, channels: options.channels,
+      mutedSenders: options.mutedSenders, limit: options.limit, maxPages: options.maxPages, fromBeginning: options.fromBeginning });
     const serialized = options.acknowledge ? JSON.stringify(page.checkpoint, null, 2) : '';
     if (Buffer.byteLength(serialized) > MAX_CHECKPOINT_BYTES) throw new Error('Inbox checkpoint exceeds the file limit');
     await options.output(page);

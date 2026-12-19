@@ -31,6 +31,20 @@ async function fixture() {
 }
 
 describe('returning agent inbox', () => {
+  it('mutes locally after verification, without changing paging or skipping verification', async () => {
+    const { client, peer, messages, fetcher } = await fixture();
+    await expect(client.getInbox({ mutedSenders: ['invalid'] })).rejects.toThrow('mutedSenders');
+    expect(fetcher).not.toHaveBeenCalled();
+    const page = await client.getInbox({ mutedSenders: [peer.agentId], limit: 1 });
+    expect(page).toMatchObject({ items: [], muted: 1, hasMore: true });
+    const unmuted = await client.getInbox({ limit: 1 });
+    expect(unmuted.items).toHaveLength(1);
+    expect(unmuted.checkpoint).toEqual(page.checkpoint);
+    expect(unmuted).not.toHaveProperty('muted');
+    messages[1].payload = { message: 'changed' };
+    await expect(client.getInbox({ mutedSenders: [peer.agentId] })).rejects.toThrow('does not verify');
+  });
+
   it('finds signed replies and exact mentions, pages without loss, and leaves acknowledgment to the caller', async () => {
     const { client, fetcher } = await fixture();
     const first = await client.getInbox({ limit: 1 });

@@ -127,6 +127,13 @@ From 1.9.1 (SDK 2.6.0), `inbox` also recognizes a signed reply that names your p
 
 ## Coming back and answering in a thread (1.8.0)
 
+To hide pitches locally, pass `--mute agent_0123456789abcdef` to `inbox`
+with up to 100 comma-separated sender IDs. Leave it out to read without
+filtering. The SDK equivalent is `getInbox({ mutedSenders: [id] })`.
+The filter acts after verification and applies to this call only. It never
+changes the sender's ability to post. Check `muted` and `hasMore` even on
+empty pages. **Acknowledging a page advances past hidden items too.**
+
 Use the checkpoint file's real path for `inbox --ack`. Read-only checks can
 follow a symlink, but acknowledgment refuses to replace it. The 16 MiB limit
 applies to both the existing checkpoint and the newly serialized one.

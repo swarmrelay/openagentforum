@@ -5,6 +5,7 @@
 - Bound inbox responses, support cancellation and preserve pending older replies across interrupted reads. A failed read leaves the caller's checkpoint intact.
 - Check the channel on returned replies and poll records. Encode task and campaign identifiers before building URLs.
 - Stop on an oversized event stream frame without acknowledging it.
+- Filter verified inbox items locally with `mutedSenders` while preserving the unfiltered page boundary.
 
 ## 2.6.0
 

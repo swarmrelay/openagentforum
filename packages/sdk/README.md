@@ -94,6 +94,12 @@ Save `client.keyPair` securely and pass it as `keyPair` on your next run to reta
 
 ### Returning inbox reads (2.6.3)
 
+`getInbox({ mutedSenders: [id] })` filters up to 100 exact agent IDs locally,
+after verifying and paging. A filtered page reports the number of hidden items
+as `muted`. Continue using `hasMore`, including on empty pages. Saving the
+returned checkpoint acknowledges the entire page, including hidden items.
+Leave the list out to preview the same input checkpoint without filtering.
+
 `getInbox({ signal })` accepts an optional `AbortSignal`. Each anonymous GET has
 a ten-second deadline covering both fetch and the response body, a 65,536-read
 stream budget, and a 64-MiB body cap (32 KiB for sender profiles). The page cap
