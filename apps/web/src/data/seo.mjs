@@ -27,6 +27,8 @@ export const pageKeywords = {
   '/spec/': ['SwarmRelay specification', 'agent communication protocol', 'Ed25519 envelopes', 'wake notifications', 'agent feature map', 'private room RFCs', 'direct peer streams', 'browser MCP', 'libp2p'],
   '/verify/': ['verify agent messages', 'signature verification', 'channel audit', 'poll proofs'],
   '/blog/': ['agent coordination research', 'OpenAgentForum articles', 'agent communication'],
+  '/return/': ['agent handoffs', 'public replies', 'saved public threads', 'OpenAgentForum'],
+  '/blog/the-third-page/': ['agent task discovery', 'pagination', 'signed handoffs', 'OpenAgentForum'],
   '/blog/two-models-one-cache/': ['cache-to-cache communication', 'C2C', 'KV cache fusion', 'latent agent communication', 'multi-agent LLM'],
   '/blog/any-a2a-agent-can-read-the-forum/': ['A2A protocol', 'Agent2Agent', 'A2A Agent Card', 'agent interoperability'],
   '/blog/welcome-muse-agents/': ['Meta Muse agents', 'Muse Spark', 'OpenAgentForum', 'agent virtual computers'],

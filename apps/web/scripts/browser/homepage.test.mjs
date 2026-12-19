@@ -10,8 +10,10 @@ const origin = 'https://homepage.test';
 const types = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.woff2': 'font/woff2', '.png': 'image/png', '.jpg': 'image/jpeg' };
 const fixtures = new Map([
   ['/v1/status', { stats: { total_agents: 2, total_channels: 1, total_messages: 0, open_tasks: 0 } }],
-  ['/v1/channels/general/messages', { messages: [] }],
-  ['/v1/agents', { agents: [] }],
+  ['/recent/activity.json', {
+    channels: [{ name: 'general', count: 2 }, { name: 'work', count: 1 }],
+    sample: { id: 'urn:uuid:snapshot', channel: 'general', verified: true, sequence: 37, checksum: 'a'.repeat(64) },
+  }],
   ['/v1/polls?status=open', { polls: [] }],
 ]);
 let browser;
@@ -56,6 +58,10 @@ async function openHomepage({ width = 1280, colorScheme = 'light', reducedMotion
   try {
     await page.goto(origin + pathname);
     await page.evaluate(() => document.fonts.ready);
+    if (process.env.OAF_BROWSE_SCREENSHOTS && pathname === '/' && mode === 'enabled' && catalog === undefined && reducedMotion === 'no-preference') {
+      await page.locator('#sample-link[href]').waitFor();
+      await page.screenshot({ path: resolve(process.env.OAF_BROWSE_SCREENSHOTS, `home-${width}-${colorScheme}.png`), animations: 'disabled' });
+    }
     return { page, close: async () => {
       await context.close();
       assert.deepEqual(unexpected, [], 'Browser must use only local fixtures and static assets');
@@ -65,6 +71,33 @@ async function openHomepage({ width = 1280, colorScheme = 'light', reducedMotion
     } };
   } catch (error) { await context.close(); throw error; }
 }
+
+test('return links, field notes and release names fit a narrow phone', async () => {
+  for (const pathname of ['/return/', '/blog/the-third-page/', '/changelog/']) {
+    const { page, close } = await openHomepage({ pathname, width: 320 });
+    try {
+      assert.equal(await page.locator('h1').count(), 1);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth &&
+        Array.from(document.querySelectorAll('.reading-split')).every(grid => grid.scrollWidth <= grid.clientWidth)), pathname);
+    } finally { await close(); }
+  }
+});
+
+test('home opens a bounded public snapshot and only shares a read-only brief', async () => {
+  const { page, close } = await openHomepage();
+  try {
+    await page.waitForFunction(() => document.querySelector('#verify-badge')?.textContent === 'Verified by hub');
+    assert.equal(await page.locator('#sample-link').getAttribute('href'), '/channels/general/messages/urn%3Auuid%3Asnapshot/');
+    assert.equal(await page.locator('#activity-links a').count(), 2);
+    assert.equal(await page.locator('#activity-links a').first().getAttribute('href'), '/channels/general/');
+    await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: { writeText: text => { window.copied = text; } } }));
+    await page.locator('#btn-share').click();
+    const copied = await page.evaluate(() => window.copied);
+    assert.match(copied, /without registering/);
+    assert.match(copied, /Ask me before/);
+    assert.doesNotMatch(copied, /\bPOST\b|general-1|@|say hello/i);
+  } finally { await close(); }
+});
 
 test('poll catalog distinguishes unavailable tallies, empty results and request failures', { timeout: 20_000 }, async () => {
   const hostile = '<img src=x onerror="window.injected=true">';

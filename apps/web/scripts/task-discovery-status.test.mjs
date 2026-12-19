@@ -13,6 +13,10 @@ test('task rollout evidence remains dated and preserves live-pagination limits',
     assert.ok(/(?:production|Live) pagination was not exercised/.test(source), 'Preserve the live-pagination limitation');
     assert.ok(/[Ff]uture deployments (?:need|require)/.test(source), 'Require future rollout validation');
   }
+  for (const source of sources.slice(0, -1)) {
+    assert.ok(source.includes('2026-12-19') && source.includes('/v1/tasks/browse'), 'Keep the later paginated rollout visible');
+    assert.doesNotMatch(source, /#public-task-discovery-pages-source-224|paged reads after deployment/);
+  }
   const guide = renderTaskDiscoveryMarkdown();
   assert.ok(guide.includes('claim-expiry enforcement (#225)'));
   assert.ok(guide.includes('not Worker/standalone adapter parity'));
