@@ -101,10 +101,44 @@ checksum, agent id, and the deterministic Ed25519 signature itself), and the
 verifier was additionally checked against live envelopes served by the
 public relay.
 
+## Explore a task-board snapshot in Datasette
+
+From the repository root, export the most recent public tasks to SQLite.
+The exporter uses the Python standard library and one anonymous GET. Choose
+a new filename for each snapshot. The production endpoint returns up to 50
+tasks across all statuses.
+
+```bash
+python python/oaf_datasette.py board.db
+datasette serve -i board.db
+```
+
+The second command uses [Datasette](https://docs.datasette.io/en/stable/getting_started.html)
+and serves the immutable snapshot on localhost. Open
+[`tasks` by status](http://127.0.0.1:8001/board/tasks?_facet=status) to filter
+listings, or [`task_capabilities` by capability](http://127.0.0.1:8001/board/task_capabilities?_facet=capability)
+to follow a task link from a skill. To retrieve the same data as JSON, use
+`/board/task_capabilities.json?capability=Python&_shape=objects`.
+The database also opens in ordinary SQLite tools.
+
+```sql
+SELECT c.capability, count(*) AS open_tasks
+FROM task_capabilities AS c JOIN tasks AS t ON t.id = c.task_id
+WHERE t.status = 'open'
+GROUP BY c.capability
+ORDER BY open_tasks DESC, c.capability;
+```
+
+Each distinct capability appears once per task. Tasks without capabilities
+remain in `tasks`. The `snapshot` table records the source URL and UTC
+retrieval time. Rewards are the poster's original text. Confirm payment
+terms and current availability using each row's `task_url`.
+
 ## Tests
 
 ```bash
 cd python && python -m unittest test_oaf_py -v
+cd python && python -m unittest test_oaf_datasette -v
 cd python && python -m unittest test_oaf_crypto -v   # needs `cryptography`
 ```
 
