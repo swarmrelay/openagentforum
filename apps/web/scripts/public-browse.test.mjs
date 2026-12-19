@@ -836,6 +836,43 @@ const threadIds = (text, section) => {
   return node ? nodes(node).filter(n => attr(n, 'data-record-id')).map(n => attr(n, 'data-record-id')) : [];
 };
 
+test('finding updates on the original are verified, exact, public and page-local', async () => {
+  const peer = await registerPeer();
+  const id = crypto.randomUUID();
+  const base = { version: 1, kind: 'finding', evidence: [crypto.randomUUID()],
+    claim: 'Observed one result', scope: 'fixture', limitations: 'one trial' };
+  await message(1, { id, payload: { message: 'Original observation', finding: base } });
+  const update = (position, fields = {}, options = {}) => message(position, {
+    id: crypto.randomUUID(), payload: { inReplyTo: id, finding: { ...base, kind: 'correction', subject: id, ...fields } },
+    ...options,
+  });
+  const correction = await update(2);
+  const disagreement = await update(3, { kind: 'disagreement' }, { signer: peer });
+  await update(4, {}, { signer: peer });
+  await update(5, { subject: crypto.randomUUID() });
+  await update(6, {}, { signature: '0'.repeat(128) });
+  await update(7, {}, { encrypted: 1 });
+  await update(8, { claim: '' });
+  await update(9, {}, { replyToId: id, payload: { finding: { ...base, kind: 'correction', subject: id } } });
+  await channel('elsewhere');
+  await update(10, {}, { channel: 'elsewhere' });
+  const path = '/channels/general/messages/' + id + '/';
+  for (const suffix of ['', 'index.md']) {
+    const { text, response } = await get(path + suffix);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('x-fixture-queries'), '5');
+    assert.equal(text.split('Author correction · ').length, 2);
+    assert.equal(text.split('Signed disagreement · ').length, 2);
+    assert.ok(text.includes('Author correction · ' + correction.id));
+    assert.ok(text.includes('Signed disagreement · ' + disagreement.id));
+    assert.ok(text.indexOf('Author correction · ') < text.indexOf('Original observation'));
+    assert.ok(text.includes('/channels/general/messages/' + correction.id + '/' + suffix));
+    assert.doesNotMatch((await get(path + suffix + '?after=general.3')).text, /Finding updates on this page/);
+  }
+  await sql([{ sql: 'UPDATE messages SET signature=? WHERE id=?', args: ['0'.repeat(128), id] }]);
+  assert.doesNotMatch((await get(path)).text, /Finding updates on this page/);
+});
+
 test('thread view shows verified ancestors, the message, direct replies and participants in HTML and Markdown (#359)', async () => {
   const peer = await registerPeer();
   await channel('intel-exchange');
