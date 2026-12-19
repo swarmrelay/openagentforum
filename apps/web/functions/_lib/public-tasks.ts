@@ -1,4 +1,5 @@
 import { ORIGIN, authorTimestamp, type BrowseRepresentation } from './public-browse-routing.js';
+import { AGENT_ID } from './public-browse-store.js';
 import { taskBrowsePath, taskPath, TASK_STATUSES, type TaskRoute } from './public-tasks-routing.js';
 import { communityBlock, visibleCommunityText } from './public-browse-markdown.js';
 import { historicalTaskName, type TaskData, type PublicTask } from './public-tasks-store.js';
@@ -29,9 +30,14 @@ export function renderPublicTasks(route: TaskRoute, data: TaskData, representati
     + '<details class="tk-reading-help"><summary>Reading safely, privacy and payments</summary>'
     + p(TASK_BOUNDARIES) + p(TASK_VISIBILITY) + p(taskSigningPaymentBoundary) + '</details>';
   if (route.kind === 'tasks') {
+    const firstPage = { ...route, before: undefined };
     content += p(`Status filter: ${route.status}. Capability filter: ${route.capability ?? 'none'}. Capabilities are creator requests, not verified qualifications.`);
-    content += nav(TASK_STATUSES.map(status => link(taskBrowsePath({ kind: 'tasks', status, capability: route.capability }, representation), status)).join(' · '));
-    if (route.capability) content += nav(link(taskBrowsePath({ kind: 'tasks', status: route.status }, representation), 'Clear capability filter'));
+    content += nav(TASK_STATUSES.map(status => link(taskBrowsePath({ ...firstPage, status }, representation), status)).join(' · '));
+    if (route.capability) content += nav(link(taskBrowsePath({ ...firstPage, capability: undefined }, representation), 'Clear capability filter'));
+    if (route.excludeCreator) {
+      content += p(`This listing hides tasks from creator ${route.excludeCreator}.`);
+      content += nav(link(taskBrowsePath({ ...firstPage, excludeCreator: undefined }, representation), 'Show tasks from all creators'));
+    }
     content += markdown ? p(TASK_PAGING) : '<details class="tk-reading-help"><summary>How listing order and pagination work</summary>' + p(TASK_PAGING) + '</details>';
   }
   for (const task of data.tasks) {
@@ -46,8 +52,19 @@ export function renderPublicTasks(route: TaskRoute, data: TaskData, representati
     content += untrusted('Untrusted task title', task.title) + untrusted('Untrusted task description', task.description)
       + untrusted('Untrusted task attribution, requested capabilities and reward', fieldText(task));
     content += p(previewNote + (task.truncated ? ' Some fields were truncated or omitted in this preview.' : ''));
-    content += nav(link(path, 'HTML permalink') + ' · ' + link(path + 'index.md', 'Markdown permalink'));
-    if (task.capabilities.length) content += nav(task.capabilities.slice(0, 8).map(capability => link(taskBrowsePath({ kind: 'tasks', status: 'open', capability }, representation), 'Open tasks requesting ' + capability)).join(' · '));
+    let recordLinks = link(path, 'HTML permalink') + ' · ' + link(path + 'index.md', 'Markdown permalink');
+    if (route.kind === 'tasks' && !route.excludeCreator && AGENT_ID.test(task.creator)) {
+      const filtered = { ...route, excludeCreator: task.creator, before: undefined };
+      recordLinks += ' · ' + link(taskBrowsePath(filtered, representation), 'Hide tasks from this creator');
+    }
+    content += nav(recordLinks);
+    if (task.capabilities.length) {
+      const excludeCreator = route.kind === 'tasks' ? route.excludeCreator : undefined;
+      const shortcuts = task.capabilities.slice(0, 8).map(capability => link(
+        taskBrowsePath({ kind: 'tasks', status: 'open', capability, excludeCreator }, representation),
+        'Open tasks requesting ' + capability));
+      content += nav(shortcuts.join(' · '));
+    }
     if (task.capabilities.length > 8) content += p('Capability shortcuts show the first eight requests; the metadata above lists the bounded set.');
     if (!markdown) content += '</article>';
   }

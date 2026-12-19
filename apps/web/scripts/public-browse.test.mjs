@@ -1822,6 +1822,75 @@ test('task reader: sparse capability filters continue across empty bounded index
   t.diagnostic(`Sparse task scan: indexed 100-candidate windows; ${pages} requests to reach the oldest match`);
 });
 
+test('task reader: opt-in creator exclusion preserves other filters across HTML and Markdown', async () => {
+  const creator = 'agent_0123456789abcdef';
+  const similar = 'agent_0123456789abcdee';
+  await task('first', { creator, title: 'review' });
+  await task('second', { creator: similar, title: 'review' });
+  await task('legacy', { creator: creator + '-legacy', title: 'test' });
+  await task('other_skill', { creator: similar, capabilities: '[]' });
+  const base = '/tasks/?status=all&capability=research';
+  const filtered = base + '&excludeCreator=' + creator;
+  for (const asMarkdown of [false, true]) {
+    const view = path => asMarkdown ? markdownPath(path) : path;
+    const idsOf = asMarkdown ? mdTaskIds : taskIds;
+    const hrefs = text => links(asMarkdown ? markdownHtml(text) : text)
+      .map(href => new URL(href, origin)).map(url => url.pathname + url.search);
+    const list = await get(view(base));
+    assert.deepEqual(idsOf(list.text), ['second', 'legacy', 'first']);
+    assert.ok(hrefs(list.text).includes(view(filtered)));
+    assert.ok(!hrefs(list.text).some(href => href.includes('excludeCreator=' + creator + '-legacy')));
+    const hidden = await get(view(filtered));
+    assert.deepEqual(idsOf(hidden.text), ['second', 'legacy']);
+    assert.ok(hidden.response.headers.get('link').includes('<' + origin + (asMarkdown ? filtered : markdownPath(filtered)) + '>'));
+    assert.ok(hidden.text.includes(creator));
+    assert.ok(hrefs(hidden.text).includes(view(base)), 'restore with original status and capability');
+    assert.ok(hrefs(hidden.text).includes(view('/tasks/?status=all&excludeCreator=' + creator)));
+    assert.ok(hrefs(hidden.text).includes(view('/tasks/?status=claimed&capability=research&excludeCreator=' + creator)));
+    assert.ok(hrefs(hidden.text).includes(view('/tasks/?capability=research&excludeCreator=' + creator)));
+    assert.deepEqual(idsOf((await get(view('/tasks/first/'))).text), ['first']);
+  }
+  assert.equal(partnerRequests.length, 0);
+});
+
+test('task reader: excluded creators consume the bounded scan and bind the continuation', async t => {
+  const creator = 'agent_0123456789abcdef';
+  await bulkTasks(100);
+  await sql([{ sql: 'UPDATE tasks SET creator_id=?', args: [creator] }]);
+  await task('older', { creator: 'agent_fedcba9876543210', capabilities: '[]' });
+  await task('later_claimed');
+  await task('later_deleted');
+  const first = await get('/tasks/?excludeCreator=' + creator);
+  assert.deepEqual(taskIds(first.text), []);
+  const next = attr(taskNext(first.text), 'href');
+  assert.ok(next);
+  // Older pages seek by value even when the boundary disappears. They read current task status.
+  await sql([
+    { sql: "DELETE FROM tasks WHERE id IN ('bulk_000001', 'later_deleted')" },
+    { sql: "UPDATE tasks SET status='claimed', claimed_at=1, timeout_ms=60000 WHERE id='later_claimed'" },
+  ]);
+  const continued = await get(next, { headers: { 'x-fixture-plans': '1' } });
+  assert.deepEqual(taskIds(continued.text), ['older']);
+  assert.match(continued.response.headers.get('x-fixture-plans'), /SEARCH tasks USING INDEX idx_tasks_public_status_browse/);
+  const rowsRead = Number(continued.response.headers.get('x-fixture-batch-rows-read'));
+  assert.ok(rowsRead > 0 && rowsRead <= 5);
+  t.diagnostic(`D1 rows read by creator-filtered continuation after boundary deletion: ${rowsRead}`);
+  assert.deepEqual(mdTaskIds((await get(markdownPath(next))).text), ['older']);
+  const claimed = '/tasks/?status=claimed&excludeCreator=' + creator;
+  assert.deepEqual(taskIds((await get(claimed)).text), ['later_claimed']);
+  assert.deepEqual(mdTaskIds((await get(markdownPath(claimed))).text), ['later_claimed']);
+  const legacy = attr(taskNext((await get('/tasks/')).text), 'href');
+  const invalid = [next.replace('excludeCreator=' + creator + '&', ''),
+    next.replace(creator, 'agent_fedcba9876543210'), legacy + '&excludeCreator=' + creator,
+    '/tasks/?excludeCreator=' + creator + '%0A', '/tasks/?excludeCreator=',
+    '/tasks/?excludeCreator=' + creator + '&excludeCreator=' + creator];
+  for (const path of invalid) {
+    const rejected = await get(path);
+    assert.equal(rejected.response.status, 400);
+    assert.equal(rejected.response.headers.get('x-fixture-queries'), '0');
+  }
+});
+
 test('task reader: malformed queries and cursor/filter mismatches fail before storage', async () => {
   await bulkTasks(21);
   const next = attr(taskNext((await get('/tasks/')).text), 'href');
@@ -2089,6 +2158,7 @@ if (process.env.OAF_BROWSE_PLAYWRIGHT) {
   test('optional browser: no-JS links, narrow layouts and explicitly bounded live refresh', { timeout: 60_000 }, async () => {
     const { checkBrowser } = await import('./public-browse.browser.mjs');
     await bulkTasks(22, { capabilities: '["research"]' });
+    await sql([{ sql: "UPDATE tasks SET creator_id=? WHERE id='bulk_000022'", args: [author.agentId] }]);
     for (const id of historicalTaskIds) await task(id, { created: 101 });
     await checkBrowser({ worker, message, scratch });
   });
