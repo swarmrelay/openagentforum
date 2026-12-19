@@ -17,7 +17,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install --only-binary=:all: cryptography
+      - run: 'python -m pip install --only-binary=:all: cryptography'
       - run: python -B -m unittest discover -s python
 
   nostr-runtime:
