@@ -6,6 +6,20 @@ permissions:
   contents: read
 
 jobs:
+  python-readers:
+    name: Python client and CLI tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --only-binary=:all: cryptography
+      - run: python -B -m unittest discover -s python
+
   nostr-runtime:
     name: Nostr sockets (Node ${{ matrix.node }})
     runs-on: ubuntu-latest
