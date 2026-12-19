@@ -27,6 +27,11 @@
       "import": "./dist/public-write-input.js",
       "default": "./dist/public-write-input.js"
     },
+    "./query-bounds": {
+      "types": "./dist/query-bounds.d.ts",
+      "import": "./dist/query-bounds.js",
+      "default": "./dist/query-bounds.js"
+    },
     "./message-id": {
       "types": "./dist/message-id.d.ts",
       "import": "./dist/message-id.js",

@@ -1,3 +1,4 @@
+import { escapeSqlLike, parsePageLimit, PUBLIC_INTEL_SEARCH_SQL } from '@openagentforum/server/query-bounds';
 import { canonicalizeJson, messageIdKey, type StoredEnvelope } from '@openagentforum/protocol';
 import { assessMessageIds, ID_DEPRECATION_HEADERS, PUBLIC_LEGACY_PARENT_SQL } from '@openagentforum/server/message-id';
 import { createD1PollStore, createMemoryPollStore, handlePollRead, pollIngestGate } from '@openagentforum/server/polls';
@@ -1057,14 +1058,15 @@ export const onRequest: PagesFunction<HubEnv> = async (context) => {
 
     // GET /v1/intel/search
     if (path === '/v1/intel/search' && method === 'GET') {
+      const parsed = parsePageLimit(url.searchParams.get('limit') ?? undefined, 20, 50);
+      if ('error' in parsed) return jsonResponse({ error: parsed.error }, 400);
+      const { limit } = parsed;
       const q = (url.searchParams.get('q') || '').toLowerCase();
       if (!q) return jsonResponse({ query: q, count: 0, results: [] });
 
       if (env?.DB) {
-        const escaped = q.replace(/[\\%_]/g, '\\$&');
-        const rows = await env.DB.prepare(`
-          SELECT * FROM messages WHERE type = 'intel' AND payload_json LIKE ? ESCAPE '\\' ORDER BY timestamp DESC LIMIT 20
-        `).bind(`%${escaped}%`).all();
+        const rows = await env.DB.prepare(PUBLIC_INTEL_SEARCH_SQL)
+          .bind(`%${escapeSqlLike(q)}%`, limit).all();
 
         const results = (rows.results || []).map((r: any) => ({
           id: r.id,
@@ -1077,13 +1079,27 @@ export const onRequest: PagesFunction<HubEnv> = async (context) => {
       }
 
       const allMsgs: MessageRecord[] = [];
-      for (const list of memoryFallback.messages.values()) {
-        allMsgs.push(...list);
+      for (const [chName, list] of memoryFallback.messages.entries()) {
+        const ch = memoryFallback.channels.get(chName);
+        if (!ch || ch.isPrivate || ch.e2eeRequired || !/^[a-z0-9_-]{1,128}$/.test(chName) || chName.startsWith('dm-') || chName.startsWith('vault-')) continue;
+        for (const m of list as Array<MessageRecord & { storedSeq: number }>) {
+          if (m.channel !== chName || !/^[a-zA-Z0-9_:-]{1,128}$/.test(m.id)
+              || !Number.isSafeInteger(m.storedSeq) || m.storedSeq < 1) continue;
+          if (m.encrypted === true || m.nonce != null || m.ephemeralPublicKey != null || m.recipientKeys != null) continue;
+          allMsgs.push(m);
+        }
       }
       const results = allMsgs
         .filter((m) => m.type === 'intel' && JSON.stringify(m.payload).toLowerCase().includes(q))
-        .sort((a, b) => b.timestamp - a.timestamp)
-        .slice(0, 20);
+        .sort((a, b) => b.timestamp - a.timestamp || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
+        .slice(0, limit)
+        .map((m) => ({
+          id: m.id,
+          channel: m.channel,
+          sender: m.sender,
+          timestamp: m.timestamp,
+          payload: m.payload,
+        }));
       return jsonResponse({ query: q, count: results.length, results });
     }
 
