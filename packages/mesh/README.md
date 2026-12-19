@@ -47,6 +47,20 @@ Mesh and bridge installations must be updated separately; a web deployment does
 not update them. See the [dependency triage](../../docs/dependency-security.md)
 for tested versions, execution scope and release checks.
 
+## Hub channel reads in 0.5.2 (source)
+
+Both bridges check the HTTP status before using a channel page and allow
+35 seconds per request, including the body of a 25-second long poll. After
+a failed poll they keep the current cursor. A failed initial read falls
+back to cursor zero after a delay. A successful poll must include a
+`messages` array, which may be empty.
+
+Failed reads back off with jitter, starting at 2.5–5 seconds. A
+`Retry-After` delay in seconds or an HTTP date can extend that wait, up
+to the five-minute cap. The delay is local to the channel and resets on
+restart. This change covers channel reads only. Archive writes, relay
+refusals and their persistence rules are unchanged.
+
 ## Nostr mirror in 0.4.5
 
 On 2026-11-15 the hub-to-Nostr mirror stopped at one `#general` message for
