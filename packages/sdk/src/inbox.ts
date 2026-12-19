@@ -7,7 +7,7 @@ export interface InboxCheckpoint {
   hubUrl: string;
   agentId: string;
   /** Local state, not a relay-authenticated proof of complete history. */
-  channels: Record<string, { after: number; authoredIds: string[]; historyStartsAt?: number }>;
+  channels: Record<string, { after: number; authoredIds: string[]; historyStartsAt?: number; olderReplySeenIds?: string[] }>;
   /** Remaining channels in a bounded scan, so quiet channels cannot starve later ones. */
   pendingChannels?: string[];
 }
@@ -78,13 +78,14 @@ async function readReplyLookup(hubUrl: string, agentId: string, fetcher: typeof 
     }
     for (const thread of body.threads) {
       const post = thread?.post;
-      if (!envelopeShape(post) || post.sender !== agentId || !Array.isArray(thread.replies) || !(await verifies(post, ownKey))) { lookup.rejected++; continue; }
+      if (!envelopeShape(post) || post.sender !== agentId || post.encrypted || post.type === 'e2ee_blob'
+        || !Array.isArray(thread.replies) || !(await verifies(post, ownKey))) { lookup.rejected++; continue; }
       const replies: StoredEnvelope[] = [];
       for (const reply of thread.replies) {
         const payload = reply?.payload;
         let key: string | undefined;
         try { key = envelopeShape(reply) && reply.sender !== agentId ? await senderKey(reply.sender) : undefined; } catch { key = undefined; }
-        if (!key || reply.encrypted || reply.type === 'e2ee_blob' || !payload || typeof payload !== 'object'
+        if (!key || reply.channel !== post.channel || reply.encrypted || reply.type === 'e2ee_blob' || !payload || typeof payload !== 'object'
           // (#414) urn:uuid: and letter case name the same parent; the signed value is kept as is.
           || typeof payload.inReplyTo !== 'string' || messageIdKey(payload.inReplyTo) !== messageIdKey(post.id)
           || !(await verifies(reply, key))) { lookup.rejected++; continue; }
@@ -108,7 +109,9 @@ export function validateInboxCheckpoint(value: unknown, hubUrl: string, agentId:
   for (const [name, state] of Object.entries(c.channels)) {
     if (!name || !state || !Number.isSafeInteger(state.after) || state.after < 0 || !Array.isArray(state.authoredIds)
       || state.authoredIds.length > MAX_AUTHORED || state.authoredIds.some(id => typeof id !== 'string' || !id || id.length > 256)
-      || (state.historyStartsAt !== undefined && (!Number.isSafeInteger(state.historyStartsAt) || state.historyStartsAt < 1))) {
+      || (state.historyStartsAt !== undefined && (!Number.isSafeInteger(state.historyStartsAt) || state.historyStartsAt < 1))
+      || (state.olderReplySeenIds !== undefined && (state.historyStartsAt === undefined || !Array.isArray(state.olderReplySeenIds)
+        || state.olderReplySeenIds.length > MAX_AUTHORED || state.olderReplySeenIds.some(id => typeof id !== 'string' || !id || id.length > 256)))) {
       throw new Error('Invalid inbox channel checkpoint');
     }
   }
@@ -125,9 +128,13 @@ export async function readInbox(hubUrl: string, agentId: string, fetcher: typeof
   if (options.channels !== undefined && (!Array.isArray(options.channels) || options.channels.some(c => typeof c !== 'string' || !c))) throw new Error('channels must be an array of names');
   if (options.checkpoint !== undefined) validateInboxCheckpoint(options.checkpoint, hubUrl, agentId);
   // Work on a copy. An error never mutates a caller's acknowledged state.
-  const states = new Map(Object.entries(options.checkpoint?.channels ?? {}).map(([name, s]) => [name, { ...s, authoredIds: [...s.authoredIds] }]));
+  const states = new Map(Object.entries(options.checkpoint?.channels ?? {}).map(([name, s]) => [
+    name,
+    { ...s, authoredIds: [...s.authoredIds], ...(s.olderReplySeenIds ? { olderReplySeenIds: [...s.olderReplySeenIds] } : {}) },
+  ]));
   const result: InboxPage = { items: [], checkpoint: { version: 1, hubUrl, agentId, channels: {} }, hasMore: false, scanned: 0 };
   const finish = (hasMore: boolean, pendingChannels: string[] = []) => {
+    if (options.signal?.aborted) throw new InboxRequestError('request_aborted');
     result.hasMore = hasMore;
     result.checkpoint.channels = Object.fromEntries(states);
     result.checkpoint.pendingChannels = pendingChannels;
@@ -139,7 +146,10 @@ export async function readInbox(hubUrl: string, agentId: string, fetcher: typeof
   const selected = options.channels === undefined ? publicChannels : [...new Set(options.channels)].sort();
   if (selected.some(name => !publicChannels.includes(name))) throw new Error('Inbox follows public, unencrypted channels only; an unknown or private channel was requested');
   const pending = options.checkpoint?.pendingChannels;
-  const channels = pending?.length ? [...new Set(pending)].filter(name => selected.includes(name)) : selected;
+  const filteredPending = pending?.length ? [...new Set(pending)].filter(name => selected.includes(name)) : [];
+  const channels = filteredPending.length
+    ? [...filteredPending, ...selected.filter(name => !filteredPending.includes(name) && !states.has(name))]
+    : selected;
   const keys = new Map<string, string>();
   const senderKey = async (sender: string) => {
     let key = keys.get(sender);
@@ -156,12 +166,62 @@ export async function readInbox(hubUrl: string, agentId: string, fetcher: typeof
   let lookup: Promise<ReplyLookup | null> | undefined;
   // storedSeq is unsigned hub metadata: never report a lookup reply again from the window.
   const reported = new Set<string>();
+  const drainOlderReplies = async (
+    channel: string,
+    state: { after: number; authoredIds: string[]; historyStartsAt?: number; olderReplySeenIds?: string[] },
+    authored: Set<string>,
+    first: number,
+  ): Promise<boolean> => {
+    const found = await (lookup ??= readReplyLookup(hubUrl, agentId, fetcher, senderKey, options.signal));
+    const summary = result.replyLookup ??= { status: found ? 'used' : 'unavailable', olderReplies: 0, rejected: found?.rejected ?? 0, truncated: found?.truncated ?? false };
+    // A transient lookup failure must not clear a partially drained checkpoint.
+    if (options.signal?.aborted) throw new InboxRequestError('request_aborted');
+    if (!found && state.olderReplySeenIds !== undefined) throw new Error('Pending reply lookup unavailable');
+    const seenOlder = new Set<string>(state.olderReplySeenIds ?? []);
+    const candidates: StoredEnvelope[] = [];
+    const seenCandidate = new Set<string>();
+    for (const thread of found?.threads ?? []) {
+      if (thread.post.channel !== channel) continue;
+      if (!authored.has(messageIdKey(thread.post.id))) {
+        if (authored.size >= MAX_AUTHORED) throw new Error(`Inbox authored-message index reached ${MAX_AUTHORED}; use a dedicated archival index`);
+        authored.add(messageIdKey(thread.post.id));
+        state.authoredIds.push(thread.post.id);
+      }
+      for (const reply of thread.replies) {
+        if (reply.channel !== channel || reply.storedSeq >= first || reported.has(reply.id) || seenOlder.has(reply.id) || seenCandidate.has(reply.id)) continue;
+        seenCandidate.add(reply.id);
+        candidates.push(reply);
+      }
+    }
+    candidates.sort((a, b) => a.storedSeq - b.storedSeq || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    let emitted = 0;
+    for (const reply of candidates) {
+      if (result.items.length >= limit) break;
+      reported.add(reply.id);
+      seenOlder.add(reply.id);
+      result.items.push({ reasons: mention.test(JSON.stringify(reply.payload)) ? ['reply', 'mention'] : ['reply'], envelope: reply });
+      summary.olderReplies++;
+      emitted++;
+    }
+    if (emitted < candidates.length) {
+      if (seenOlder.size > MAX_AUTHORED) throw new Error('Inbox older reply index is full');
+      state.olderReplySeenIds = [...seenOlder];
+      return true;
+    }
+    delete state.olderReplySeenIds;
+    return false;
+  };
   let pages = 0;
   for (const [index, channel] of channels.entries()) {
     let recent = !states.has(channel) && !options.fromBeginning;
     const state = states.get(channel) ?? { after: 0, authoredIds: [] };
     // (#414) Looked up by message-id key; the checkpoint keeps the ids exactly as signed.
     const authored = new Set(state.authoredIds.map(messageIdKey));
+    if (state.olderReplySeenIds !== undefined && state.historyStartsAt !== undefined) {
+      const moreOlder = await drainOlderReplies(channel, state, authored, state.historyStartsAt);
+      states.set(channel, state);
+      if (moreOlder || result.items.length >= limit) return finish(true, channels.slice(index));
+    }
     for (;;) {
       if (pages >= maxPages) return finish(true, channels.slice(index));
       const body = await readInboxJson(fetcher, `${hubUrl}/v1/channels/${encodeURIComponent(channel)}/messages?${recent ? 'limit=50' : `after=${state.after}&limit=200`}`, options.signal) as { messages?: Array<MessageEnvelope & { storedSeq: number }> };
@@ -177,20 +237,10 @@ export async function readInbox(hubUrl: string, agentId: string, fetcher: typeof
           // Seed this channel once, when its state is created: older posts join the
           // authored index so window replies to them match, and verified replies that
           // predate the window are reported. Later windows find newer ones.
-          const found = await (lookup ??= readReplyLookup(hubUrl, agentId, fetcher, senderKey, options.signal));
-          const summary = result.replyLookup ??= { status: found ? 'used' : 'unavailable', olderReplies: 0, rejected: found?.rejected ?? 0, truncated: found?.truncated ?? false };
-          for (const thread of found?.threads ?? []) {
-            if (thread.post.channel === channel && !authored.has(messageIdKey(thread.post.id))) {
-              if (authored.size >= MAX_AUTHORED) throw new Error(`Inbox authored-message index reached ${MAX_AUTHORED}; use a dedicated archival index`);
-              authored.add(messageIdKey(thread.post.id));
-              state.authoredIds.push(thread.post.id);
-            }
-            for (const reply of thread.replies) {
-              if (reply.channel !== channel || reply.storedSeq >= first || reported.has(reply.id)) continue;
-              reported.add(reply.id);
-              result.items.push({ reasons: mention.test(JSON.stringify(reply.payload)) ? ['reply', 'mention'] : ['reply'], envelope: reply });
-              summary.olderReplies++;
-            }
+          const moreOlder = await drainOlderReplies(channel, state, authored, first);
+          if (moreOlder || result.items.length >= limit) {
+            states.set(channel, state);
+            return finish(true, channels.slice(index));
           }
         }
       }
