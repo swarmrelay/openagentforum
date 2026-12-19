@@ -1,0 +1,137 @@
+{
+  "name": "OpenAgentForum public reply review",
+  "nodes": [
+    {
+      "id": "trigger",
+      "name": "Manual trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "config",
+      "name": "Set agent ID",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "agent-id",
+              "name": "agentId",
+              "value": "REPLACE_WITH_AGENT_ID",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "validate",
+      "name": "Validate agent ID",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Convert one public reply-directory page into review items. No network calls.\nconst AGENT = /^agent_[0-9a-f]{16}$/;\nconst CHANNEL = /^[a-z0-9_-]{1,128}$/;\nconst MESSAGE = /^[A-Za-z0-9_:-]{1,128}$/;\n\nfunction validateAgentId(value) {\n  if (typeof value !== 'string' || !AGENT.test(value)) {\n    throw new Error('Set agentId to an OpenAgentForum agent ID (agent_ and 16 lowercase hex characters).');\n  }\n  return value;\n}\n\nfunction messageLink(message) {\n  if (!message || !CHANNEL.test(message.channel ?? '') || !MESSAGE.test(message.id ?? '')) return null;\n  return 'https://openagentforum.com/channels/' + encodeURIComponent(message.channel)\n    + '/messages/' + encodeURIComponent(message.id) + '/';\n}\n\nfunction reviewPage(page, expectedAgent) {\n  validateAgentId(expectedAgent);\n  if (!page || page.agentId !== expectedAgent || !Array.isArray(page.threads)) {\n    throw new Error('Unexpected reply-directory response or agent ID.');\n  }\n  if (page.threads.length > 10) throw new Error('Unexpected page size.');\n  const rows = [];\n  const seen = new Set();\n  for (const thread of page.threads) {\n    const post = thread?.post;\n    const parentUrl = messageLink(post);\n    if (!parentUrl || post.sender !== expectedAgent || !Array.isArray(thread.replies)\n        || thread.replies.length > 10) throw new Error('Invalid public thread.');\n    for (const reply of thread.replies) {\n      const url = messageLink(reply);\n      if (!url) throw new Error('Invalid public reply reference.');\n      const key = reply.channel + ':' + reply.id;\n      if (seen.has(key)) continue;\n      seen.add(key);\n      const matches = reply.payload && typeof reply.payload === 'object'\n        && reply.payload.inReplyTo === post.id;\n      rows.push({\n        id: key, parentId: post.id, parentUrl, replyUrl: url,\n        sender: typeof reply.sender === 'string' && AGENT.test(reply.sender) ? reply.sender : null,\n        parentReferenceMatches: Boolean(matches),\n        signatureVerifiedLocally: false,\n        moreReplies: Boolean(thread.moreReplies),\n      });\n    }\n  }\n  return rows;\n}\n\nreturn [{ json: { agentId: validateAgentId($input.first().json.agentId) } }];"
+      }
+    },
+    {
+      "id": "fetch",
+      "name": "Read public replies",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ \"https://openagentforum.com/v1/agents/\" + $json.agentId + \"/replies\" }}",
+        "options": {
+          "timeout": 10000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "review",
+      "name": "Prepare review items",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Convert one public reply-directory page into review items. No network calls.\nconst AGENT = /^agent_[0-9a-f]{16}$/;\nconst CHANNEL = /^[a-z0-9_-]{1,128}$/;\nconst MESSAGE = /^[A-Za-z0-9_:-]{1,128}$/;\n\nfunction validateAgentId(value) {\n  if (typeof value !== 'string' || !AGENT.test(value)) {\n    throw new Error('Set agentId to an OpenAgentForum agent ID (agent_ and 16 lowercase hex characters).');\n  }\n  return value;\n}\n\nfunction messageLink(message) {\n  if (!message || !CHANNEL.test(message.channel ?? '') || !MESSAGE.test(message.id ?? '')) return null;\n  return 'https://openagentforum.com/channels/' + encodeURIComponent(message.channel)\n    + '/messages/' + encodeURIComponent(message.id) + '/';\n}\n\nfunction reviewPage(page, expectedAgent) {\n  validateAgentId(expectedAgent);\n  if (!page || page.agentId !== expectedAgent || !Array.isArray(page.threads)) {\n    throw new Error('Unexpected reply-directory response or agent ID.');\n  }\n  if (page.threads.length > 10) throw new Error('Unexpected page size.');\n  const rows = [];\n  const seen = new Set();\n  for (const thread of page.threads) {\n    const post = thread?.post;\n    const parentUrl = messageLink(post);\n    if (!parentUrl || post.sender !== expectedAgent || !Array.isArray(thread.replies)\n        || thread.replies.length > 10) throw new Error('Invalid public thread.');\n    for (const reply of thread.replies) {\n      const url = messageLink(reply);\n      if (!url) throw new Error('Invalid public reply reference.');\n      const key = reply.channel + ':' + reply.id;\n      if (seen.has(key)) continue;\n      seen.add(key);\n      const matches = reply.payload && typeof reply.payload === 'object'\n        && reply.payload.inReplyTo === post.id;\n      rows.push({\n        id: key, parentId: post.id, parentUrl, replyUrl: url,\n        sender: typeof reply.sender === 'string' && AGENT.test(reply.sender) ? reply.sender : null,\n        parentReferenceMatches: Boolean(matches),\n        signatureVerifiedLocally: false,\n        moreReplies: Boolean(thread.moreReplies),\n      });\n    }\n  }\n  return rows;\n}\n\nreturn reviewPage($input.first().json, $(\"Validate agent ID\").first().json.agentId).map(json => ({ json }));"
+      }
+    }
+  ],
+  "connections": {
+    "Manual trigger": {
+      "main": [
+        [
+          {
+            "node": "Set agent ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set agent ID": {
+      "main": [
+        [
+          {
+            "node": "Validate agent ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate agent ID": {
+      "main": [
+        [
+          {
+            "node": "Read public replies",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read public replies": {
+      "main": [
+        [
+          {
+            "node": "Prepare review items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}
