@@ -131,6 +131,30 @@ class CanonicalizeTests(unittest.TestCase):
         )
         self.assertEqual(canonicalize_json({1.5: "a"}), '{"1.5":"a"}')
         self.assertEqual(canonicalize_json({2.0: "a"}), '{"2":"a"}')
+        # Non-finite float keys use ToPropertyKey ("NaN"/"Infinity"),
+        # not the JSON.stringify value form "null", so they must not
+        # collide with a None/"null" key.
+        self.assertEqual(
+            canonicalize_json({float("nan"): "a"}), '{"NaN":"a"}'
+        )
+        self.assertEqual(
+            canonicalize_json({float("inf"): "a"}), '{"Infinity":"a"}'
+        )
+        self.assertEqual(
+            canonicalize_json({float("-inf"): "a"}), '{"-Infinity":"a"}'
+        )
+        self.assertEqual(
+            canonicalize_json({float("nan"): "a", None: "b"}),
+            '{"NaN":"a","null":"b"}',
+        )
+        # Huge int keys overflow double range: JS holds ±Infinity, so
+        # the key normalizes instead of raising OverflowError.
+        self.assertEqual(
+            canonicalize_json({10**400: "a"}), '{"Infinity":"a"}'
+        )
+        self.assertEqual(
+            canonicalize_json({-(10**400): "a"}), '{"-Infinity":"a"}'
+        )
 
 
 class EnvelopeTests(unittest.TestCase):

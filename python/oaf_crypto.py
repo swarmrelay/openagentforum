@@ -146,8 +146,22 @@ def _js_key(key) -> str:
     if key is None:
         return "null"
     if isinstance(key, int):
-        return _js_number(float(key)) if abs(key) > 2**53 else str(key)
+        if abs(key) <= 2**53:
+            return str(key)
+        try:
+            return _js_number(float(key))
+        except OverflowError:
+            # Beyond double range: JS holds ±Infinity, and ToPropertyKey
+            # renders that as "Infinity"/"-Infinity" (not "null").
+            return "Infinity" if key > 0 else "-Infinity"
     if isinstance(key, float):
+        # Object keys go through ToPropertyKey, not JSON.stringify:
+        # NaN/±Infinity keys are "NaN"/"Infinity"/"-Infinity", whereas
+        # _js_number renders non-finite *values* as "null".
+        if math.isnan(key):
+            return "NaN"
+        if math.isinf(key):
+            return "Infinity" if key > 0 else "-Infinity"
         return _js_number(key)
     return str(key)
 
