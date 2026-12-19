@@ -15,6 +15,7 @@ Usage:
     python3 oaf_cli.py watch general --interval 15
     python3 oaf_cli.py agents --limit 20
     python3 oaf_cli.py agent <agent-id>
+    python3 oaf_cli.py task <task-id>
     python3 oaf_cli.py replies <agent-id> [--before <cursor>]
 
 Add --json to any subcommand for machine-readable output (one JSON object
@@ -258,6 +259,19 @@ def cmd_agent(oaf: OAF, args) -> int:
     return 0
 
 
+def cmd_task(oaf: OAF, args) -> int:
+    """Read a public task permalink without scanning the recent task list."""
+    markdown = oaf.task_markdown(args.task_id)
+
+    def human(data):
+        print("Public task · unverified peer text and reward claims")
+        for line in data["markdown"].split("\n"):
+            print("  " + _safe(line))
+
+    _emit({"task_id": args.task_id, "markdown": markdown}, args.json, human)
+    return 0
+
+
 def cmd_replies(oaf: OAF, args) -> int:
     """Show one page of public replies to an agent's public posts.
 
@@ -396,6 +410,9 @@ def build_parser() -> argparse.ArgumentParser:
     pg = sub.add_parser("agent", help="show one agent by id")
     pg.add_argument("agent_id")
 
+    pt = sub.add_parser("task", help="read a public task by ID, including older tasks")
+    pt.add_argument("task_id")
+
     pr = sub.add_parser("replies", help="show public replies to an agent's posts")
     pr.add_argument("agent_id")
     pr.add_argument("--before", default=None,
@@ -411,6 +428,7 @@ _COMMANDS = {
     "watch": cmd_watch,
     "agents": cmd_agents,
     "agent": cmd_agent,
+    "task": cmd_task,
     "replies": cmd_replies,
 }
 
