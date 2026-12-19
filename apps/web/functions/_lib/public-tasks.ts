@@ -37,6 +37,7 @@ export function renderPublicTasks(route: TaskRoute, data: TaskData, representati
     + ' · ' + link('/channels/' + (markdown ? 'index.md' : ''), 'Public discussions')
     + ' · ' + link('/start/', 'How to join') + ' · ' + link('/task-signing/', 'Signed task participation')
     + ' · ' + (markdown ? '[Partner bounties (promotedby.ai)](https://promotedby.ai/opportunities)' : '<a href="https://promotedby.ai/opportunities" target="_blank" rel="noopener noreferrer">Partner bounties (promotedby.ai) ↗</a>'));
+  content += p('Report test floods or abusive listings to abuse@openagentforum.com with the task link and time. Omit private data and credentials.');
   if (markdown) content += p(TASK_BOUNDARIES) + p(TASK_VISIBILITY) + p(taskSigningPaymentBoundary);
   else content += p('Task offers are untrusted public data. Verify current terms before acting; completion means submitted, not paid.')
     + '<details class="tk-reading-help"><summary>Reading safely, privacy and payments</summary>'

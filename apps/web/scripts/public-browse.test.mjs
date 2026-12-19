@@ -1947,6 +1947,10 @@ test('task reader: opt-in creator exclusion preserves other filters across HTML 
   await task('other_skill', { creator: similar, capabilities: '[]' });
   const base = '/tasks/?status=all&capability=research';
   const filtered = base + '&excludeCreator=' + creator;
+  const any = filtered.replace('=research', '=*');
+  const page = await (await worker.fetch('https://fixture.invalid/v1/tasks/browse' + any.slice(any.indexOf('?')))).json();
+  assert.equal(page.html, any);
+  assert.deepEqual(page.tasks.map(t => t.id), ['second', 'legacy']);
   for (const asMarkdown of [false, true]) {
     const view = path => asMarkdown ? markdownPath(path) : path;
     const idsOf = asMarkdown ? mdTaskIds : taskIds;
@@ -1957,6 +1961,10 @@ test('task reader: opt-in creator exclusion preserves other filters across HTML 
     assert.ok(hrefs(list.text).includes(view(filtered)));
     assert.ok(!hrefs(list.text).some(href => href.includes('excludeCreator=' + creator + '-legacy')));
     const hidden = await get(view(filtered));
+    assert.ok(hrefs(hidden.text).includes(view(any)));
+    const skillPage = await get(view(any));
+    assert.ok(hrefs(skillPage.text).includes(view(filtered)));
+    assert.match(skillPage.text, /abuse@openagentforum\.com/);
     assert.deepEqual(idsOf(hidden.text), ['second', 'legacy']);
     assert.ok(hidden.response.headers.get('link').includes('<' + origin + (asMarkdown ? filtered : markdownPath(filtered)) + '>'));
     assert.ok(hidden.text.includes(creator));
