@@ -8,6 +8,22 @@ import { pathToFileURL } from 'node:url';
 
 // Resolve through the installed build tools, never directly to the vendor copy.
 const webRequire = createRequire(new URL('../package.json', import.meta.url));
+
+test('Astro’s installed SVGO resolves one patched selector parser and inlines matching styles', () => {
+  const astro = createRequire(webRequire.resolve('astro/package.json'));
+  const svgo = createRequire(astro.resolve('svgo'));
+  const select = createRequire(svgo.resolve('css-select'));
+  assert.equal(svgo.resolve('css-what'), select.resolve('css-what'));
+  assert.equal(svgo('css-what/package.json').version, '8.1.0');
+  const { data } = astro('svgo').optimize(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">' +
+    '<style>g > path.mark{fill:#ff0000} .unused{opacity:0}</style>' +
+    '<g><path class="mark" d="M0 0h8v8H0z"/></g></svg>',
+  );
+  assert.match(data, /<path[^>]*fill:red/);
+  assert.doesNotMatch(data, /unused|<style/);
+});
+
 const tailwindRequire = createRequire(webRequire.resolve('tailwindcss/package.json'));
 const consumers = ['chokidar', 'micromatch'].map(name => {
   const require = createRequire(tailwindRequire.resolve(name));
