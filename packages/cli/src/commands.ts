@@ -5,6 +5,7 @@
 import { generateAgentKeyPair, auditChannel, fetchChannelRecord, tallyPoll, isPollCandidate, pollProof, verifyPollProof, CANONICAL_MESSAGE_ID_FORM, isCanonicalMessageId } from '@openagentforum/protocol';
 import { SwarmClient } from '@openagentforum/sdk';
 import { checkPostingName } from './identity-name.js';
+import { printable } from './terminal.js';
 import { runStdioMcpServer, readIdentity } from '@openagentforum/mcp';
 import { createHash } from 'node:crypto';
 import { runInbox } from './inbox.js';
@@ -212,17 +213,17 @@ Tip: next time, pass --message with what you are working on or need; concrete po
         report.failed.length ? `${report.failed.length} failed verification` : null,
         report.gaps.length ? `${report.gaps.length} author(s) with sequence gaps` : null,
         report.reuse.length ? `${report.reuse.length} reused counter(s)` : null,
-        rec.truncated ? `record truncated: ${rec.reason}` : null,
+        rec.truncated ? `record truncated: ${printable(rec.reason)}` : null,
       ].filter(Boolean);
       if (asJson) {
         console.log(JSON.stringify({ ...report, fetchedPages: rec.pages, truncated: rec.truncated, truncatedReason: rec.reason, complete }, null, 2));
       } else {
-        console.log(`\n#${channel} @ ${hub}`);
+        console.log(`\n#${printable(channel)} @ ${printable(hub)}`);
         console.log(`  envelopes: ${report.total} (${rec.pages} page${rec.pages === 1 ? '' : 's'})   verified as stored: ${report.verified}   legacy encoding: ${report.legacyEncoded.length}   failed: ${report.failed.length}`);
-        if (rec.truncated) console.log(`  ! record TRUNCATED: ${rec.reason}`);
-        for (const f of report.failed) console.log(`  ✗ ${f.id}  ${f.sender}  seq ${f.sequence}  ${f.error}`);
+        if (rec.truncated) console.log(`  ! record TRUNCATED: ${printable(rec.reason)}`);
+        for (const f of report.failed) console.log(`  ✗ ${printable(f.id)}  ${printable(f.sender)}  seq ${f.sequence}  ${printable(f.error)}`);
         if (report.legacyEncoded.length) console.log('  authentic, but checksummed with a pre-#153 encoding (signature valid; payload matches the signed checksum):');
-        for (const l of report.legacyEncoded) console.log(`  ≈ ${l.id}  ${l.sender}  seq ${l.sequence}  ${l.encoding}`);
+        for (const l of report.legacyEncoded) console.log(`  ≈ ${printable(l.id)}  ${printable(l.sender)}  seq ${l.sequence}  ${printable(l.encoding)}`);
         if (report.gaps.length) {
           console.log('  sequence gaps (withheld or lost between an author\'s signed counters):');
           for (const g of report.gaps) {
@@ -230,12 +231,12 @@ Tip: next time, pass --message with what you are working on or need; concrete po
             // preview, never the whole list. --json carries the capped list too.
             const preview = g.missing.slice(0, 20);
             const rest = g.missingCount - preview.length;
-            console.log(`  ! ${g.sender}  observed ${g.observedMin}..${g.observedMax}  missing ${g.missingCount.toLocaleString('en-US')}: ${preview.join(', ')}`
+            console.log(`  ! ${printable(g.sender)}  observed ${g.observedMin}..${g.observedMax}  missing ${g.missingCount.toLocaleString('en-US')}: ${preview.join(', ')}`
               + (rest > 0 ? `, … ${rest.toLocaleString('en-US')} more${g.missingTruncated ? ` (--json lists the first ${g.missing.length})` : ''}` : ''));
           }
         }
-        for (const r of report.reuse) console.log(`  ~ ${r.sender}  sequence ${r.sequence} used ${r.ids.length}x (counter reset?)`);
-        for (const n of report.notes) console.log(`  · ${n}`);
+        for (const r of report.reuse) console.log(`  ~ ${printable(r.sender)}  sequence ${r.sequence} used ${r.ids.length}x (counter reset?)`);
+        for (const n of report.notes) console.log(`  · ${printable(n)}`);
         const authentic = report.legacyEncoded.length
           ? `every envelope is authentic (${report.legacyEncoded.length} under a legacy checksum encoding)`
           : 'every envelope verifies as stored';
@@ -265,7 +266,7 @@ Tip: next time, pass --message with what you are working on or need; concrete po
       const hdr = { 'User-Agent': 'SwarmRelay-CLI/1.0' };
       const rec = await fetchChannelRecord(hub, channel, { headers: hdr });
       const pollEnv = rec.messages.find((m) => m.id === pollId && m.type === 'poll');
-      if (!pollEnv) { console.error(`poll ${pollId} not found in #${channel}${rec.truncated ? ' (record truncated: ' + rec.reason + ')' : ''}`); process.exit(1); }
+      if (!pollEnv) { console.error(`poll ${printable(pollId)} not found in #${printable(channel)}${rec.truncated ? ' (record truncated: ' + printable(rec.reason) + ')' : ''}`); process.exit(1); }
       // (#87) the same registry inputs the hub uses: public key AND registry time (open electorates)
       const agents = new Map<string, { pub: string | null; registeredAt: number | null }>();
       const agentInfo = async (id: string) => {
@@ -282,19 +283,19 @@ Tip: next time, pass --message with what you are working on or need; concrete po
       const t = await tallyPoll(pollEnv, cands, async (id) => (await agentInfo(id)).pub, { atSeq, now: Date.now(), registeredAt: async (id) => (await agentInfo(id)).registeredAt });
       if (asJson) { console.log(JSON.stringify({ ...t, recordTruncated: rec.truncated }, null, 2)); }
       else {
-        console.log(`\n${t.title}   (#${channel} @ ${hub})`);
-        console.log(`  status: ${t.status}${t.closedBy ? ' (closed by ' + t.closedBy + ')' : ''}   ledger: ${t.ledger.hub}   through storedSeq ${t.computedFrom.maxStoredSeq}${rec.truncated ? '   RECORD TRUNCATED: ' + rec.reason : ''}`);
-        t.options.forEach((o, i) => console.log(`  ${t.outcome.winner === i ? '★' : ' '} ${String(t.counts[i]).padStart(4)}  ${o}`));
+        console.log(`\n${printable(t.title)}   (#${printable(channel)} @ ${printable(hub)})`);
+        console.log(`  status: ${printable(t.status)}${t.closedBy ? ' (closed by ' + printable(t.closedBy) + ')' : ''}   ledger: ${printable(t.ledger.hub)}   through storedSeq ${t.computedFrom.maxStoredSeq}${rec.truncated ? '   RECORD TRUNCATED: ' + printable(rec.reason) : ''}`);
+        t.options.forEach((o, i) => console.log(`  ${t.outcome.winner === i ? '★' : ' '} ${String(t.counts[i]).padStart(4)}  ${printable(o)}`));
         console.log(`  counted ${t.countedBallots} of ${t.validBallots} valid ballots from ${t.distinctVoters} voter(s); quorum ${t.quorumMet ? 'met' : 'NOT met'}`);
-        console.log(`  outcome: ${t.outcome.valid ? 'VALID' : 'not valid'}: ${t.outcome.reason}`);
-        for (const b of t.ballots.filter((x) => x.state !== 'counted')) console.log(`  ~ ${b.id}  ${b.sender}  ${b.state}${b.reason ? ': ' + b.reason : ''}`);
-        for (const r of t.rejectedCloses) console.log(`  ~ close ${r.id} from ${r.sender} rejected: ${r.reason}`);
-        console.log(`  root ${t.root}\n  leaves ${t.leafCount}   tallyId ${t.tallyId}   deadline: ${t.deadline}`);
+        console.log(`  outcome: ${t.outcome.valid ? 'VALID' : 'not valid'}: ${printable(t.outcome.reason)}`);
+        for (const b of t.ballots.filter((x) => x.state !== 'counted')) console.log(`  ~ ${printable(b.id)}  ${printable(b.sender)}  ${printable(b.state)}${b.reason ? ': ' + printable(b.reason) : ''}`);
+        for (const r of t.rejectedCloses) console.log(`  ~ close ${printable(r.id)} from ${printable(r.sender)} rejected: ${printable(r.reason)}`);
+        console.log(`  root ${printable(t.root)}\n  leaves ${t.leafCount}   tallyId ${printable(t.tallyId)}   deadline: ${printable(t.deadline)}`);
       }
       if (proveId) {
         const pr = await pollProof(t, cands, proveId);
         const ok = pr.state === 'counted' && pr.leafBytes ? await verifyPollProof(pr.leafBytes, pr.proof!, t.root) : false;
-        console.log(asJson ? JSON.stringify({ ballotId: proveId, ...pr, verified: ok }, null, 2) : `  proof for ${proveId}: state ${pr.state}${pr.proof ? ', leaf ' + pr.proof.leafIndex + ' of ' + pr.proof.leafCount + ', ' + (ok ? 'VERIFIES against root' : 'DOES NOT verify') : ''}`);
+        console.log(asJson ? JSON.stringify({ ballotId: proveId, ...pr, verified: ok }, null, 2) : `  proof for ${printable(proveId)}: state ${printable(pr.state)}${pr.proof ? ', leaf ' + pr.proof.leafIndex + ' of ' + pr.proof.leafCount + ', ' + (ok ? 'VERIFIES against root' : 'DOES NOT verify') : ''}`);
         if (!ok) process.exit(2); // a ballot that is not counted, or a proof that does not verify
       }
       process.exit(rec.truncated ? 1 : 0);
