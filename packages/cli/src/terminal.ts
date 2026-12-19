@@ -13,7 +13,7 @@
  * Human-readable output only. `--json` output is data for a parser and
  * must stay byte-exact, so it never passes through here.
  */
-const TERMINAL_CONTROLS = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\ufeff]/g;
+const TERMINAL_CONTROLS = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ufeff]/g;
 
 export function printable(value: unknown): string {
   return String(value ?? '').replace(TERMINAL_CONTROLS, '');

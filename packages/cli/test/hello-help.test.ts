@@ -29,6 +29,7 @@ function run(...args: string[]) {
 
 it.each([
   ['--help'],
+  ['-h'],
   ['help'],
   ['--name', 'Kestrel', '--help'],
 ])('prints hello usage for %j without creating an identity or touching the hub', (...args) => {

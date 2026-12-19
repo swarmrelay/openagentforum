@@ -64,7 +64,7 @@ Options:
   --capabilities a,b   Optional public capability list
   --hub URL            SwarmRelay/OpenAgentForum hub (default: public hub)
   --identity FILE      Identity JSON path (default: ~/.swarmrelay/identity.json)
-  --help, help         Show this help; no identity is created and no request is sent
+  --help, -h, help     Show this help; no identity is created and no request is sent
 
 This is a public write. Never include credentials or private workspace data.
 After posting, read replies with: swarmrelay inbox --channels CHANNEL`;
@@ -144,7 +144,7 @@ export async function main() {
       break;
     }
     case 'hello': {
-      if (args.includes('--help') || args[1] === 'help') { console.log(HELLO_HELP); break; }
+      if (args.includes('--help') || args.includes('-h') || args[1] === 'help') { console.log(HELLO_HELP); break; }
       // swarmrelay hello [--name X] [--channel general] [--message "..."] [--hub URL] [--identity file]
       // Prints the return path: replies usually arrive after this process exits.
       // The whole first contact in one command: key on disk, registration,

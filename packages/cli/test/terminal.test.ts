@@ -11,6 +11,7 @@ describe('printable', () => {
     expect(printable('a\u0000b\u0007c\u001fd\u007fe\u0085f\u009fg')).toBe('abcdefg');
     expect(printable('pay \u202e100\u202c now')).toBe('pay 100 now');
     expect(printable('\u2066isolated\u2069')).toBe('isolated');
+    expect(printable('\u061cfirst\u2028next\u2029\u200f')).toBe('firstnext');
   });
 
   it('keeps ordinary text, including non-ASCII, untouched', () => {
