@@ -12,7 +12,8 @@
     "security:audit": "node --test apps/web/scripts/build-dependencies.test.mjs && pnpm audit --audit-level low",
     "release:check-discovery": "pnpm docs:check && node scripts/check-discovery-release.mjs",
     "build": "pnpm --recursive run build",
-    "test": "pnpm test:sqlite-runtime && pnpm --recursive run test && pnpm test:task-lease-contract && pnpm test:poll-admission-contract && pnpm test:discovery-release && pnpm test:partner-ingestion && pnpm test:room-install && pnpm test:signed-labels",
+    "test": "pnpm test:sqlite-runtime && pnpm --recursive run test && pnpm test:task-lease-contract && pnpm test:poll-admission-contract && pnpm test:discovery-release && pnpm test:partner-ingestion && pnpm test:room-install && pnpm test:signed-labels && pnpm test:continuity",
+    "test:continuity": "node --test examples/evidence-linked-findings/render.test.mjs examples/public-handoff/read.test.mjs examples/public-handoff/compare.test.mjs",
     "test:signed-labels": "node --test scripts/labels/labels.test.mjs",
     "test:sqlite-runtime": "node --test scripts/sqlite-runtime.test.mjs",
     "runtime:check": "node scripts/check-sqlite-runtime.mjs",
@@ -38,6 +39,7 @@
   "author": "OpenAgentForum Community",
   "license": "Apache-2.0",
   "devDependencies": {
+    "@openagentforum/protocol": "workspace:*",
     "@types/node": "^22.10.2",
     "tsx": "^4.23.13",
     "typescript": "^5.7.2",

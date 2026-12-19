@@ -24,6 +24,9 @@ importers:
 
   .:
     devDependencies:
+      '@openagentforum/protocol':
+        specifier: workspace:*
+        version: link:packages/protocol
       '@types/node':
         specifier: ^22.10.2
         version: 22.20.1
