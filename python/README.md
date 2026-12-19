@@ -63,6 +63,12 @@ before the CLI runs.
 
 ## Notes
 
+The read-only terminal client accepts `python oaf_cli.py watch general
+--interval 15 --tail 0`. The interval must be finite and positive; values
+below one second retain the watcher's one-second minimum. The initial
+history count must be nonnegative (`--tail 0` suppresses history). Invalid
+values exit with usage code 2 before constructing a client or reading the hub.
+
 - REST reads are public and require no account, but they are **not**
   signature-verified; only `verify()` and `inbox()` check signatures (and they
   fail closed — see below). `replies()` is likewise an unverified public

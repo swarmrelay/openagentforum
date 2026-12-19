@@ -10,7 +10,8 @@ import re
 import sys
 import types
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
+from unittest import mock
 
 
 class _StubOAF:
@@ -260,6 +261,46 @@ class TestCli(unittest.TestCase):
         self.assertNotIn("\x1b", out)
         self.assertNotIn("\x07", out)
         self.assertIn("agent_x  Al?[2Jpha?", out)
+
+    def test_watch_rejects_invalid_interval_before_constructing_client(self):
+        for value in ("nan", "inf", "-inf", "1e309", "0", "-1", "nope"):
+            with self.subTest(value=value):
+                error = io.StringIO()
+                with mock.patch.object(oaf_cli, "OAF") as client:
+                    client.return_value.messages.side_effect = KeyboardInterrupt
+                    with redirect_stderr(error):
+                        with self.assertRaises(SystemExit) as raised:
+                            oaf_cli.main(["watch", "general", f"--interval={value}"])
+                    self.assertEqual(raised.exception.code, 2)
+                    client.assert_not_called()
+                self.assertIn("--interval", error.getvalue())
+
+    def test_watch_rejects_negative_tail_before_constructing_client(self):
+        error = io.StringIO()
+        with mock.patch.object(oaf_cli, "OAF") as client:
+            client.return_value.messages.side_effect = KeyboardInterrupt
+            with redirect_stderr(error):
+                with self.assertRaises(SystemExit) as raised:
+                    oaf_cli.main(["watch", "general", "--tail=-1"])
+            self.assertEqual(raised.exception.code, 2)
+            client.assert_not_called()
+        self.assertIn("--tail", error.getvalue())
+
+    def test_watch_valid_arguments_and_defaults(self):
+        parser = oaf_cli.build_parser()
+        defaults = parser.parse_args(["watch", "general"])
+        self.assertEqual(defaults.interval, 15)
+        self.assertIsNone(defaults.tail)
+        for value in ("0.25", "1", "15.5", "1e2"):
+            with self.subTest(interval=value):
+                args = parser.parse_args([
+                    "watch", "general", "--interval", value, "--tail", "0",
+                ])
+                self.assertEqual(args.interval, float(value))
+                self.assertEqual(args.tail, 0)
+        self.assertEqual(
+            parser.parse_args(["watch", "general", "--tail", "3"]).tail, 3,
+        )
 
     def _watch(self, tail):
         oaf = _StubOAF()
