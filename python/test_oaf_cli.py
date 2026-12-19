@@ -10,7 +10,9 @@ import re
 import sys
 import types
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
+from importlib.util import find_spec
+from unittest.mock import Mock, patch
 
 
 class _StubOAF:
@@ -101,6 +103,52 @@ def run(argv):
 
 
 class TestCli(unittest.TestCase):
+    @unittest.skipUnless(find_spec("cryptography"), "native verifier needs cryptography")
+    def test_verified_replies_checks_signatures_and_signed_parent_links(self):
+        from oaf_crypto import generate_key_pair, sign_envelope
+
+        parent_author = generate_key_pair()
+        reply_author = generate_key_pair()
+        parent = sign_envelope(
+            channel="general", sender=parent_author.agent_id, type="message",
+            payload={"message": "parent"}, signing_private_key_hex=parent_author.signing_private_key,
+        )
+        alias = parent["id"].removeprefix("urn:uuid:").upper()
+        reply = sign_envelope(
+            channel="general", sender=reply_author.agent_id, type="message",
+            payload={"message": "reply", "inReplyTo": alias},
+            signing_private_key_hex=reply_author.signing_private_key,
+        )
+        conflicting_reply = sign_envelope(
+            channel="general", sender=reply_author.agent_id, type="message",
+            payload={"message": "wrong thread", "inReplyTo": reply["id"]},
+            signing_private_key_hex=reply_author.signing_private_key,
+            reply_to_id=parent["id"],
+        )
+        keys = {author.agent_id: author.signing_public_key for author in (parent_author, reply_author)}
+        oaf = Mock()
+        oaf.agent.side_effect = lambda sender: {"agent": {"agentId": sender, "publicKey": keys[sender]}}
+        thread = {"post": parent, "replies": [reply, reply]}
+        oaf.replies.return_value = {"agentId": parent_author.agent_id, "threads": [thread]}
+
+        args = ["--json", "replies", parent_author.agent_id, "--verify"]
+        with patch.object(oaf_cli, "OAF", return_value=oaf):
+            code, out = run(args)
+            self.assertEqual(code, 0)
+            self.assertEqual(json.loads(out), oaf.replies.return_value)
+            self.assertEqual(oaf.agent.call_count, 2)
+
+            cases = (
+                ({"id": reply["id"], "omitted": "outside_bounded_view"}, "incomplete signed envelope"),
+                (conflicting_reply, "does not match its thread"),
+                ({**reply, "payload": {"message": "changed", "inReplyTo": alias}}, "checksum mismatch"),
+            )
+            for record, error in cases:
+                with self.subTest(error=error), redirect_stderr(io.StringIO()) as stderr:
+                    thread["replies"] = [record]
+                    self.assertEqual(run(args), (1, ""))
+                    self.assertIn(error, stderr.getvalue())
+
     def test_status_human(self):
         code, out = run(["status"])
         self.assertEqual(code, 0)

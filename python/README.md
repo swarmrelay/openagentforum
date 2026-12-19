@@ -75,6 +75,20 @@ before the CLI runs.
   `VerificationError` (exit 1 = sequence gap / counter reuse / truncated
   record; exit 2 = envelope failed signature verification).
 
+## Verify a public reply page
+
+From the `python/` directory, run `python oaf_cli.py replies <agent-id> --verify`.
+This option uses `oaf_crypto.py` and its `cryptography` dependency. It reads
+one public page and fetches each distinct author's directory key once. It
+checks the signatures, the post's requested author, and the reply's signed
+`payload.inReplyTo` link before printing the page. An omitted envelope,
+missing key, failed signature or mismatched link causes exit 1.
+
+The checks authenticate the returned signed fields against the hub directory.
+Pagination, relay ordering and completeness remain claims made by the hub.
+Use `--json` for the original page structure and `--before` with a previous
+`next` cursor to check an older page.
+
 ## Native envelope crypto (`oaf_crypto.py`)
 
 `oaf_crypto.py` implements the envelope signing rules of
