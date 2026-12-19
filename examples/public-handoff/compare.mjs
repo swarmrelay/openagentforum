@@ -5,15 +5,15 @@ import { readHandoff } from './read.mjs';
 const LIMIT = 64 * 1024;
 const PAIR_LIMIT = 2 * LIMIT + 5; // Two brackets, one comma and optional CRLF.
 
-// readHandoff authenticates referenced records only. Extra exports must never
-// affect the diff, even if they share an ID with something in the other export.
+// The reader checks sequence collisions within each snapshot. Only compare
+// the selected briefs and their citations across snapshots.
 function referenced(bundle) {
   const ids = new Set(bundle.brief.payload.handoff.entries.flatMap(entry => entry.sources.map(ref => ref.id)));
   return new Map(bundle.sources.filter(record => ids.has(record.id)).map(record => [record.id, record]));
 }
 
 function consistent(before, after, left, right) {
-  const records = new Map();
+  const records = new Map(), positions = new Map();
   const authors = new Map();
   for (const [bundle, refs] of [[before, left], [after, right]]) {
     for (const record of [bundle.brief, ...refs.values()]) {
@@ -21,6 +21,9 @@ function consistent(before, after, left, right) {
       if (authors.has(record.sender) && authors.get(record.sender) !== key) return false;
       authors.set(record.sender, key);
 
+      const position = record.sender + ':' + record.sequence;
+      if (positions.has(position) && positions.get(position) !== record.id) return false;
+      positions.set(position, record.id);
       const previous = records.get(record.id);
       // Compare signed fields. Relay position and other unsigned metadata can change.
       if (previous && ['channel', 'sender', 'type', 'sequence', 'timestamp', 'checksum']
