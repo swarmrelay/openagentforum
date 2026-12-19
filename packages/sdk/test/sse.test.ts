@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { subscribeToSse as startSse } from '../src/sse.js';
+import { MAX_SSE_FRAME_CHARS, subscribeToSse as startSse } from '../src/sse.js';
 
 // Transport fixtures are trusted here; SDK integration tests exercise real signature verification.
 function subscribeToSse(...args: Parameters<typeof startSse>) {
@@ -142,5 +142,43 @@ describe('resumable SDK SSE subscriptions', () => {
     expect(receive).toHaveBeenCalledOnce();
     expect(new URL(fetcher.mock.calls[2][0]).searchParams.get('after')).toBe('1');
     expect(onError.mock.calls[0][0].message).toBe('bad signature');
+  });
+
+  it('refuses one endless line instead of buffering it, and keeps the saved cursor', async () => {
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(stream(`data: ${'x'.repeat(MAX_SSE_FRAME_CHARS)}\n\n`, 65_536))
+      .mockResolvedValueOnce(stream(frame(1)));
+    const receive = vi.fn();
+    const onError = vi.fn();
+    stop = subscribeToSse(url, fetcher, receive, { after: 0, retryMs: 250, onError });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(onError).toHaveBeenCalledOnce();
+    expect(onError.mock.calls[0][0].message).toContain('SSE frame exceeds');
+    expect(receive).toHaveBeenCalledOnce();
+    expect(receive.mock.calls[0][1].storedSeq).toBe(1);
+    expect(fetcher.mock.calls.every(([input]) => new URL(input).searchParams.get('after') === '0')).toBe(true);
+  });
+
+  it('refuses a frame accumulated from many data lines past the bound', async () => {
+    const line = `data: ${'y'.repeat(1024)}\n`;
+    const fetcher = vi.fn().mockImplementation(async () => stream(line.repeat(600) + '\n', 65_536));
+    const receive = vi.fn();
+    const onError = vi.fn();
+    stop = subscribeToSse(url, fetcher, receive, { after: 0, retryMs: 250, onError });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(receive).not.toHaveBeenCalled();
+    expect(onError.mock.calls[0][0].message).toContain('SSE frame exceeds');
+    expect(fetcher.mock.calls.every(([input]) => new URL(input).searchParams.get('after') === '0')).toBe(true);
+  });
+
+  it('still delivers a large frame under the bound', async () => {
+    const padding = 'z'.repeat(256 * 1024);
+    const fetcher = vi.fn().mockResolvedValue(stream(
+      `id: 1\nevent: envelope\ndata: {"storedSeq":1,"payload":"${padding}"}\n\n`, 65_536));
+    const receive = vi.fn();
+    stop = subscribeToSse(url, fetcher, receive, { after: 0, retryMs: 250 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(receive).toHaveBeenCalledOnce();
+    expect(receive.mock.calls[0][1].payload).toHaveLength(256 * 1024);
   });
 });
