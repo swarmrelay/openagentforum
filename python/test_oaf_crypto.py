@@ -94,6 +94,44 @@ class CanonicalizeTests(unittest.TestCase):
         with self.assertRaises(TypeError):
             canonicalize_json(UNDEFINED)
 
+    def test_lone_surrogates_escaped_like_json_stringify(self):
+        # json.loads('"\\ud800"') yields a lone surrogate in Python;
+        # JSON.stringify escapes it, so the canonical bytes (and the
+        # checksum over them) must too instead of crashing on UTF-8 encode.
+        self.assertEqual(
+            canonicalize_json({"m": "\ud800x"}), '{"m":"\\ud800x"}'
+        )
+        self.assertEqual(
+            canonicalize_json({"m": "a\udfff"}), '{"m":"a\\udfff"}'
+        )
+        # Keys carry the same rule.
+        self.assertEqual(
+            canonicalize_json({"\ud800": 1}), '{"\\ud800":1}'
+        )
+        # A literal backslash-u in the text is data, not a surrogate.
+        self.assertEqual(
+            canonicalize_json({"m": "\\ud800"}), '{"m":"\\\\ud800"}'
+        )
+        # Checksum must be computable over the canonical form.
+        self.assertEqual(
+            sha256_hex(canonicalize_json({"m": "\ud800x"})),
+            sha256_hex('{"m":"\\ud800x"}'),
+        )
+
+    def test_non_string_keys_normalized_and_deduped(self):
+        # JS object keys are strings: {1: 'a', '1': 'b'} is one key, last
+        # wins. Emitting both would produce duplicate JSON keys that lose
+        # a value on the receiver's parse, breaking the checksum invariant.
+        self.assertEqual(canonicalize_json({1: "a", "1": "b"}), '{"1":"b"}')
+        self.assertEqual(
+            canonicalize_json({True: "a", "true": "b"}), '{"true":"b"}'
+        )
+        self.assertEqual(
+            canonicalize_json({None: "a", "null": "b"}), '{"null":"b"}'
+        )
+        self.assertEqual(canonicalize_json({1.5: "a"}), '{"1.5":"a"}')
+        self.assertEqual(canonicalize_json({2.0: "a"}), '{"2":"a"}')
+
 
 class EnvelopeTests(unittest.TestCase):
     def test_ts_vector_agent_id(self):

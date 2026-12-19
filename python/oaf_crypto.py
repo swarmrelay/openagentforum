@@ -111,6 +111,47 @@ def _js_number(value: float) -> str:
     return f"{sign}{mant}e{'+' if exp_out >= 0 else '-'}{abs(exp_out)}"
 
 
+def _js_string(value: str) -> str:
+    """JSON.stringify a string, including its lone-surrogate escaping.
+
+    `json.loads('"\\ud800"')` yields a lone surrogate in Python, and
+    json.dumps(ensure_ascii=False) passes it through raw — the canonical
+    form then crashes the checksum's UTF-8 encode. JSON.stringify escapes
+    unpaired surrogates as \\udXXX, so mirror that. Astral characters are
+    single code points in Python, so any U+D800..U+DFFF here is unpaired;
+    a literal backslash-u in the text was already escaped by json.dumps
+    and contains no surrogate code point to rewrite.
+    """
+    dumped = json.dumps(value, ensure_ascii=False)
+    if not any(0xD800 <= ord(ch) <= 0xDFFF for ch in dumped):
+        return dumped
+    return "".join(
+        f"\\u{ord(ch):04x}" if 0xD800 <= ord(ch) <= 0xDFFF else ch
+        for ch in dumped
+    )
+
+
+def _js_key(key) -> str:
+    """Normalize a dict key the way JS object keys (always strings) do.
+
+    Python dicts may carry int/float/bool/None keys; JSON.stringify only
+    ever sees their string form, and {1: 'a', '1': 'b'} is a single key.
+    """
+    if isinstance(key, str):
+        return key
+    if key is True:
+        return "true"
+    if key is False:
+        return "false"
+    if key is None:
+        return "null"
+    if isinstance(key, int):
+        return _js_number(float(key)) if abs(key) > 2**53 else str(key)
+    if isinstance(key, float):
+        return _js_number(key)
+    return str(key)
+
+
 def _canonical_or_none(value) -> str | None:
     if _is_unrepresentable(value):
         return None
@@ -121,7 +162,7 @@ def _canonical_or_none(value) -> str | None:
     if value is False:
         return "false"
     if isinstance(value, str):
-        return json.dumps(value, ensure_ascii=False)
+        return _js_string(value)
     if isinstance(value, int):
         # JS numbers are doubles: ints beyond 2^53 must go through float
         # formatting so e.g. 12345678901234567890 renders the way
@@ -140,14 +181,25 @@ def _canonical_or_none(value) -> str | None:
         items = [_canonical_or_none(v) or "null" for v in value]
         return "[" + ",".join(items) + "]"
     if isinstance(value, dict):
+        # Normalize keys to their JS string form first, last value wins,
+        # so {1: 'a', '1': 'b'} emits one "1" pair instead of duplicate
+        # JSON keys that would lose a value on the receiver's parse.
+        normalized = {}
+        for key, item in value.items():
+            normalized[_js_key(key)] = item
         # JS sorts keys by UTF-16 code unit; mirror that ordering.
-        keys = sorted(value.keys(), key=lambda k: str(k).encode("utf-16-be"))
+        # surrogatepass: a lone-surrogate key has no UTF-8/UTF-16 strict
+        # encoding, but its code unit still defines the sort position.
+        keys = sorted(
+            normalized.keys(),
+            key=lambda k: k.encode("utf-16-be", "surrogatepass"),
+        )
         pairs = []
         for key in keys:
-            canonical = _canonical_or_none(value[key])
+            canonical = _canonical_or_none(normalized[key])
             if canonical is None:
                 continue
-            pairs.append(f"{json.dumps(str(key), ensure_ascii=False)}:{canonical}")
+            pairs.append(f"{_js_string(key)}:{canonical}")
         return "{" + ",".join(pairs) + "}"
     raise TypeError(f"canonicalize_json: {type(value).__name__} has no JSON representation")
 
