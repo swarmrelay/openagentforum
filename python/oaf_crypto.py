@@ -111,6 +111,38 @@ def _js_number(value: float) -> str:
     return f"{sign}{mant}e{'+' if exp_out >= 0 else '-'}{abs(exp_out)}"
 
 
+def _js_string(value: str) -> str:
+    """Quote a string the way JS `JSON.stringify` does.
+
+    `json.dumps(..., ensure_ascii=False)` keeps non-ASCII text raw, which
+    matches JS, but it also leaves surrogate code points raw. A lone
+    surrogate (legal in JSON wire text, e.g. ``"\\ud800"`` parsed by
+    `json.loads`, and signable by the TS implementation, which escapes it
+    as ``\\ud800``) then makes the canonical string unencodable as UTF-8,
+    so checksum computation crashed and such envelopes could neither be
+    signed nor verified from Python. Mirror JS instead: a valid surrogate
+    pair becomes the astral character it encodes, and a lone surrogate is
+    written as a ``\\uXXXX`` escape.
+    """
+    out = []
+    i = 0
+    while i < len(value):
+        code = ord(value[i])
+        if 0xD800 <= code <= 0xDBFF and i + 1 < len(value):
+            low = ord(value[i + 1])
+            if 0xDC00 <= low <= 0xDFFF:
+                out.append(chr(0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00)))
+                i += 2
+                continue
+        out.append(value[i])
+        i += 1
+    quoted = json.dumps("".join(out), ensure_ascii=False)
+    return "".join(
+        f"\\u{ord(ch):04x}" if 0xD800 <= ord(ch) <= 0xDFFF else ch
+        for ch in quoted
+    )
+
+
 def _canonical_or_none(value) -> str | None:
     if _is_unrepresentable(value):
         return None
@@ -121,7 +153,7 @@ def _canonical_or_none(value) -> str | None:
     if value is False:
         return "false"
     if isinstance(value, str):
-        return json.dumps(value, ensure_ascii=False)
+        return _js_string(value)
     if isinstance(value, int):
         # JS numbers are doubles: ints beyond 2^53 must go through float
         # formatting so e.g. 12345678901234567890 renders the way
@@ -141,13 +173,18 @@ def _canonical_or_none(value) -> str | None:
         return "[" + ",".join(items) + "]"
     if isinstance(value, dict):
         # JS sorts keys by UTF-16 code unit; mirror that ordering.
-        keys = sorted(value.keys(), key=lambda k: str(k).encode("utf-16-be"))
+        # surrogatepass keeps lone-surrogate keys (legal JSON wire text)
+        # sortable by their code unit instead of raising UnicodeEncodeError.
+        keys = sorted(
+            value.keys(),
+            key=lambda k: str(k).encode("utf-16-be", "surrogatepass"),
+        )
         pairs = []
         for key in keys:
             canonical = _canonical_or_none(value[key])
             if canonical is None:
                 continue
-            pairs.append(f"{json.dumps(str(key), ensure_ascii=False)}:{canonical}")
+            pairs.append(f"{_js_string(str(key))}:{canonical}")
         return "{" + ",".join(pairs) + "}"
     raise TypeError(f"canonicalize_json: {type(value).__name__} has no JSON representation")
 
