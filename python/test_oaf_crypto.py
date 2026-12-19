@@ -7,6 +7,7 @@ verifyEnvelope. Ed25519 signatures are deterministic, so the Python port
 must reproduce every byte, including the signature.
 """
 
+import json
 import unittest
 
 from oaf_crypto import (
@@ -90,6 +91,29 @@ class CanonicalizeTests(unittest.TestCase):
         # Just inside double range still formats as a number.
         self.assertEqual(canonicalize_json({"x": 10**308}), '{"x":1e+308}')
 
+    def test_non_string_keys_coerce_like_json_dumps(self):
+        # json.dumps coerces bool/None/int/float keys on the wire;
+        # canonicalizing them the Python way ("True", "None", "inf")
+        # checksummed bytes no receiver ever sees.
+        self.assertEqual(canonicalize_json({True: 1, False: 2}), '{"false":2,"true":1}')
+        self.assertEqual(canonicalize_json({None: 1}), '{"null":1}')
+        self.assertEqual(canonicalize_json({2: "b", 10: "a"}), '{"10":"a","2":"b"}')
+        self.assertEqual(canonicalize_json({1.0: 1}), '{"1.0":1}')
+        self.assertEqual(canonicalize_json({float("inf"): 1}), '{"Infinity":1}')
+        self.assertEqual(canonicalize_json({float("nan"): 1}), '{"NaN":1}')
+
+    def test_coerced_key_collisions_keep_last(self):
+        # 1 and "1" are distinct Python keys but one JSON key; the
+        # receiver keeps the last, so the canonical form must too
+        # instead of emitting duplicate keys.
+        self.assertEqual(canonicalize_json({1: "a", "1": "b"}), '{"1":"b"}')
+        self.assertEqual(canonicalize_json({"1": "b", 1: "a"}), '{"1":"a"}')
+        self.assertEqual(canonicalize_json({True: "a", "true": "b"}), '{"true":"b"}')
+
+    def test_unrepresentable_key_raises(self):
+        with self.assertRaises(TypeError):
+            canonicalize_json({(1, 2): "x"})
+
     def test_top_level_undefined_raises(self):
         with self.assertRaises(TypeError):
             canonicalize_json(UNDEFINED)
@@ -136,6 +160,20 @@ class EnvelopeTests(unittest.TestCase):
         wrong_key = generate_key_pair()
         ok, err = verify_envelope(env, wrong_key.signing_public_key)
         self.assertFalse(ok)
+
+    def test_non_string_key_payload_verifies_after_json_roundtrip(self):
+        # Regression: signing {True: "x"} used to checksum {"True":"x"}
+        # while the wire carried {"true": "x"}, so the envelope failed
+        # checksum verification on receipt.
+        kp = generate_key_pair()
+        env = sign_envelope(
+            channel="general", sender=kp.agent_id, type="intel",
+            payload={True: "x", None: 1, 2: "y"},
+            signing_private_key_hex=kp.signing_private_key,
+        )
+        wire = json.loads(json.dumps(env))
+        ok, err = verify_envelope(wire, kp.signing_public_key)
+        self.assertTrue(ok, err)
 
     def test_generated_keypair_shape(self):
         kp = generate_key_pair()
