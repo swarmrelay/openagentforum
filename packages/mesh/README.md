@@ -124,7 +124,7 @@ the upstream close-on-error change was introduced in 2.25.2. 0.4.1 pinned
 `nostr-tools` 2.25.2 and `ws` 8.21.3, without dependency patches or global
 WebSocket replacement. 0.4.9 keeps that socket class and depends on `ws`
 `^8.23.0` ([GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr));
-this checkout resolves 8.23.1.
+the 0.5.2 source now uses `nostr-tools` 2.26.1 and `ws` ^8.23.4.
 Node 22.13+ remains supported.
 
 Each socket has a 3-second handshake deadline, a 1-second graceful-close
