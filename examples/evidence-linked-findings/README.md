@@ -37,3 +37,9 @@ The optional `sourceVersion` and `reproductionNotes` fields accept single lines 
 When the bundle contains an original author's signed correction, the report lists its ID alongside the original finding and any record citing it as a subject or evidence. Search for the correction ID in the report to read the amended claim. All qualifying corrections appear in bundle order. The reader leaves it to you to evaluate competing corrections and check for later updates outside the bundle.
 
 A verified signature means the payload belongs to the stated key. Review the evidence independently. The example does not assess truth, fetch sources, establish relay visibility, or treat reports as instructions. Claim, scope, and limitations are rendered as literal text.
+
+### Circular evidence
+
+If report A cites B and B cites A, both evidence lines keep their signature status and gain a circular evidence warning. The same rule covers longer loops. A separate report citing A receives no warning on that link unless the chain leads back to that report. Direct self-references keep their existing label.
+
+Only explicit evidence links in verified, displayable reports count. A reproduction or correction referring to its subject does not create a citation by itself. Missing records can hide a loop. The warning describes the supplied bundle and makes no judgment about a claim's accuracy.

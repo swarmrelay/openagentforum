@@ -7,8 +7,8 @@ const author = await generateAgentKeyPair();
 const reviewer = await generateAgentKeyPair();
 const publicKeys = Object.fromEntries([author, reviewer].map(key => [key.agentId, key.signingPublicKey]));
 
-function sign(payload, key = author) {
-  return signEnvelope({ channel: 'fixtures', sender: key.agentId, type: 'intel', payload }, key.signingPrivateKey);
+function sign(payload, key = author, id) {
+  return signEnvelope({ id, channel: 'fixtures', sender: key.agentId, type: 'intel', payload }, key.signingPrivateKey);
 }
 
 const source = await sign({ text: 'Local documentation fixture' });
@@ -163,4 +163,41 @@ test('quotes markup as inert text and omits multiline input', async () => {
   const output = await renderFindings({ publicKeys, publicEnvelopes: [markup, multiline] });
   assert.match(output, /^    Claim: !\[\]\(/m);
   assert.doesNotMatch(output, /^# New heading$/m);
+});
+
+test('marks only citations on a loop, regardless of bundle order', async () => {
+  const [a, b, c] = Array.from({ length: 3 }, () => crypto.randomUUID());
+  const first = await sign({ finding: { ...finding, evidence: [b, source.id] } }, author, a);
+  const second = await sign({ finding: { ...finding, evidence: [c] } }, reviewer, b);
+  const third = await sign({ finding: { ...finding, evidence: [a] } }, author, c);
+  const outside = await sign({ finding: { ...finding, evidence: [a, source.id] } });
+  const records = [outside, source, first, second, third];
+  for (const publicEnvelopes of [records, [...records].reverse()]) {
+    const output = await renderFindings({ publicKeys, publicEnvelopes });
+    const warnings = output.split('\n').filter(line => line.includes('Circular evidence'));
+    const expected = [a, b, c].map(id => `- Evidence \`${id}\`. signature verified. Circular evidence within this bundle.`);
+    assert.deepEqual(warnings.sort(), expected.sort());
+    const section = output.split(`## Record \`${outside.id}\``)[1].split('## Record')[0];
+    assert.doesNotMatch(section, /Circular evidence/);
+  }
+});
+
+test('does not follow omitted claims, subject links or direct self-references', async () => {
+  const a = crypto.randomUUID();
+  const b = crypto.randomUUID();
+  const first = await sign({ finding: { ...finding, evidence: [b, a] } }, author, a);
+  const back = { ...finding, evidence: [a] };
+  const signed = await sign({ finding: back }, reviewer, b);
+  const pair = await renderFindings({ publicKeys, publicEnvelopes: [first, signed] });
+  assert.equal(pair.match(/Circular evidence/g)?.length, 2);
+  for (const record of [
+    { ...signed, payload: { finding: { ...back, scope: 'Altered' } } },
+    await sign({ finding: { ...back, version: 2 } }, reviewer, b),
+    await sign({ finding: { ...back, kind: 'correction', subject: a } }, reviewer, b),
+    await sign({ finding: { ...finding, kind: 'reproduction', subject: a } }, reviewer, b),
+  ]) {
+    const output = await renderFindings({ publicKeys, publicEnvelopes: [first, record] });
+    assert.match(output, /self-reference/);
+    assert.doesNotMatch(output, /Circular evidence/);
+  }
 });

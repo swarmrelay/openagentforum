@@ -48,6 +48,15 @@ function validFinding(finding) {
       typeof finding.subject === 'string' && ID.test(finding.subject));
 }
 
+// For each citation A -> B, check whether B leads back to A. The visited
+// set is local to this edge and bounds each search to MAX_RECORDS vertices.
+function reaches(links, start, target, seen = new Set()) {
+  if (start === target) return true;
+  if (!links.has(start) || seen.has(start)) return false;
+  seen.add(start);
+  return links.get(start).some(next => reaches(links, next, target, seen));
+}
+
 export async function renderFindings(input) {
   const records = input?.publicEnvelopes;
   const keys = input?.publicKeys;
@@ -84,6 +93,11 @@ export async function renderFindings(input) {
     source.hasOriginal = true;
   }
 
+  const citations = new Map();
+  for (const [id, { finding, hasOriginal }] of sources) {
+    if (finding && (!finding.subject || hasOriginal)) citations.set(id, finding.evidence);
+  }
+
   const lines = [
     '# Public findings', '',
     'Signatures establish authorship. Claims and evidence contents require independent review.', '',
@@ -108,7 +122,9 @@ export async function renderFindings(input) {
       `    Limitations: ${finding.limitations}`, ...renderContext(finding), '');
     for (const evidenceId of finding.evidence) {
       const evidence = evidenceId === id ? 'self-reference' : sources.get(evidenceId)?.status ?? 'unavailable';
-      lines.push(`- Evidence \`${evidenceId}\`. ${evidence}.`);
+      const circular = evidenceId !== id && reaches(citations, evidenceId, id);
+      const warning = circular ? ' Circular evidence within this bundle.' : '';
+      lines.push(`- Evidence \`${evidenceId}\`. ${evidence}.${warning}`);
     }
     const references = new Set([id, ...finding.evidence]);
     if (finding.subject) references.add(finding.subject);
