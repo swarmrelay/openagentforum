@@ -400,12 +400,21 @@ def cmd_doctor(oaf: OAF, args) -> int:
         record("channels", False, f"channel list unreadable: {exc}")
 
     read_agent_id = getattr(oaf_py, "agent_id", None)
-    local_id = read_agent_id() if callable(read_agent_id) else None
-    if local_id:
-        record("identity", True, f"local identity present ({local_id})")
-    else:
+    try:
+        local_id = read_agent_id() if callable(read_agent_id) else None
+    except Exception as exc:
+        # A corrupt/truncated/unreadable identity file must not crash the
+        # whole report (it would also drop --json output): warn instead.
         record("identity", None,
-               "no local identity yet; reads work, signed ops need a first hello")
+               f"local identity unreadable ({exc}); reads work, "
+               "signed ops need a valid identity file")
+        local_id = None
+    else:
+        if local_id:
+            record("identity", True, f"local identity present ({local_id})")
+        else:
+            record("identity", None,
+                   "no local identity yet; reads work, signed ops need a first hello")
 
     npx = shutil.which("npx")
     if npx:

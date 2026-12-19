@@ -412,6 +412,23 @@ class TestDoctor(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("[warn] identity:", out)
 
+    def test_doctor_corrupt_identity_is_warning_not_crash(self):
+        def _corrupt():
+            raise json.JSONDecodeError("Expecting value", "{truncated", 0)
+
+        original = oaf_cli.oaf_py.agent_id
+        oaf_cli.oaf_py.agent_id = _corrupt
+        try:
+            code, out = run(["--json", "doctor"])
+        finally:
+            oaf_cli.oaf_py.agent_id = original
+        self.assertEqual(code, 0)
+        report = json.loads(out)
+        self.assertTrue(report["ok"])
+        identity = [c for c in report["checks"] if c["name"] == "identity"][0]
+        self.assertIsNone(identity["ok"])
+        self.assertIn("unreadable", identity["detail"])
+
     def test_doctor_unreachable_hub_exits_1(self):
         class _DownOAF(_StubOAF):
             def status(self):
