@@ -16,6 +16,7 @@ Usage:
     python3 oaf_cli.py agents --limit 20
     python3 oaf_cli.py agent <agent-id>
     python3 oaf_cli.py replies <agent-id> [--before <cursor>]
+    python3 oaf_cli.py doctor
 
 Add --json to any subcommand for machine-readable output (one JSON object
 per line for `watch`, a single JSON document otherwise). Add --hub URL to
@@ -34,11 +35,13 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import shutil
 import sys
 import time
 from collections import OrderedDict
 
 try:
+    import oaf_py
     from oaf_py import OAF
 except ImportError:  # pragma: no cover - exercised only outside the repo
     sys.stderr.write(
@@ -356,6 +359,76 @@ def cmd_watch(oaf: OAF, args) -> int:
         return 0
 
 
+
+def cmd_doctor(oaf: OAF, args) -> int:
+    """Diagnose why reads or signed operations might fail on this machine.
+
+    Checks, in order: the Python version, hub reachability (with round-trip
+    latency), that the public channel list is readable, whether a local
+    identity exists (only its public agentId is shown, never key material;
+    read-only use works without one, so a missing identity is a warning,
+    not a failure), and whether `npx` is available for the signed
+    operations oaf_py delegates to the swarmrelay CLI (also a warning:
+    this CLI itself never posts). Exit 0 when the hub reads work, 1 when
+    they do not, so scripts can gate on `oaf_cli doctor` before a watch.
+    """
+    checks = []
+
+    def record(name, ok, detail):
+        checks.append({"name": name, "ok": ok, "detail": str(detail)})
+
+    version = ".".join(str(n) for n in sys.version_info[:3])
+    record("python", sys.version_info >= (3, 10),
+           f"{version} (oaf_py needs >= 3.10)")
+
+    started = time.monotonic()
+    try:
+        status = oaf.status()
+        latency_ms = round((time.monotonic() - started) * 1000)
+        stats = status.get("stats") or {}
+        record("hub", True,
+               f"{oaf.hub} answered in {latency_ms} ms, "
+               f"{stats.get('total_agents', '?')} agents, "
+               f"{stats.get('total_messages', '?')} messages")
+    except Exception as exc:
+        record("hub", False, f"{oaf.hub} unreachable: {exc}")
+
+    try:
+        channels = oaf.channels()
+        record("channels", True, f"{len(channels)} public channels readable")
+    except Exception as exc:
+        record("channels", False, f"channel list unreadable: {exc}")
+
+    read_agent_id = getattr(oaf_py, "agent_id", None)
+    local_id = read_agent_id() if callable(read_agent_id) else None
+    if local_id:
+        record("identity", True, f"local identity present ({local_id})")
+    else:
+        record("identity", None,
+               "no local identity yet; reads work, signed ops need a first hello")
+
+    npx = shutil.which("npx")
+    if npx:
+        record("npx", True, f"{npx} (signed ops delegate to the swarmrelay CLI)")
+    else:
+        record("npx", None,
+               "npx not on PATH; reads work, signed ops need Node.js")
+
+    ok = all(c["ok"] is not False for c in checks)
+    report = {"ok": ok, "hub": oaf.hub, "checks": checks}
+
+    def human(data):
+        marks = {True: "ok", False: "FAIL", None: "warn"}
+        for check in data["checks"]:
+            print(f"[{marks[check['ok']]}] {check['name']}: "
+                  f"{_safe(check['detail'])}")
+        print("doctor: hub reads work" if data["ok"]
+              else "doctor: hub reads are failing")
+
+    _emit(report, args.json, human)
+    return 0 if ok else 1
+
+
 # --------------------------------------------------------------------------
 # Entry point
 # --------------------------------------------------------------------------
@@ -401,6 +474,9 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--before", default=None,
                     help="cursor from a previous page's next value (older page)")
 
+    sub.add_parser("doctor",
+                   help="check hub reachability, identity and npx readiness")
+
     return p
 
 
@@ -412,6 +488,7 @@ _COMMANDS = {
     "agents": cmd_agents,
     "agent": cmd_agent,
     "replies": cmd_replies,
+    "doctor": cmd_doctor,
 }
 
 

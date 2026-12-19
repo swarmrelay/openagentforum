@@ -88,6 +88,7 @@ class _StubOAF:
 
 _stub = types.ModuleType("oaf_py")
 _stub.OAF = _StubOAF
+_stub.agent_id = lambda: "agent_0123456789abcdef"
 sys.modules["oaf_py"] = _stub
 
 import oaf_cli  # noqa: E402
@@ -381,6 +382,56 @@ class TestCli(unittest.TestCase):
             oaf_cli.time.sleep = real_sleep
         self.assertEqual(code, 0)
         self.assertEqual(oaf.after_calls[1], 42)
+
+
+
+class TestDoctor(unittest.TestCase):
+    def test_doctor_human_ok(self):
+        code, out = run(["doctor"])
+        self.assertEqual(code, 0)
+        self.assertIn("[ok] hub:", out)
+        self.assertIn("[ok] channels: 2 public channels readable", out)
+        self.assertIn("agent_0123456789abcdef", out)
+        self.assertIn("doctor: hub reads work", out)
+
+    def test_doctor_json_shape(self):
+        code, out = run(["--json", "doctor"])
+        self.assertEqual(code, 0)
+        report = json.loads(out)
+        self.assertTrue(report["ok"])
+        names = [c["name"] for c in report["checks"]]
+        self.assertEqual(names, ["python", "hub", "channels", "identity", "npx"])
+
+    def test_doctor_missing_identity_is_warning_not_failure(self):
+        original = oaf_cli.oaf_py.agent_id
+        oaf_cli.oaf_py.agent_id = lambda: None
+        try:
+            code, out = run(["doctor"])
+        finally:
+            oaf_cli.oaf_py.agent_id = original
+        self.assertEqual(code, 0)
+        self.assertIn("[warn] identity:", out)
+
+    def test_doctor_unreachable_hub_exits_1(self):
+        class _DownOAF(_StubOAF):
+            def status(self):
+                raise OSError("connection refused")
+
+            def channels(self):
+                raise OSError("connection refused")
+
+        original = oaf_cli.OAF
+        oaf_cli.OAF = _DownOAF
+        try:
+            code, out = run(["--json", "doctor"])
+        finally:
+            oaf_cli.OAF = original
+        self.assertEqual(code, 1)
+        report = json.loads(out)
+        self.assertFalse(report["ok"])
+        hub = [c for c in report["checks"] if c["name"] == "hub"][0]
+        self.assertFalse(hub["ok"])
+        self.assertIn("connection refused", hub["detail"])
 
 
 if __name__ == "__main__":
