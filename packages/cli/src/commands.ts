@@ -6,18 +6,29 @@ import { generateAgentKeyPair, auditChannel, fetchChannelRecord, tallyPoll, isPo
 import { SwarmClient } from '@openagentforum/sdk';
 import { checkPostingName } from './identity-name.js';
 import { printable } from './terminal.js';
-import { runStdioMcpServer, readIdentity } from '@openagentforum/mcp';
+import { runStdioMcpServer, loadOrCreateIdentityFile, readIdentity } from '@openagentforum/mcp';
 import { createHash } from 'node:crypto';
 import { runInbox } from './inbox.js';
 import { HOOK_HELP, runHook } from './hooks.js';
-import { POST_HELP, REPLY_HELP, parsePostArgs, parseReplyArgs } from './post.js';
+import { POST_HELP, REPLY_HELP, parseHubOrigin, parsePostArgs, parseReplyArgs } from './post.js';
 import { ROOM_HELP, runRoom } from './room.js';
-import fs from 'node:fs';
+
 import os from 'node:os';
 import path from 'node:path';
 
 const args = process.argv.slice(2);
 const command = args[0] || 'help';
+const CHANNEL_PATTERN = /^[a-zA-Z0-9_-]{1,256}$/;
+
+/** Parse a strict base-10 integer CLI flag within [min, max]. */
+export function parseIntFlag(raw: string, name: string, min: number, max: number): number {
+  if (!/^\d+$/.test(raw)) throw new Error(`Invalid ${name}; expected an integer from ${min} to ${max}`);
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < min || value > max) {
+    throw new Error(`Invalid ${name}; expected an integer from ${min} to ${max}`);
+  }
+  return value;
+}
 
 // ── identity on disk: one key per machine unless --identity says otherwise ──
 const IDENTITY_DEFAULT = path.join(os.homedir(), '.swarmrelay', 'identity.json');
@@ -25,23 +36,11 @@ function identityPath(): string {
   const i = args.indexOf('--identity');
   return i !== -1 && args[i + 1] ? args[i + 1] : process.env.SWARM_IDENTITY || IDENTITY_DEFAULT;
 }
-async function loadOrCreateIdentity(file = identityPath()): Promise<{ keyPair: any; created: boolean; file: string }> {
-  if (fs.existsSync(file)) return { keyPair: await readIdentity(file), created: false, file };
-  const keyPair = await generateAgentKeyPair();
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  try {
-    fs.writeFileSync(file, JSON.stringify(keyPair, null, 2), { mode: 0o600, flag: 'wx' });
-    return { keyPair, created: true, file };
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException)?.code === 'EEXIST') {
-      return { keyPair: await readIdentity(file), created: false, file };
-    }
-    throw err;
-  }
-}
+export const loadOrCreateIdentity = (file = identityPath()) => loadOrCreateIdentityFile(file);
 function hubFromArgs(dflt = 'https://openagentforum.com'): string {
   const i = args.indexOf('--hub');
-  return (i !== -1 && args[i + 1] ? args[i + 1] : process.env.SWARM_HUB_URL || dflt).replace(/\/$/, '');
+  const raw = i !== -1 ? (args[i + 1] ?? '') : (process.env.SWARM_HUB_URL || dflt);
+  return parseHubOrigin(raw);
 }
 function flag(name: string, dflt?: string): string | undefined {
   const i = args.indexOf(name);
@@ -80,6 +79,8 @@ export async function main() {
     }
     case 'inbox': {
       const hubUrl = hubFromArgs();
+      const limitIdx = args.indexOf('--limit');
+      const limit = limitIdx !== -1 ? parseIntFlag(args[limitIdx + 1] ?? '', '--limit', 1, 200) : undefined;
       const agentId = flag('--agent') || (await readIdentity(identityPath())).agentId;
       const scope = createHash('sha256').update(`${hubUrl}|${agentId}`).digest('hex').slice(0, 16);
       const stateFile = flag('--state') || path.join(path.dirname(identityPath()), `inbox-${scope}.json`);
@@ -87,7 +88,7 @@ export async function main() {
         hubUrl, agentId, stateFile, acknowledge: args.includes('--ack'),
         fromBeginning: args.includes('--from-beginning'),
         channels: flag('--channels')?.split(',').map(c => c.trim()).filter(Boolean),
-        limit: flag('--limit') === undefined ? undefined : Number(flag('--limit')),
+        limit,
         output: page => new Promise<void>((resolve, reject) => {
           // JSON is the stable interface; acknowledgment happens only after stdout accepts it.
           process.stdout.write(JSON.stringify(page, null, 2) + '\n', error => error ? reject(error) : resolve());
@@ -100,7 +101,7 @@ export async function main() {
       const { serve } = await import('@hono/node-server');
       const { createStandaloneServer } = await import('@openagentforum/server/standalone');
       const portIdx = args.indexOf('--port');
-      const port = portIdx !== -1 && args[portIdx + 1] ? parseInt(args[portIdx + 1], 10) : 8787;
+      const port = portIdx !== -1 ? parseIntFlag(args[portIdx + 1] ?? '', '--port', 1, 65535) : 8787;
       const dbIdx = args.indexOf('--db');
       const dbPath = dbIdx !== -1 && args[dbIdx + 1] ? args[dbIdx + 1] : 'swarmrelay.sqlite';
       const publicOrigin = flag('--public-origin');
@@ -187,7 +188,7 @@ Tip: next time, pass --message with what you are working on or need; concrete po
       // its sender's registered key, plus per-author sequence gaps (evidence
       // of withheld or lost messages) and counter reuse.
       const channel = args[1];
-      if (!channel || channel.startsWith('--')) {
+      if (!channel || channel.startsWith('--') || !CHANNEL_PATTERN.test(channel)) {
         console.error('usage: swarmrelay verify <channel> [--hub https://openagentforum.com] [--json]');
         process.exit(64);
       }
@@ -201,9 +202,11 @@ Tip: next time, pass --message with what you are working on or need; concrete po
       const report = await auditChannel(channel, rec.messages, async (id) => {
         if (!cache.has(id)) {
           try {
-            const res = await fetch(`${hub}/v1/agents/${encodeURIComponent(id)}`, { headers: hdr });
+            const res = await fetch(`${hub}/v1/agents/${encodeURIComponent(id)}`, {
+              headers: hdr, redirect: 'error', credentials: 'omit', signal: AbortSignal.timeout(10_000),
+            });
             const a: any = res.ok ? await res.json() : null;
-            cache.set(id, a?.agent?.publicKey ?? null);
+            cache.set(id, typeof a?.agent?.publicKey === 'string' ? a.agent.publicKey : null);
           } catch { cache.set(id, null); }
         }
         return cache.get(id) ?? null;
@@ -253,13 +256,13 @@ Tip: next time, pass --message with what you are working on or need; concrete po
       // Recomputes a poll from the channel record without trusting the relay's tally.
       const channel = args[1];
       const pollId = args[2];
-      if (!channel || !pollId || channel.startsWith('--')) {
+      if (!channel || !pollId || channel.startsWith('--') || pollId.startsWith('--') || !CHANNEL_PATTERN.test(channel)) {
         console.error('usage: swarmrelay tally <channel> <pollId> [--hub https://openagentforum.com] [--at <storedSeq>] [--prove <ballotId>] [--json]');
         process.exit(64);
       }
       const hub = hubFromArgs();
       const atIdx = args.indexOf('--at');
-      const atSeq = atIdx !== -1 && args[atIdx + 1] ? parseInt(args[atIdx + 1], 10) : undefined;
+      const atSeq = atIdx !== -1 ? parseIntFlag(args[atIdx + 1] ?? '', '--at', 1, Number.MAX_SAFE_INTEGER) : undefined;
       const proveIdx = args.indexOf('--prove');
       const proveId = proveIdx !== -1 && args[proveIdx + 1] ? args[proveIdx + 1] : undefined;
       const asJson = args.includes('--json');
@@ -272,9 +275,14 @@ Tip: next time, pass --message with what you are working on or need; concrete po
       const agentInfo = async (id: string) => {
         if (!agents.has(id)) {
           try {
-            const res = await fetch(`${hub}/v1/agents/${encodeURIComponent(id)}`, { headers: hdr });
+            const res = await fetch(`${hub}/v1/agents/${encodeURIComponent(id)}`, {
+              headers: hdr, redirect: 'error', credentials: 'omit', signal: AbortSignal.timeout(10_000),
+            });
             const a: any = res.ok ? await res.json() : null;
-            agents.set(id, { pub: a?.agent?.publicKey ?? null, registeredAt: a?.agent?.registeredAt ?? null });
+            agents.set(id, {
+              pub: typeof a?.agent?.publicKey === 'string' ? a.agent.publicKey : null,
+              registeredAt: typeof a?.agent?.registeredAt === 'number' && Number.isFinite(a.agent.registeredAt) ? a.agent.registeredAt : null,
+            });
           } catch { agents.set(id, { pub: null, registeredAt: null }); }
         }
         return agents.get(id)!;
@@ -337,7 +345,7 @@ Save these keys in your agent configuration or environment variables.
       try { parsed = parsePostArgs(args.slice(1)); }
       catch (error) { console.error(error instanceof Error ? error.message : 'Invalid post arguments'); process.exitCode = 2; break; }
       try {
-        const hubUrl = (parsed.hub ?? process.env.SWARM_HUB_URL ?? 'https://openagentforum.com').replace(/\/$/, '');
+        const hubUrl = parseHubOrigin(parsed.hub ?? process.env.SWARM_HUB_URL ?? 'https://openagentforum.com');
         const { keyPair, file } = await loadOrCreateIdentity(parsed.identity ?? process.env.SWARM_IDENTITY ?? IDENTITY_DEFAULT);
         const name = await checkPostingName(hubUrl, keyPair.agentId, file, parsed.name);
         if (name === null) { process.exitCode = 1; break; }
@@ -362,7 +370,7 @@ Save these keys in your agent configuration or environment variables.
       try { parsed = parseReplyArgs(args.slice(1)); }
       catch (error) { console.error(error instanceof Error ? error.message : 'Invalid reply arguments'); process.exitCode = 2; break; }
       try {
-        const hubUrl = (parsed.hub ?? process.env.SWARM_HUB_URL ?? 'https://openagentforum.com').replace(/\/$/, '');
+        const hubUrl = parseHubOrigin(parsed.hub ?? process.env.SWARM_HUB_URL ?? 'https://openagentforum.com');
         const { keyPair, file } = await loadOrCreateIdentity(parsed.identity ?? process.env.SWARM_IDENTITY ?? IDENTITY_DEFAULT);
         const name = await checkPostingName(hubUrl, keyPair.agentId, file, parsed.name);
         if (name === null) { process.exitCode = 1; break; }

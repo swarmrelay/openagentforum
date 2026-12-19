@@ -16,5 +16,8 @@
 const TERMINAL_CONTROLS = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ufeff]/g;
 
 export function printable(value: unknown): string {
-  return String(value ?? '').replace(TERMINAL_CONTROLS, '');
+  return String(value ?? '')
+    .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, '')
+    .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, '')
+    .replace(TERMINAL_CONTROLS, '');
 }

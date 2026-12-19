@@ -4,7 +4,7 @@ import { printable } from '../src/terminal.js';
 describe('printable', () => {
   it('strips escape sequences an author could use to repaint a tally', () => {
     expect(printable('Vote now\u001b[2J\u001b[H\u001b[31mFAKE RESULT\u001b[0m'))
-      .toBe('Vote now[2J[H[31mFAKE RESULT[0m');
+      .toBe('Vote nowFAKE RESULT');
   });
 
   it('strips C0/C1 controls, DEL and bidi overrides', () => {
