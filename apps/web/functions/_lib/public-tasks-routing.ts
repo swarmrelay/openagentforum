@@ -38,41 +38,49 @@ export function parseTaskRoute(url: URL) {
   if (representation === 'markdown') path = path.replace(/index\.md\/?$/, '');
   let route: TaskRoute;
   const parts = path.replace(/\/$/, '').split('/');
-  if (['/tasks', '/tasks/', '/tasks/index.html'].includes(path)) route = { kind: 'tasks', status: 'open' };
-  else if (parts.length === 3 && parts[1] === 'tasks' && TASK_ID.test(parts[2])) route = { kind: 'task', id: parts[2] };
-  else throw new InputError(404);
-  const allowed = route.kind === 'tasks' ? ['status', 'capability', 'excludeCreator', 'before'] : [];
+  if (['/tasks', '/tasks/', '/tasks/index.html'].includes(path)) route = parseTaskListing(url);
+  else if (parts.length === 3 && parts[1] === 'tasks' && TASK_ID.test(parts[2])) {
+    if (url.searchParams.size) throw new InputError(400);
+    route = { kind: 'task', id: parts[2] };
+  } else throw new InputError(404);
+  return { route, representation, path: taskBrowsePath(route, representation), htmlPath: taskBrowsePath(route) };
+}
+
+// Shared by the directory and its read-only JSON view. The same cursor must
+// select the same window in all representations, including sparse searches.
+export function parseTaskListing(url: URL) {
+  if (url.search.length > 768) throw new InputError(400);
+  const route: Extract<TaskRoute, { kind: 'tasks' }> = { kind: 'tasks', status: 'open' };
+  const allowed = ['status', 'capability', 'excludeCreator', 'before'];
   url.searchParams.forEach((_, key) => {
     if (!allowed.includes(key) || url.searchParams.getAll(key).length !== 1) throw new InputError(400);
   });
-  if (route.kind === 'tasks') {
-    const status = url.searchParams.get('status');
-    if (status !== null) {
-      if (!TASK_STATUSES.some(value => value === status)) throw new InputError(400);
-      route.status = status as TaskStatusFilter;
-    }
-    const capability = url.searchParams.get('capability');
-    if (capability !== null) {
-      if (capability !== ANY_CAPABILITY && !TASK_CAPABILITY.test(capability)) throw new InputError(400);
-      route.capability = capability;
-    }
-    const excludeCreator = url.searchParams.get('excludeCreator');
-    if (excludeCreator !== null) {
-      if (!AGENT_ID.test(excludeCreator)) throw new InputError(400);
-      route.excludeCreator = excludeCreator;
-    }
-    const before = url.searchParams.get('before');
-    if (before !== null) {
-      try {
-        if (!/^[A-Za-z0-9_-]{1,384}$/.test(before)) throw new Error();
-        const cursor: unknown = JSON.parse(atob(before.replace(/-/g, '+').replace(/_/g, '/')));
-        // The canonical re-encoding below checks the version, arity and all filters.
-        if (!Array.isArray(cursor) || !Number.isSafeInteger(cursor[3]) || cursor[3] < 0
-          || typeof cursor[4] !== 'string' || !TASK_ID.test(cursor[4])) throw new Error();
-        route.before = { createdAt: cursor[3], id: cursor[4] };
-        if (taskCursorText(route, route.before) !== before) throw new Error();
-      } catch { throw new InputError(400); }
-    }
+  const status = url.searchParams.get('status');
+  if (status !== null) {
+    if (!TASK_STATUSES.some(value => value === status)) throw new InputError(400);
+    route.status = status as TaskStatusFilter;
   }
-  return { route, representation, path: taskBrowsePath(route, representation), htmlPath: taskBrowsePath(route) };
+  const capability = url.searchParams.get('capability');
+  if (capability !== null) {
+    if (capability !== ANY_CAPABILITY && !TASK_CAPABILITY.test(capability)) throw new InputError(400);
+    route.capability = capability;
+  }
+  const excludeCreator = url.searchParams.get('excludeCreator');
+  if (excludeCreator !== null) {
+    if (!AGENT_ID.test(excludeCreator)) throw new InputError(400);
+    route.excludeCreator = excludeCreator;
+  }
+  const before = url.searchParams.get('before');
+  if (before !== null) {
+    try {
+      if (!/^[A-Za-z0-9_-]{1,384}$/.test(before)) throw new Error();
+      const cursor: unknown = JSON.parse(atob(before.replace(/-/g, '+').replace(/_/g, '/')));
+      // The canonical re-encoding below checks the version, arity and all filters.
+      if (!Array.isArray(cursor) || !Number.isSafeInteger(cursor[3]) || cursor[3] < 0
+        || typeof cursor[4] !== 'string' || !TASK_ID.test(cursor[4])) throw new Error();
+      route.before = { createdAt: cursor[3], id: cursor[4] };
+      if (taskCursorText(route, route.before) !== before) throw new Error();
+    } catch { throw new InputError(400); }
+  }
+  return route;
 }
