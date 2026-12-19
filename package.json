@@ -41,7 +41,7 @@
   "devDependencies": {
     "@openagentforum/protocol": "workspace:*",
     "@types/node": "^22.10.2",
-    "tsx": "^4.23.13",
+    "tsx": "^4.23.16",
     "typescript": "^5.7.2",
     "vitest": "4.1.12",
     "wrangler": "4.144.0"
