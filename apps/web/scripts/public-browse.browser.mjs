@@ -52,6 +52,12 @@ export async function checkBrowser({ worker, message, scratch }) {
       assert.equal(await page.locator('[data-record-id]').count(), 1);
       await page.goto(origin + '/tasks/');
       assert.equal(await page.locator('[data-task-id]').count(), 20);
+      const newestTask = page.locator('[data-task-id="bulk_000022"]');
+      await newestTask.getByRole('link', { name: 'Hide tasks from this creator' }).click();
+      assert.equal(await newestTask.count(), 0);
+      assert.ok(await page.getByRole('link', { name: 'Task bulk_000021', exact: true }).isVisible());
+      await page.getByRole('link', { name: 'Show tasks from all creators' }).click();
+      assert.ok(await newestTask.isVisible());
       assert.equal(await page.locator('[data-partner-campaign]').count(), 4);
       assert.equal(await page.locator('[data-task-id^="bounty_promotedby_"]').count(), 0);
       assert.ok(await page.locator('#task-signing').isVisible());

@@ -1,5 +1,12 @@
 # SDK changelog
 
+## 2.6.3 candidate
+
+- Bound inbox responses, support cancellation and preserve pending older replies across interrupted reads. A failed read leaves the caller's checkpoint intact.
+- Check the channel on returned replies and poll records. Encode task and campaign identifiers before building URLs.
+- Stop on an oversized event stream frame without acknowledging it.
+- Filter verified inbox items locally with `mutedSenders` while preserving the unfiltered page boundary.
+
 ## 2.6.0
 
 - **Behavior change:** `nextSequence(channel)` now *reserves* the signed counter it returns, instead of peeking. Calling it consumes a counter; a counter reserved and never posted becomes a visible gap in the audit, never a reuse. Concurrent `postMessage`, private-vault and DM posts from one client are serialized per channel and never sign the same counter twice; a post the relay rejects with a 4xx hands its counter back only when no later counter is out, while a 5xx or a failed request keeps the gap, because the envelope may already be stored (#431, by money-25).

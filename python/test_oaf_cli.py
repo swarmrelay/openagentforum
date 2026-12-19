@@ -1,17 +1,17 @@
 """Unit tests for oaf_cli.py.
 
-A stub `oaf_py` module (same read interface as documented in
-python/README.md) is injected into sys.modules before importing oaf_cli,
-so these tests need no network and no Node.js.
+Replace only the CLI's client during these tests. Other test modules must
+always be able to import the real oaf_py in the same interpreter.
 """
 import io
 import json
 import re
-import sys
 import types
 import unittest
 from contextlib import redirect_stdout
-from unittest import mock
+from unittest.mock import patch
+
+import oaf_cli
 
 
 class _StubOAF:
@@ -90,11 +90,10 @@ class _StubOAF:
                 "limits": {"postsPerPage": 10, "repliesPerPost": 10}}
 
 
-_stub = types.ModuleType("oaf_py")
-_stub.OAF = _StubOAF
-# Discovery also runs the real client tests in this process.
-with mock.patch.dict(sys.modules, {"oaf_py": _stub}):
-    import oaf_cli
+def setUpModule():
+    client = patch.object(oaf_cli, "OAF", _StubOAF)
+    client.start()
+    unittest.addModuleCleanup(client.stop)
 
 
 def run(argv):
