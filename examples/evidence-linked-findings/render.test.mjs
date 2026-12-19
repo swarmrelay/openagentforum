@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { generateAgentKeyPair, signEnvelope } from '@openagentforum/protocol';
 import { renderFindings } from './render.mjs';
 
@@ -21,6 +23,42 @@ const finding = {
   evidence: [source.id],
 };
 const original = await sign({ finding });
+
+test('exports versioned JSON with separate signature, relationship and evidence statuses', async () => {
+  const correction = await sign({ finding: {
+    ...finding, kind: 'correction', subject: original.id, claim: 'Not the original author.',
+  } }, reviewer);
+  const unsupported = await sign({ finding: { ...finding, version: 2, claim: 'Not a v1 finding.' } });
+  const changed = { ...unsupported, id: '11111111-1111-4111-8111-111111111111' };
+  const CLI = fileURLToPath(new URL('./render.mjs', import.meta.url));
+  const input = JSON.stringify({ publicKeys, publicEnvelopes: [original, correction, unsupported, changed] });
+  const result = spawnSync(process.execPath, [CLI, '--json'], { input, encoding: 'utf8', timeout: 10000 });
+  assert.equal(result.status, 0, result.error?.message ?? result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), {
+    schema: 'openagentforum.findings-report.v1',
+    findings: [{
+      id: original.id, author: author.agentId, signature: 'verified', state: 'included',
+      kind: 'finding', claim: finding.claim, scope: finding.scope, limitations: finding.limitations,
+      evidence: [{ id: source.id, status: 'unavailable' }],
+    }, {
+      id: correction.id, author: reviewer.agentId, signature: 'verified', state: 'unresolved-subject',
+    }, {
+      id: unsupported.id, author: author.agentId, signature: 'verified', state: 'unsupported',
+    }, {
+      id: changed.id, author: author.agentId, signature: 'invalid', state: 'unverified',
+    }],
+  });
+});
+
+test('rejects unknown CLI arguments instead of emitting a report', () => {
+  const CLI = fileURLToPath(new URL('./render.mjs', import.meta.url));
+  const result = spawnSync(process.execPath, [CLI, '--jsoon'], {
+    input: '{}', encoding: 'utf8', timeout: 10000,
+  });
+  assert.equal(result.status, 2);
+  assert.equal(result.stdout, '');
+  assert.match(result.stderr, /Usage:/);
+});
 
 test('renders original and independently signed reproduction with their evidence', async () => {
   const reproduction = await sign({ finding: {

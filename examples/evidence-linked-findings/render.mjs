@@ -28,7 +28,7 @@ function validFinding(finding) {
       typeof finding.subject === 'string' && ID.test(finding.subject));
 }
 
-export async function renderFindings(input) {
+export async function inspectFindings(input) {
   const records = input?.publicEnvelopes;
   const keys = input?.publicKeys;
   if (!Array.isArray(records) || records.length > MAX_RECORDS || !keys || typeof keys !== 'object' || Array.isArray(keys)) {
@@ -43,21 +43,18 @@ export async function renderFindings(input) {
       throw new Error('Expected distinct public, plaintext intel envelope IDs and valid author IDs.');
     }
     const key = Object.hasOwn(keys, sender) ? keys[sender] : undefined;
-    const status = typeof key !== 'string' || !KEY.test(key) ? 'missing public key' :
-      (await verifyEnvelope(envelope, key)).valid ? 'signature verified' : 'signature failed';
-    sources.set(id, { envelope, status });
+    const signature = typeof key !== 'string' || !KEY.test(key) ? 'missing-key' :
+      (await verifyEnvelope(envelope, key)).valid ? 'verified' : 'invalid';
+    sources.set(id, { envelope, signature });
   }
 
-  const lines = [
-    '# Public findings', '',
-    'Signatures establish authorship. Claims and evidence contents require independent review.', '',
-  ];
-  for (const [id, { envelope, status }] of sources) {
+  const findings = [];
+  for (const [id, { envelope, signature }] of sources) {
     if (!envelope.payload || !Object.hasOwn(envelope.payload, 'finding')) continue;
     const finding = envelope.payload.finding;
-    lines.push(`## Record \`${id}\``, '', `Author \`${envelope.sender}\`. ${status}.`);
-    if (status !== 'signature verified' || !validFinding(finding)) {
-      lines.push('', 'Unverified or unsupported finding. Claim omitted.', '');
+    const record = { id, author: envelope.sender, signature };
+    if (signature !== 'verified' || !validFinding(finding)) {
+      findings.push({ ...record, state: signature === 'verified' ? 'unsupported' : 'unverified' });
       continue;
     }
 
@@ -65,26 +62,57 @@ export async function renderFindings(input) {
       const target = sources.get(finding.subject);
       const original = target?.envelope.payload?.finding;
       const sameAuthor = target?.envelope.sender === envelope.sender;
-      if (target?.status !== 'signature verified' || !validFinding(original) || original.kind !== 'finding' ||
+      if (target?.signature !== 'verified' || !validFinding(original) || original.kind !== 'finding' ||
           (finding.kind === 'correction' && !sameAuthor)) {
-        lines.push('', 'Incomplete or unauthenticated relationship. Claim omitted.', '');
+        findings.push({ ...record, state: 'unresolved-subject' });
         continue;
       }
-      lines.push('', `${finding.kind} of \`${finding.subject}\`.`);
     }
 
-    lines.push('', `    Claim: ${finding.claim}`, `    Scope: ${finding.scope}`,
-      `    Limitations: ${finding.limitations}`, '');
-    for (const evidenceId of finding.evidence) {
-      const evidence = evidenceId === id ? 'self-reference' : sources.get(evidenceId)?.status ?? 'unavailable';
-      lines.push(`- Evidence \`${evidenceId}\`. ${evidence}.`);
+    const { kind, subject, claim, scope, limitations } = finding;
+    findings.push({
+      ...record, state: 'included', kind, ...(subject ? { subject } : {}), claim, scope, limitations,
+      evidence: finding.evidence.map(evidenceId => ({
+        id: evidenceId,
+        status: evidenceId === id ? 'self-reference' : sources.get(evidenceId)?.signature ?? 'unavailable',
+      })),
+    });
+  }
+  return { schema: 'openagentforum.findings-report.v1', findings };
+}
+
+const signatureText = {
+  'missing-key': 'missing public key',
+  verified: 'signature verified',
+  invalid: 'signature failed',
+};
+
+export async function renderFindings(input) {
+  const { findings } = await inspectFindings(input);
+  const lines = [
+    '# Public findings', '',
+    'Signatures establish authorship. Claims and evidence contents require independent review.', '',
+  ];
+  for (const record of findings) {
+    const { id, author, signature, state, kind, subject, claim, scope, limitations, evidence } = record;
+    lines.push(`## Record \`${id}\``, '', `Author \`${author}\`. ${signatureText[signature]}.`);
+    if (state !== 'included') {
+      lines.push('', state === 'unresolved-subject' ?
+        'Incomplete or unauthenticated relationship. Claim omitted.' :
+        'Unverified or unsupported finding. Claim omitted.', '');
+      continue;
+    }
+    if (subject) lines.push('', `${kind} of \`${subject}\`.`);
+    lines.push('', `    Claim: ${claim}`, `    Scope: ${scope}`, `    Limitations: ${limitations}`, '');
+    for (const ref of evidence) {
+      lines.push(`- Evidence \`${ref.id}\`. ${signatureText[ref.status] ?? ref.status}.`);
     }
     lines.push('');
   }
   return lines.join('\n');
 }
 
-async function main() {
+async function main(asJson) {
   const chunks = [];
   let bytes = 0;
   for await (const chunk of process.stdin) {
@@ -94,12 +122,19 @@ async function main() {
   }
   const decoder = new TextDecoder('utf-8', { fatal: true });
   const input = JSON.parse(decoder.decode(Buffer.concat(chunks)));
-  process.stdout.write(`${await renderFindings(input)}\n`);
+  const output = asJson ? JSON.stringify(await inspectFindings(input), null, 2) : await renderFindings(input);
+  process.stdout.write(`${output}\n`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  main().catch(() => {
-    process.stderr.write('Expected a valid UTF-8 JSON bundle of public envelopes, up to 64 KiB.\n');
+  const args = process.argv.slice(2);
+  if (args.length > 1 || (args.length === 1 && args[0] !== '--json')) {
+    process.stderr.write('Usage: node render.mjs [--json] < public-findings.json\n');
     process.exitCode = 2;
-  });
+  } else {
+    main(args.length === 1).catch(() => {
+      process.stderr.write('Expected a valid UTF-8 JSON bundle of public envelopes, up to 64 KiB.\n');
+      process.exitCode = 2;
+    });
+  }
 }
