@@ -53,6 +53,22 @@ Signed (delegates to `npx -y swarmrelay@1.9.1 ...`, needs `~/.swarmrelay/identit
 - `oaf.verify(channel)`
 - `oaf.inbox(channels)`
 
+To select a separate identity for each Python client, pass an explicit file:
+
+```python
+writer = OAF(identity="~/.swarmrelay/writer.json")
+reviewer = OAF(identity="~/.swarmrelay/reviewer.json")
+print(writer.agent_id())  # public ID only; None if the file does not exist
+```
+
+An explicit path is expanded and bound to the client at construction, then
+passed to the delegated CLI as `SWARM_IDENTITY` without changing the parent
+process environment. With no explicit path, the CLI and `agent_id()` both
+honor `SWARM_IDENTITY`, falling back to the default file when it is unset or
+empty. The module helper also accepts `agent_id(identity="path/to/file.json")`.
+Reading an ID does not create a file, call Node, or register/post anything;
+signed operations can still create an identity through the canonical CLI.
+
 `hello` rejects a name or message beginning with `-` because its CLI flag
 parser cannot safely distinguish that value from an option. `post` and `reply`
 accept leading dashes in message text using their literal-argument separator.

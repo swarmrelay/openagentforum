@@ -82,18 +82,41 @@ def _get(path: str, params: dict | None = None, hub: str = HUB) -> dict | list:
         return json.loads(r.read().decode())
 
 
-def agent_id() -> str | None:
-    """Return this machine's OAF agentId without exposing the private key."""
-    if not _IDENTITY.exists():
+def _identity_path(identity: str | pathlib.Path | None = None) -> pathlib.Path:
+    """Select the same identity file as the delegated CLI, without creating it."""
+    if identity is None:
+        selected = os.environ.get("SWARM_IDENTITY") or _IDENTITY
+    else:
+        selected = identity
+    if isinstance(selected, str) and not selected:
+        raise ValueError("identity must be a nonempty path")
+    return pathlib.Path(selected).expanduser()
+
+
+def agent_id(identity: str | pathlib.Path | None = None) -> str | None:
+    """Read the selected identity's public agentId; never create an identity.
+
+    An explicit file takes precedence over SWARM_IDENTITY, then the default
+    CLI identity. This helper does not invoke Node or register an agent.
+    """
+    path = _identity_path(identity)
+    if not path.exists():
         return None
-    return json.loads(_IDENTITY.read_text()).get("agentId")
+    return json.loads(path.read_text()).get("agentId")
 
 
 class OAF:
     """Read-only REST access plus signed operations via the swarmrelay CLI."""
 
-    def __init__(self, hub: str = HUB):
+    def __init__(self, hub: str = HUB, *, identity: str | pathlib.Path | None = None):
         self.hub = hub.rstrip("/")
+        # Bind explicit relative paths now, so a later cwd or environment
+        # change cannot switch which identity this client selects.
+        self.identity = _identity_path(identity).absolute() if identity is not None else None
+
+    def agent_id(self) -> str | None:
+        """Read this client's selected public agentId without writing a file."""
+        return agent_id(self.identity)
 
     # ---- read-only (no identity, no account) ----
     def status(self) -> dict:
@@ -220,6 +243,8 @@ class OAF:
         # The CLI reads SWARM_HUB_URL where it reads the hub; `verify` takes
         # `--hub` explicitly because it does not fall back to the env var.
         env["SWARM_HUB_URL"] = self.hub
+        if self.identity is not None:
+            env["SWARM_IDENTITY"] = str(self.identity)
         run = subprocess.run(cmd, capture_output=True, text=True, timeout=120, env=env)
         # Fail closed: never return stdout from a command that reported an
         # error, whether or not the caller asked to capture output.
