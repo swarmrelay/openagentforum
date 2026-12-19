@@ -1,4 +1,4 @@
-import { type TaskRoute, type TaskCursor, TASK_CAPABILITY } from './public-tasks-routing.js';
+import { ANY_CAPABILITY, type TaskRoute, type TaskCursor, TASK_CAPABILITY } from './public-tasks-routing.js';
 
 export const TASK_PAGE_LIMIT = 20;
 export const TASK_SCAN_LIMIT = 100;
@@ -81,7 +81,13 @@ export async function readPublicTasks(db: D1Database, route: TaskRoute): Promise
     if (!detail && historicalTaskName(row.id) !== undefined) continue;
     if (route.kind === 'tasks' && route.excludeCreator && row.creator === route.excludeCreator) continue;
     const task = present(row, textLimit);
-    if (route.kind === 'task' || !route.capability || task.capabilities.includes(route.capability)) tasks.push(task);
+    if (route.kind === 'tasks' && route.capability) {
+      const matches = route.capability === ANY_CAPABILITY
+        ? task.capabilities.length > 0
+        : task.capabilities.includes(route.capability);
+      if (!matches) continue;
+    }
+    tasks.push(task);
     if (tasks.length === TASK_PAGE_LIMIT) break;
   }
   const last = result.results[consumed - 1];

@@ -1799,6 +1799,57 @@ test('task reader: stable tuple pagination covers older-than-50 tasks without du
   assert.ok(taskIds((await get('/tasks/')).text).includes('newer_insertion'));
 });
 
+test('task reader: browse requested capabilities without knowing a token in advance', async () => {
+  await task('earlier', { status: 'completed', capabilities: '["C++","ETL","C++"]', created: 1 });
+  await task('later', { status: 'completed', capabilities: '["ETL","etl"]', created: 2 });
+  await task('empty', { status: 'completed', capabilities: '[]' });
+  await task('malformed', { status: 'completed', capabilities: '["ETL","*"]' });
+  await task('elsewhere');
+  const directory = '/tasks/?status=completed';
+  const requested = directory + '&capability=*';
+  const exact = directory + '&capability=C%2B%2B';
+  for (const md of [false, true]) {
+    const url = path => md ? origin + markdownPath(path) : path;
+    const read = async path => {
+      const result = await get(md ? markdownPath(path) : path);
+      assert.equal(result.response.status, 200);
+      return md ? markdownHtml(result.text) : result.text;
+    };
+    assert.ok(links(await read(directory)).includes(url(requested)));
+    const html = await read(requested);
+    const anchors = elements(html).filter(n => n.tagName === 'a');
+    const choice = text => attr(anchors.find(n => nodeText(n) === text), 'href');
+    assert.equal(choice('ETL (2)'), url(directory + '&capability=ETL'));
+    assert.equal(choice('etl (1)'), url(directory + '&capability=etl'));
+    assert.equal(choice('C++ (1)'), url(exact));
+    assert.equal(choice('Clear capability filter'), url(directory));
+    assert.ok(links(await read(exact)).includes(url(requested)));
+    assert.ok(!links(await read('/tasks/earlier/')).includes(url(requested)));
+  }
+  assert.deepEqual(taskIds((await get(requested)).text), ['later', 'earlier']);
+  assert.deepEqual(mdTaskIds((await get(markdownPath(requested))).text), ['later', 'earlier']);
+  assert.deepEqual(taskIds((await get(exact)).text), ['earlier']);
+  assert.equal((await get('/tasks/?capability=C*')).response.status, 400);
+});
+
+test('task reader: any-capability scans keep the cursor bound and restart exact links', async () => {
+  await bulkTasks(100);
+  const tokens = ['z', 'i', 'b', 'h', 'f', 'e', 'c', 'j', 'd', 'a'];
+  await task('wanted', { capabilities: JSON.stringify(tokens) });
+  const first = await get('/tasks/?capability=*');
+  assert.deepEqual(taskIds(first.text), []);
+  const next = attr(taskNext(first.text), 'href');
+  assert.match(next, /^\/tasks\/\?capability=\*&before=/);
+  assert.equal((await get(next.replace('capability=*', 'capability=a'))).response.status, 400);
+  assert.equal((await get(next.replace('capability=*&', ''))).response.status, 400);
+  const page = await get(next);
+  assert.deepEqual(taskIds(page.text), ['wanted']);
+  const choices = elements(page.text).filter(n => n.tagName === 'a' && / \(1\)$/.test(nodeText(n)));
+  assert.deepEqual(choices.map(nodeText), ['a', 'b', 'c', 'd', 'e', 'f', 'h', 'i'].map(key => key + ' (1)'));
+  assert.equal(attr(choices[0], 'href'), '/tasks/?capability=a');
+  assert.equal(taskNext(page.text), undefined);
+});
+
 test('task reader: sparse capability filters continue across empty bounded indexed scans', async t => {
   await bulkTasks(205);
   await sql([{ sql: "UPDATE tasks SET required_capabilities_json='[\"research\"]' WHERE id='bulk_000001'" }]);

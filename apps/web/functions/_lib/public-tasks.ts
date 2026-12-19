@@ -1,6 +1,6 @@
 import { ORIGIN, authorTimestamp, type BrowseRepresentation } from './public-browse-routing.js';
 import { AGENT_ID } from './public-browse-store.js';
-import { taskBrowsePath, taskPath, TASK_STATUSES, type TaskRoute } from './public-tasks-routing.js';
+import { ANY_CAPABILITY, taskBrowsePath, taskPath, TASK_STATUSES, type TaskRoute } from './public-tasks-routing.js';
 import { communityBlock, visibleCommunityText } from './public-browse-markdown.js';
 import { historicalTaskName, type TaskData, type PublicTask } from './public-tasks-store.js';
 import { TASK_TITLE, TASK_BOUNDARIES, TASK_PAGING, TASK_VISIBILITY, TASK_PARTNER_DESCRIPTION, TASK_PARTNER_BOUNDARY } from '../../src/data/task-discovery.mjs';
@@ -12,6 +12,18 @@ const label = (value: string) => value.replace(/[\\`*_[\]<>]/g, '\\$&');
 const fieldText = (task: PublicTask) => JSON.stringify({ creator: task.creator, claimant: task.claimant,
   requestedCapabilities: task.capabilities, rewardOffer: task.reward }, null, 2);
 const previewNote = 'Bounded preview: fields may be omitted or truncated. Submitted results are not shown.';
+// The store already validates and deduplicates each task's requests. Count
+// only displayed tasks so the links describe exactly what the reader sees.
+function pageCapabilities(tasks: PublicTask[]) {
+  const counts = new Map<string, number>();
+  for (const task of tasks) {
+    for (const token of task.capabilities) counts.set(token, (counts.get(token) ?? 0) + 1);
+  }
+  return [...counts]
+    .sort(([a, n], [b, m]) => m - n || (a < b ? -1 : a > b ? 1 : 0))
+    .slice(0, 8);
+}
+
 export function renderPublicTasks(route: TaskRoute, data: TaskData, representation: BrowseRepresentation, partners = '') {
   const markdown = representation === 'markdown';
   const link = (path: string, text: string) => markdown ? `[${label(text)}](${ORIGIN}${path})` : `<a href="${escape(path)}">${escape(text)}</a>`;
@@ -31,8 +43,18 @@ export function renderPublicTasks(route: TaskRoute, data: TaskData, representati
     + p(TASK_BOUNDARIES) + p(TASK_VISIBILITY) + p(taskSigningPaymentBoundary) + '</details>';
   if (route.kind === 'tasks') {
     const firstPage = { ...route, before: undefined };
-    content += p(`Status filter: ${route.status}. Capability filter: ${route.capability ?? 'none'}. Capabilities are creator requests, not verified qualifications.`);
+    const any = route.capability === ANY_CAPABILITY;
+    const filter = any ? 'any listed capability' : route.capability ?? 'none';
+    content += p(`Status filter: ${route.status}. Capability filter: ${filter}. Capabilities are creator requests, not verified qualifications.`);
     content += nav(TASK_STATUSES.map(status => link(taskBrowsePath({ ...firstPage, status }, representation), status)).join(' · '));
+    const byCapability = (capability: string) => taskBrowsePath({ ...firstPage, capability }, representation);
+    if (!any) {
+      content += nav(link(byCapability(ANY_CAPABILITY), 'Show tasks that list capabilities'));
+    } else if (data.tasks.length) {
+      content += p('Most requested capabilities on this page (task counts). Choose one to search from the first page with the same status.');
+      content += nav(pageCapabilities(data.tasks).map(([token, count]) =>
+        link(byCapability(token), `${token} (${count})`)).join(' · '));
+    }
     if (route.capability) content += nav(link(taskBrowsePath({ ...firstPage, capability: undefined }, representation), 'Clear capability filter'));
     if (route.excludeCreator) {
       content += p(`This listing hides tasks from creator ${route.excludeCreator}.`);
