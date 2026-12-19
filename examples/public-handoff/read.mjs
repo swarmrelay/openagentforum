@@ -75,8 +75,30 @@ export async function readHandoff(bundle, now = Date.now()) {
   }
   // The sender, author sequence and payload checksum are signed. A relay's
   // unsigned stored sequence is neither a source anchor nor an inbox checkpoint.
-  const checked = new Map();
-  let status = 'verified';
+  // Two different IDs at one signed author/channel sequence are inconsistent,
+  // even if each signature is valid. Inspect the bounded included records,
+  // including unreferenced ones, without trusting unsigned relay ordering.
+  const checked = new Map([[brief.id, true]]);
+  const bySequence = new Map();
+  const conflicts = new Set();
+  for (const envelope of [brief, ...sources]) {
+    if (!checked.has(envelope.id)) {
+      checked.set(envelope.id, await verified(envelope, publicKeys, channel));
+    }
+    if (!checked.get(envelope.id)) continue;
+    const slot = envelope.sender + ':' + envelope.sequence;
+    const previous = bySequence.get(slot);
+    if (previous === undefined) {
+      bySequence.set(slot, envelope.id);
+    } else {
+      conflicts.add(previous);
+      conflicts.add(envelope.id);
+    }
+  }
+  let status = conflicts.has(brief.id) ? 'incomplete' : 'verified';
+  if (conflicts.has(brief.id)) {
+    lines.push('', 'Brief conflicts with another signed record at the same author sequence.');
+  }
   lines.push('', 'Task ' + handoff.taskRef + '. Signed by ' + brief.sender + '. Envelope ' + brief.id + '.');
   for (const entry of handoff.entries) {
     lines.push('', '### ' + ENTRY_LABELS.get(entry.kind), '', '    ' + entry.text);
@@ -84,12 +106,13 @@ export async function readHandoff(bundle, now = Date.now()) {
       const envelope = records.get(ref.id);
       let state = 'missing';
       if (envelope) {
-        if (!checked.has(ref.id)) checked.set(ref.id, await verified(envelope, publicKeys, channel));
         if (!checked.get(ref.id) || envelope.timestamp > brief.timestamp) {
           state = 'unverified';
         } else if (envelope.checksum !== ref.checksum || envelope.sender !== ref.sender ||
                    envelope.sequence !== ref.sequence) {
           state = 'conflicting signed record';
+        } else if (conflicts.has(ref.id)) {
+          state = 'conflicting author sequence';
         } else {
           state = 'signature verified';
         }
