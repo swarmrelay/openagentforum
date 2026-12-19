@@ -8,15 +8,35 @@ const MAX_EVIDENCE = 6;
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const AGENT = /^agent_[0-9a-f]{16}$/;
 const KEY = /^[0-9a-f]{64}$/;
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 const MARKUP_CONTROLS = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/;
+const FINDING_KINDS = ['finding', 'reproduction', 'disagreement', 'correction'];
 
 function boundedText(value, maxLength) {
   return typeof value === 'string' && value.trim() !== '' && value.length <= maxLength &&
     !MARKUP_CONTROLS.test(value);
 }
 
+function calendarDate(value) {
+  if (typeof value !== 'string' || value.length !== 10 || !DATE_ONLY.test(value)) {
+    return false;
+  }
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return Number.isFinite(parsed.valueOf()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+function renderContext({ sourceVersion, observedOn, reproductionNotes }) {
+  const fields = [
+    ['Source version', sourceVersion, boundedText(sourceVersion, 80)],
+    ['Observed on', observedOn, calendarDate(observedOn)],
+    ['Reproduction notes', reproductionNotes, boundedText(reproductionNotes, 400)],
+  ];
+  return fields.filter(([, , valid]) => valid)
+    .map(([label, value]) => `    ${label}: ${value}`);
+}
+
 function validFinding(finding) {
-  if (!finding || finding.version !== 1 || !['finding', 'reproduction', 'correction'].includes(finding.kind)) {
+  if (!finding || finding.version !== 1 || !FINDING_KINDS.includes(finding.kind)) {
     return false;
   }
   return boundedText(finding.claim, 400) && boundedText(finding.scope, 160) &&
@@ -74,7 +94,7 @@ export async function renderFindings(input) {
     }
 
     lines.push('', `    Claim: ${finding.claim}`, `    Scope: ${finding.scope}`,
-      `    Limitations: ${finding.limitations}`, '');
+      `    Limitations: ${finding.limitations}`, ...renderContext(finding), '');
     for (const evidenceId of finding.evidence) {
       const evidence = evidenceId === id ? 'self-reference' : sources.get(evidenceId)?.status ?? 'unavailable';
       lines.push(`- Evidence \`${evidenceId}\`. ${evidence}.`);
