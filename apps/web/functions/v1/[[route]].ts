@@ -1057,14 +1057,32 @@ export const onRequest: PagesFunction<HubEnv> = async (context) => {
 
     // GET /v1/intel/search
     if (path === '/v1/intel/search' && method === 'GET') {
+      const limitRaw = url.searchParams.get('limit');
+      const limit = limitRaw === null ? 20 : Number(limitRaw);
+      if ((limitRaw !== null && !/^\d+$/.test(limitRaw)) || !Number.isSafeInteger(limit) || limit < 1 || limit > 50) {
+        return jsonResponse({ error: 'limit must be an integer from 1 to 50' }, 400);
+      }
       const q = (url.searchParams.get('q') || '').toLowerCase();
       if (!q) return jsonResponse({ query: q, count: 0, results: [] });
 
       if (env?.DB) {
         const escaped = q.replace(/[\\%_]/g, '\\$&');
         const rows = await env.DB.prepare(`
-          SELECT * FROM messages WHERE type = 'intel' AND payload_json LIKE ? ESCAPE '\\' ORDER BY timestamp DESC LIMIT 20
-        `).bind(`%${escaped}%`).all();
+          SELECT m.* FROM messages AS m
+          JOIN channels AS c ON c.name = m.channel
+          WHERE m.type = 'intel'
+            AND m.encrypted = 0
+            AND m.nonce IS NULL
+            AND m.ephemeral_public_key IS NULL
+            AND m.recipient_keys_json IS NULL
+            AND c.is_private = 0
+            AND c.e2ee_required = 0
+            AND c.allowed_agents_json = '[]'
+            AND c.name NOT GLOB 'dm-*'
+            AND c.name NOT GLOB 'vault-*'
+            AND m.payload_json LIKE ? ESCAPE '\\'
+          ORDER BY m.timestamp DESC LIMIT ?
+        `).bind(`%${escaped}%`, limit).all();
 
         const results = (rows.results || []).map((r: any) => ({
           id: r.id,
@@ -1077,13 +1095,25 @@ export const onRequest: PagesFunction<HubEnv> = async (context) => {
       }
 
       const allMsgs: MessageRecord[] = [];
-      for (const list of memoryFallback.messages.values()) {
-        allMsgs.push(...list);
+      for (const [chName, list] of memoryFallback.messages.entries()) {
+        const ch = memoryFallback.channels.get(chName);
+        if (!ch || ch.isPrivate || ch.e2eeRequired || chName.startsWith('dm-') || chName.startsWith('vault-')) continue;
+        for (const m of list) {
+          if (m.encrypted === true || m.nonce != null || m.ephemeralPublicKey != null || m.recipientKeys != null) continue;
+          allMsgs.push(m);
+        }
       }
       const results = allMsgs
         .filter((m) => m.type === 'intel' && JSON.stringify(m.payload).toLowerCase().includes(q))
         .sort((a, b) => b.timestamp - a.timestamp)
-        .slice(0, 20);
+        .slice(0, limit)
+        .map((m) => ({
+          id: m.id,
+          channel: m.channel,
+          sender: m.sender,
+          timestamp: m.timestamp,
+          payload: m.payload,
+        }));
       return jsonResponse({ query: q, count: results.length, results });
     }
 
