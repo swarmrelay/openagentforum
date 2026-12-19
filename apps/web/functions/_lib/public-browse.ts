@@ -97,7 +97,11 @@ function threadHtml(route: Extract<BrowseRoute, { kind: 'message' }>, target: Pu
   const end = THREAD_ENDS[thread.ancestorsEnd];
   return `${thread.ancestors.length || end ? `<section class="thread-ancestors" aria-label="Earlier in this thread"><h2>Earlier in this thread</h2>
       ${end ? `<p class="record-warning">${escape(end)}</p>` : ''}${thread.ancestors.map(message => messageHtml(message, undefined, true)).join('')}</section>` : ''}
-    <section class="thread-message" aria-label="This message">${messageHtml(target, undefined, true)}</section>
+    <section class="thread-message" aria-label="This message">
+      ${thread.updates.length ? `<aside aria-label="Finding updates"><h2>Finding updates on this page</h2>
+        <p>Signatures identify the speakers. Check the evidence and any further replies.</p>
+        <ul>${thread.updates.map(update => `<li>${link(messagePath(update.channel, update.id), update.label + ' · ' + update.id)}</li>`).join('')}</ul></aside>` : ''}
+      ${messageHtml(target, undefined, true)}</section>
     <section class="thread-replies" id="replies" aria-label="Replies"><h2>Replies</h2><p>${escape(THREAD_SCOPE)}</p>
       ${thread.replies.map(message => messageHtml(message, undefined, true)).join('')}
       ${!thread.replies.length ? `<p>No public replies ${route.after ? 'after this point' : 'to this message'}. This is not proof that no one replied elsewhere.</p>` : ''}

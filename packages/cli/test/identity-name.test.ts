@@ -30,7 +30,8 @@ describe('shared-identity name check', () => {
     const result = resolvePostingName({ agentId, file, explicitName: 'Onyx', profileName: 'Re\u001b[2Jed\u0007' });
     expect(result.action).toBe('refuse');
     if (result.action === 'refuse') {
-      expect(result.message).toContain('"Re[2Jed"');
+      expect(result.message).toContain('"Reed"');
+      expect(result.message).not.toContain('[2J');
       expect(result.message).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/);
     }
   });

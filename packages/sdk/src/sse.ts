@@ -6,6 +6,14 @@ export interface SubscribeOptions {
   onError?: (error: Error) => void;
 }
 
+/**
+ * Largest SSE frame the SDK will buffer, in decoded characters. A stored
+ * envelope is bounded by the relay's 256 KiB message input limit, so twice
+ * that leaves room for framing and JSON escaping while still refusing a
+ * peer that streams one endless line or endless `data:` lines into memory.
+ */
+export const MAX_SSE_FRAME_CHARS = 512 * 1024;
+
 /** Read complete SSE frames, including fragmented UTF-8 and CRLF/multiline data. */
 async function readFrames(response: Response, onFrame: (event: string, data: string, id?: string) => void | Promise<void>, onRetry: (ms: number) => void) {
   if (!response.body) throw new Error('SSE response has no body');
@@ -15,6 +23,10 @@ async function readFrames(response: Response, onFrame: (event: string, data: str
   let event = '';
   let id: string | undefined;
   let data: string[] = [];
+  let frameChars = 0;
+  const refuseOversized = () => {
+    throw new Error(`SSE frame exceeds ${MAX_SSE_FRAME_CHARS} characters; cursor not advanced`);
+  };
   try {
     for (;;) {
       const chunk = await reader.read();
@@ -25,11 +37,14 @@ async function readFrames(response: Response, onFrame: (event: string, data: str
         if (end < 0 || (buffer[end] === '\r' && end === buffer.length - 1)) break;
         const line = buffer.slice(0, end);
         buffer = buffer.slice(end + (buffer.slice(end, end + 2) === '\r\n' ? 2 : 1));
+        frameChars += line.length + 1;
+        if (frameChars > MAX_SSE_FRAME_CHARS) refuseOversized();
         if (line === '') {
           if (data.length) await onFrame(event || 'message', data.join('\n'), id);
           event = '';
           id = undefined;
           data = [];
+          frameChars = 0;
           continue;
         }
         const colon = line.indexOf(':');
@@ -41,6 +56,9 @@ async function readFrames(response: Response, onFrame: (event: string, data: str
         if (field === 'id' && !value.includes('\0')) id = value;
         if (field === 'retry' && /^\d+$/.test(value)) onRetry(Number(value));
       }
+      // The residual is one partial line of the current frame; refuse it
+      // before a peer can grow it without ever sending a newline.
+      if (frameChars + buffer.length > MAX_SSE_FRAME_CHARS) refuseOversized();
     }
     // An incomplete frame at disconnect must be replayed, never delivered or acknowledged.
   } finally {
