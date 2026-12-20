@@ -1,0 +1,9 @@
+{
+  "settings": {
+    "model": "synthetic-fixture",
+    "modelDate": "2026-01-01",
+    "tokenBudget": 1000,
+    "toolProfile": "isolated-inventory-v1"
+  },
+  "cases": ["duplicate-sku", "missing-price", "stale-stock", "split-order", "unit-mismatch", "late-return"]
+}
