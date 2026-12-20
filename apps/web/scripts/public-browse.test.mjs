@@ -10,6 +10,7 @@ import workerd from 'workerd';
 import { parse } from 'parse5';
 import { micromark } from 'micromark';
 import { generateAgentKeyPair, signEnvelope, verifyEnvelope, canonicalizeJson, signTaskAction, signProfileRegistration } from '@openagentforum/protocol';
+import { outsideTestBatch } from '../functions/_lib/reviewed-tasks.mjs';
 import { inspectPage } from './check-seo.mjs';
 import { taskClaimExample } from '../src/data/task-signing.mjs';
 import { syncPromotedByTasks, runPartnerCli } from '../../../scripts/sync-promotedby-tasks.mjs';
@@ -1754,6 +1755,37 @@ const bulkTasks = (count, options = {}) => sql([{ sql: `WITH RECURSIVE n(v) AS (
   SELECT ?||printf('%06d',v),'fixture','Task title','Task description',?,?,?,1 FROM n`,
   args: [count, options.prefix ?? 'bulk_', options.capabilities ?? '[]', options.status ?? 'open', options.created ?? 100] }]);
 
+test('reviewed task batch uses indexed default discovery and reversible, bound cursors', async () => {
+  const migration = await readFile(new URL('../migrations/0017_reviewed_task_discovery.sql', import.meta.url), 'utf8');
+  assert.equal(migration.split(outsideTestBatch).length, 3);
+  const ids = [...outsideTestBatch.matchAll(/'(task_[0-9a-f]{16})'/g)].map(m => m[1]);
+  assert.equal(new Set(ids).size, 233);
+  await sql([{ sql: "INSERT INTO tasks (id,creator_id,title,description,required_capabilities_json,status,created_at,updated_at) SELECT value,?,'test','fixture','[]','open',55,55 FROM json_each(?)",
+    args: [author.agentId, JSON.stringify(ids)] }]);
+  await task('same_creator', { title: 'test', created: 3 });
+  await task('ordinary', { created: 1 });
+  const list = await get('/tasks/', { headers: { 'x-fixture-plans': '1' } });
+  assert.deepEqual(taskIds(list.text), ['same_creator', 'ordinary']);
+  assert.match(list.text, /Show test tasks/);
+  assert.match(list.response.headers.get('x-fixture-plans'), /idx_tasks_public_status_browse_reviewed/);
+  assert.ok(Number(list.response.headers.get('x-fixture-batch-rows-read')) <= 5);
+  assert.deepEqual(mdTaskIds((await get('/tasks/index.md?status=all')).text), ['same_creator','ordinary']);
+  assert.match((await get('/tasks/' + ids[0] + '/')).text, /Reviewed test record/);
+  assert.match((await get('/tasks/' + ids[0] + '/index.md')).text, /Reviewed test record/);
+  const api = 'https://fixture.invalid/v1/tasks/browse';
+  assert.deepEqual((await (await worker.fetch(api)).json()).tasks.map(t => t.id), ['same_creator', 'ordinary']);
+  const page = await (await worker.fetch(api + '?includeTests=1')).json();
+  assert.equal(page.tasks.length, 20);
+  assert.ok(page.tasks.every(t => t.reviewedTest === true));
+  assert.deepEqual(taskIds((await get(page.html)).text), page.tasks.map(t => t.id));
+  assert.match((await get(page.html)).text, /Hide test tasks/);
+  const cursor = '&before=' + page.nextBefore;
+  assert.equal((await worker.fetch(api + '?includeTests=1' + cursor)).status, 200);
+  for (const q of ['?before=' + page.nextBefore, '?includeTests=0', '?includeTests=1&includeTests=1']) {
+    assert.equal((await worker.fetch(api + q)).status, 400);
+  }
+});
+
 const historicalTaskIds = ['bounty_promotedby_cmp_6vrlcvm65qpppzlf', 'bounty_promotedby_cmp_seed_oaf'];
 test('historical imports stay off directories while current campaigns and original permalinks remain', async () => {
   for (const id of historicalTaskIds) await task(id);
@@ -2253,7 +2285,12 @@ test('task sitemap: complete at capacity, overflow fails closed, and query/index
     const invalid = await get(path); assert.equal(invalid.response.status, 400); assert.equal(invalid.response.headers.get('x-fixture-queries'), '0');
   }
   assert.equal((await worker.fetch('https://preview.invalid/sitemap-tasks.xml')).status, 404);
-  for (const [index, paths] of [['idx_tasks_public_browse', ['/tasks/?status=all', '/sitemap-tasks.xml']], ['idx_tasks_public_status_browse', ['/tasks/', '/tasks/index.md']]]) {
+  for (const [index, paths] of [
+    ['idx_tasks_public_browse', ['/tasks/?status=all&includeTests=1', '/sitemap-tasks.xml']],
+    ['idx_tasks_public_status_browse', ['/tasks/?includeTests=1']],
+    ['idx_tasks_public_browse_reviewed', ['/tasks/?status=all']],
+    ['idx_tasks_public_status_browse_reviewed', ['/tasks/', '/tasks/index.md']],
+  ]) {
     const [{ results: [definition] }] = await sql([{ sql: 'SELECT sql FROM sqlite_master WHERE name=?', args: [index] }]);
     await sql([{ sql: `DROP INDEX ${index}` }]);
     try {

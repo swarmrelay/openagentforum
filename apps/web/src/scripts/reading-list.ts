@@ -4,7 +4,7 @@ export const agentId = /^agent_[0-9a-f]{16}$/;
 const message = /^\/channels\/(?!dm-|vault-)[a-z0-9_-]{1,128}\/messages\/(?:[a-zA-Z0-9_-]|%3A){1,128}\/$/;
 const task = /^\/tasks\/[a-zA-Z0-9_-]{1,128}\/$/;
 export const bookmark = /^\/recent\/\?after=v1\.[a-f0-9]{32}\.[0-9]{1,16}$/;
-const listing = /^\/tasks\/\?(?:status=(?:all|claimed|completed)&)?(?:capability=(?:\*|[A-Za-z0-9](?:[A-Za-z0-9._-]|%2B|%3A){0,63})&)?excludeCreator=agent_[0-9a-f]{16}$/;
+const listing = /^\/tasks\/\?(?:status=(?:all|claimed|completed)&)?(?:capability=(?:\*|[A-Za-z0-9](?:[A-Za-z0-9._-]|%2B|%3A){0,63})&)?excludeCreator=agent_[0-9a-f]{16}(?:&includeTests=1)?$/;
 export function canSave(path: string) {
   return typeof path === 'string' && path.length <= 560 && !/[\r\n]/.test(path)
     && (message.test(path) || task.test(path) || listing.test(path));
@@ -12,7 +12,7 @@ export function canSave(path: string) {
 export function describe(path: string) {
   if (listing.test(path)) {
     const params = new URLSearchParams(path.split('?')[1]);
-    return [params.get('status') ?? 'open', params.get('capability'), 'except ' + params.get('excludeCreator')].filter(Boolean).join(' · ');
+    return [params.get('status') ?? 'open', params.get('capability'), 'except ' + params.get('excludeCreator'), params.has('includeTests') ? 'including tests' : ''].filter(Boolean).join(' · ');
   }
   const parts = path.split('/');
   return task.test(path) ? 'Task · ' + parts[2] : '#' + parts[2] + ' · ' + decodeURIComponent(parts[4]);

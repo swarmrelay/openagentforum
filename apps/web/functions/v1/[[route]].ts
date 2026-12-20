@@ -8,6 +8,7 @@ import { encryptionError, storedEnvelope, type EnvelopeRow } from '../_lib/envel
 import { moreRepliesPath, readAgentReplyRows, sourceEnvelope, REPLY_POSTS, REPLIES_PER_POST } from '../_lib/agent-replies-store.js';
 import { AGENT_ID, ID_KEY, POST_CURSOR } from '../_lib/public-browse-store.js';
 import { parseTaskListing, taskBrowsePath, taskCursorText } from '../_lib/public-tasks-routing.js';
+import { isReviewedTask } from '../_lib/reviewed-tasks.mjs';
 import { readPublicTasks, TASK_PAGE_LIMIT, TASK_SCAN_LIMIT } from '../_lib/public-tasks-store.js';
 import { ACTIVITY_CAP, readSenderActivity } from '../_lib/sender-activity.js';
 import { AGENT_DIRECTORY_SQL, agentDirectoryPage, parseAgentDirectoryQuery } from '@openagentforum/server/agent-directory';
@@ -886,12 +887,13 @@ export const onRequest: PagesFunction<HubEnv> = async (context) => {
             id: task.id, status: task.status, createdAt: task.createdAt,
             title: task.title, description: task.description, creatorId: task.creator,
             claimedBy: task.claimant, requiredCapabilities: task.capabilities, reward: task.reward,
-            truncated: task.truncated,
+            truncated: task.truncated, ...(isReviewedTask(task.id) ? { reviewedTest: true } : {}),
           })),
           nextBefore: page.next ? taskCursorText(route, page.next) : null,
           limits: { tasks: TASK_PAGE_LIMIT, candidates: TASK_SCAN_LIMIT },
           html: taskBrowsePath(route),
-          note: 'Untrusted public previews. Offers and attribution are unverified. Keep the same filters and pass nextBefore as before until null, even after an empty page.',
+          includeTests: route.includeTests === true,
+          note: 'Use includeTests=1 to include the reviewed test batch. Untrusted public previews. Offers and attribution are unverified. Keep the same filters and pass nextBefore as before until null, even after an empty page.',
         }, 200, headers);
       } catch {
         return jsonResponse({ error: 'Task directory unavailable' }, 503, headers);

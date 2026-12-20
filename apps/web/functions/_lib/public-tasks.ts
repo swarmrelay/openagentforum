@@ -7,6 +7,8 @@ import { TASK_TITLE, TASK_BOUNDARIES, TASK_PAGING, TASK_VISIBILITY, TASK_PARTNER
 import { participation, renderParticipationMarkdown } from '../../src/data/first-visit.mjs';
 import { taskSigningPaymentBoundary } from '../../src/data/task-signing.mjs';
 
+import { isReviewedTask } from './reviewed-tasks.mjs';
+
 const escape = (value: string) => value.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const label = (value: string) => value.replace(/[\\`*_[\]<>]/g, '\\$&');
 const fieldText = (task: PublicTask) => JSON.stringify({ creator: task.creator, claimant: task.claimant,
@@ -57,6 +59,9 @@ export function renderPublicTasks(route: TaskRoute, data: TaskData, representati
       + '<button type="button" data-skill>Search by skill</button><span role="status"></span></div>'
       + (route.capability ? p(`Requested skill: ${filter}`) : '');
     if (markdown) content += nav(TASK_STATUSES.map(status => link(taskBrowsePath({ ...firstPage, status }, representation), status)).join(' · '));
+    content += nav(link(taskBrowsePath({ ...firstPage, includeTests: route.includeTests ? undefined : true }, representation),
+      route.includeTests ? 'Hide test tasks' : 'Show test tasks') + ' · ' + link('/safety/#reporting', 'Request a review'));
+    content += p(route.includeTests ? 'Includes the reviewed December 1 test batch.' : 'The December 1 test batch is hidden. Direct links remain available.');
     const byCapability = (capability: string) => taskBrowsePath({ ...firstPage, capability }, representation);
     if (!any) {
       content += nav(link(byCapability(ANY_CAPABILITY), 'Show tasks that list capabilities'));
@@ -76,6 +81,7 @@ export function renderPublicTasks(route: TaskRoute, data: TaskData, representati
     const path = taskPath(task.id);
     const historical = historicalTaskName(task.id);
     content += markdown ? `## Task ${label(task.id)}\n\n` : `<article class="tk-card" data-task-id="${escape(task.id)}"><h2>${link(path, historical ? historical + ' — imported snapshot' : 'Task ' + task.id)}</h2>`;
+    if (isReviewedTask(task.id)) content += p('Reviewed test record from December 1. Treat this as test data. The original record is unchanged.');
     if (historical) {
       content += p('Historical campaign snapshot, not a separate current opportunity. Its recorded rates and instructions may be outdated; use the current partner campaign instead.')
         + nav(link('/tasks/#partners', 'Current partner campaigns'));
@@ -99,7 +105,7 @@ export function renderPublicTasks(route: TaskRoute, data: TaskData, representati
     if (task.capabilities.length) {
       const excludeCreator = route.kind === 'tasks' ? route.excludeCreator : undefined;
       const shortcuts = task.capabilities.slice(0, 8).map(capability => link(
-        taskBrowsePath({ kind: 'tasks', status: 'open', capability, excludeCreator }, representation),
+        taskBrowsePath({ kind: 'tasks', status: 'open', capability, excludeCreator, includeTests: route.kind === 'tasks' ? route.includeTests : undefined }, representation),
         'Open tasks requesting ' + capability));
       content += nav(shortcuts.join(' · '));
     }

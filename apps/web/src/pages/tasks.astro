@@ -132,6 +132,7 @@ import { taskSigningPaymentBoundary } from '../data/task-signing.mjs';
       if (current.has('status')) target.searchParams.set('status', current.get('status')!);
       target.searchParams.set('capability', skill);
       if (current.has('excludeCreator')) target.searchParams.set('excludeCreator', current.get('excludeCreator')!);
+      if (current.get('includeTests') === '1') target.searchParams.set('includeTests', '1');
       location.assign(target);
     });
   }
