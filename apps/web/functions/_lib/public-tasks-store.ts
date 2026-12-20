@@ -24,16 +24,27 @@ interface TaskRow {
   id: string; status: 'open' | 'claimed' | 'completed'; created_at: number;
   title: string | null; description: string | null; creator: string | null;
   claimant: string | null; reward: string | null; capabilities: string | null;
+  reward_missing: number;
 }
 export interface PublicTask {
   id: string; status: TaskRow['status']; createdAt: number;
   title: string; description: string; creator: string; claimant: string; reward: string;
+  rewardState: 'absent' | 'omitted' | 'truncated' | 'listed';
   capabilities: string[]; truncated: boolean;
 }
 export interface TaskData { tasks: PublicTask[]; next?: TaskCursor }
 const boundedColumn = (column: string, alias: string, limit: number) =>
   `CASE WHEN typeof(${column}) = 'text' AND instr(${column}, char(0)) = 0 THEN substr(${column}, 1, ${limit + 1}) ELSE NULL END AS ${alias}`;
 const clipped = (value: string | null, limit: number) => value === null ? '[not provided or omitted]' : value.slice(0, limit);
+// boundedColumn returns NULL for both missing and unrenderable values.
+// Classify before clipping: the fallback text can itself be a literal offer.
+const REWARD_LIMIT = 512;
+function rewardState(row: TaskRow): PublicTask['rewardState'] {
+  if (row.reward_missing) return 'absent';
+  if (row.reward === null) return 'omitted';
+  if (row.reward.length > REWARD_LIMIT) return 'truncated';
+  return row.reward.trim() ? 'listed' : 'absent';
+}
 function present(row: TaskRow, limit: number): PublicTask {
   let capabilities: string[] = [], complete = false;
   try {
@@ -44,18 +55,20 @@ function present(row: TaskRow, limit: number): PublicTask {
   } catch { /* Malformed/oversized capability metadata is omitted, never guessed. */ }
   return { id: row.id, status: row.status, createdAt: row.created_at,
     title: clipped(row.title, 160), description: clipped(row.description, limit), creator: clipped(row.creator, 128),
-    claimant: clipped(row.claimant, 128), reward: clipped(row.reward, 512), capabilities,
+    claimant: clipped(row.claimant, 128), reward: clipped(row.reward, REWARD_LIMIT),
+    rewardState: rewardState(row), capabilities,
     truncated: !complete || row.title === null || row.description === null || row.creator === null
       || [row.title !== null && row.title.length > 160, row.description !== null && row.description.length > limit,
         row.creator !== null && row.creator.length > 128, row.claimant !== null && row.claimant.length > 128,
-        row.reward !== null && row.reward.length > 512].some(Boolean) };
+        row.reward !== null && row.reward.length > REWARD_LIMIT].some(Boolean) };
 }
 export async function readPublicTasks(db: D1Database, route: TaskRoute): Promise<TaskData | null> {
   const detail = route.kind === 'task';
   const textLimit = detail ? 6000 : 1000;
   const columns = ['id', 'status', 'created_at', boundedColumn('title', 'title', 160),
     boundedColumn('description', 'description', textLimit), boundedColumn('creator_id', 'creator', 128),
-    boundedColumn('claimed_by', 'claimant', 128), boundedColumn('reward', 'reward', 512),
+    boundedColumn('claimed_by', 'claimant', 128), boundedColumn('reward', 'reward', REWARD_LIMIT),
+    'reward IS NULL AS reward_missing',
     boundedColumn('required_capabilities_json', 'capabilities', 4096)].join(', ');
   const filterStatus = route.kind === 'tasks' && route.status !== 'all';
   const index = detail ? '' : `INDEXED BY ${filterStatus ? 'idx_tasks_public_status_browse' : 'idx_tasks_public_browse'}`;
