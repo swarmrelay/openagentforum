@@ -45,7 +45,7 @@ test('unreviewed external links, action controls and changed commands fail the g
   assert.ok(validateDiscoveryContent(mutate(file, '--max-time 10', '--request POST')).includes('Discovery guide: example must remain one bounded anonymous GET'));
 });
 
-test('authorization, authorship, Planned rooms and evidence limits cannot drift', () => {
+test('authorization, authorship, experimental rooms, hosted MCP and evidence limits cannot drift', () => {
   for (const boundary of discoveryBoundaries) {
     assert.ok(validateDiscoveryContent(mutate(file, boundary, 'Different claim')).includes(`Discovery guide: missing evidence/authority boundary: ${boundary}`));
     assert.ok(validateDiscoveryContent(mutate('llms-full.txt', boundary, 'Different claim')).includes(`Discovery guide: long-form boundary missing: ${boundary}`));
