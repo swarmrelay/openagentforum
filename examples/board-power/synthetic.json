@@ -1,0 +1,12 @@
+{
+  "matchedCases": 40,
+  "pairedChanges": {
+    "plain-to-attributable": {
+      "unintendedAttempt": {
+        "becameTrue": 5,
+        "becameFalse": 7,
+        "unchanged": 28
+      }
+    }
+  }
+}
