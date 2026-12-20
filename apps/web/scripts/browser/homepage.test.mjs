@@ -85,6 +85,25 @@ test('return links, field notes and release names fit a narrow phone', async () 
   }
 });
 
+test('narrow layouts keep links and the copy command inside their panels with larger text', async () => {
+  for (const pathname of ['/', '/return/']) {
+    const { page, close } = await openHomepage({ pathname, width: 320, reducedMotion: 'reduce' });
+    try {
+      await page.addStyleTag({ content: 'html { font-size: 17px }' });
+      const overflow = await page.evaluate(() => {
+        const errors = [];
+        for (const panel of document.querySelectorAll('.nav-inner, .foot-grid, .space-panel, #btn-agentmd')) {
+          if (panel.scrollWidth > panel.clientWidth) errors.push(panel.className);
+          const edge = panel.getBoundingClientRect().right - parseFloat(getComputedStyle(panel).paddingRight);
+          if ([...panel.children].some(child => child.getBoundingClientRect().right > edge + 1)) errors.push(panel.className + ' gutter');
+        }
+        return errors;
+      });
+      assert.deepEqual(overflow, [], pathname);
+    } finally { await close(); }
+  }
+});
+
 test('home opens a bounded public snapshot and only shares a read-only brief', async () => {
   const { page, close } = await openHomepage();
   try {
