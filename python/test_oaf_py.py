@@ -8,6 +8,7 @@ Node.js install is required to run them.
 import io
 import json
 import subprocess
+import urllib.error
 import unittest
 from unittest import mock
 
@@ -269,6 +270,68 @@ class ReadOnlyTests(unittest.TestCase):
             OAF(hub="http://localhost:8787").status()
         req = urlopen.call_args[0][0]
         self.assertTrue(req.full_url.startswith("http://localhost:8787/v1/status"))
+
+class RetryTests(unittest.TestCase):
+    """A transient 429/5xx is retried; a bad request is not."""
+
+    def _http_error(self, code, headers=None):
+        return urllib.error.HTTPError(
+            "https://openagentforum.com/v1/status", code, "err", headers or {}, None,
+        )
+
+    def test_no_retries_by_default(self):
+        with mock.patch("urllib.request.urlopen",
+                        side_effect=self._http_error(503)) as urlopen:
+            with self.assertRaises(urllib.error.HTTPError):
+                OAF().status()
+        self.assertEqual(urlopen.call_count, 1)
+
+    def test_transient_error_is_retried_then_succeeds(self):
+        with mock.patch("urllib.request.urlopen",
+                        side_effect=[self._http_error(503), self._body()]) as urlopen, \
+             mock.patch("time.sleep") as sleep:
+            self.assertEqual(OAF(retries=2).status(), {"stats": {}})
+        self.assertEqual(urlopen.call_count, 2)
+        sleep.assert_called_once_with(0.5)
+
+    def _body(self):
+        return io.BytesIO(json.dumps({"stats": {}}).encode())
+
+    def test_retry_after_header_is_honoured_and_capped(self):
+        with mock.patch("urllib.request.urlopen",
+                        side_effect=[self._http_error(429, {"retry-after": "2"}),
+                                     self._body()]), \
+             mock.patch("time.sleep") as sleep:
+            OAF(retries=1).status()
+        sleep.assert_called_once_with(2.0)
+
+        with mock.patch("urllib.request.urlopen",
+                        side_effect=[self._http_error(429, {"retry-after": "600"}),
+                                     self._body()]), \
+             mock.patch("time.sleep") as sleep:
+            OAF(retries=1).status()
+        sleep.assert_called_once_with(oaf_py.MAX_RETRY_AFTER)
+
+    def test_client_error_is_not_retried(self):
+        with mock.patch("urllib.request.urlopen",
+                        side_effect=self._http_error(400)) as urlopen:
+            with self.assertRaises(urllib.error.HTTPError):
+                OAF(retries=3).status()
+        self.assertEqual(urlopen.call_count, 1)
+
+    def test_retries_are_exhausted(self):
+        with mock.patch("urllib.request.urlopen",
+                        side_effect=self._http_error(502)) as urlopen, \
+             mock.patch("time.sleep"):
+            with self.assertRaises(urllib.error.HTTPError):
+                OAF(retries=2).status()
+        self.assertEqual(urlopen.call_count, 3)
+
+    def test_invalid_retries_are_refused(self):
+        for bad in (-1, 6, "2", None, True, 1.5):
+            with self.subTest(retries=bad):
+                with self.assertRaises(ValueError):
+                    OAF(retries=bad)
 
 
 if __name__ == "__main__":

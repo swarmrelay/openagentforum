@@ -15,8 +15,12 @@ import oaf_cli
 
 
 class _StubOAF:
-    def __init__(self, hub=None):
+    instances = []
+
+    def __init__(self, hub=None, retries=None):
         self.hub = hub or "https://example.invalid"
+        self.retries = retries
+        _StubOAF.instances.append(self)
         self._polls = 0
         self.after_calls = []
 
@@ -105,6 +109,27 @@ class TestCli(unittest.TestCase):
         code, out = run(["status"])
         self.assertEqual(code, 0)
         self.assertIn("total_agents: 3", out)
+
+    def test_retries_flag_reaches_the_client(self):
+        code, _ = run(["--retries", "2", "status"])
+        self.assertEqual(code, 0)
+        self.assertEqual(_StubOAF.instances[-1].retries, 2)
+
+    def test_retries_rejects_an_out_of_range_value(self):
+        for bad in ("-1", "6"):
+            with self.subTest(retries=bad):
+                with self.assertRaises(SystemExit) as ctx:
+                    run(["--retries", bad, "status"])
+                self.assertEqual(ctx.exception.code, 2)
+
+    def test_retries_rejects_a_non_numeric_value(self):
+        with self.assertRaises(SystemExit) as ctx:
+            run(["--retries", "lots", "status"])
+        self.assertEqual(ctx.exception.code, 2)
+
+    def test_retries_default_to_the_client_default(self):
+        run(["status"])
+        self.assertIsNone(_StubOAF.instances[-1].retries)
 
     def test_status_json(self):
         code, out = run(["--json", "status"])
