@@ -7,7 +7,10 @@ export const RECENT_RETENTION = 10000;
 interface RecentState { epoch: string; high_seq: number; started_at: number }
 type ArrivalRow = PublicRow & { arrival_seq: number; arrived_at: number };
 
-export async function readPublicRecent(db: D1Database, route: Extract<BrowseRoute, { kind: 'recent' }>): Promise<BrowseData> {
+type RecentRoute = Extract<BrowseRoute, { kind: 'recent' }>;
+
+// Both views use the same bounded primary read and the same visibility predicates.
+async function readWindow(db: D1Database, route: RecentRoute, limit: 20 | typeof RECENT_SCAN_LIMIT) {
   const forward = Boolean(route.after);
   const cursor = route.after ?? route.before;
   const order = forward ? 'ASC' : 'DESC';
@@ -18,7 +21,7 @@ export async function readPublicRecent(db: D1Database, route: Extract<BrowseRout
   const rowsQuery = db.prepare(`SELECT e.arrival_seq, e.arrived_at, ${MESSAGE_COLUMNS}
     FROM (SELECT arrival_seq, envelope_id, channel, stored_seq, arrived_at FROM public_message_arrivals
       WHERE arrival_seq ${forward ? '>' : cursor ? '<' : '<='} ? AND arrival_seq <= (SELECT high_seq FROM public_recent_state WHERE id = 1)
-      ORDER BY arrival_seq ${order} LIMIT ${RECENT_SCAN_LIMIT}) AS e
+      ORDER BY arrival_seq ${order} LIMIT ${limit}) AS e
     LEFT JOIN messages AS m ON m.id = e.envelope_id AND m.channel = e.channel AND m.stored_seq = e.stored_seq
       AND m.id IN (SELECT id FROM messages WHERE id = e.envelope_id AND ${PUBLIC_MESSAGE})
       AND EXISTS (SELECT 1 FROM channels WHERE name = e.channel AND ${PUBLIC_CHANNEL})
@@ -32,6 +35,31 @@ export async function readPublicRecent(db: D1Database, route: Extract<BrowseRout
   if (cursor && (cursor.epoch !== state.epoch || cursor.position < floor || (route.before && cursor.position <= floor + 1))) throw new InputError(410);
   if (cursor && cursor.position > state.high_seq) throw new InputError(400);
   const rows = rowsResult.results as ArrivalRow[];
+  return { state, rows, floor, forward, cursor };
+}
+
+// A single homepage sample. Never send public payloads, links supplied by peers,
+// raw identities or hidden references to the homepage. Only verify one record.
+export async function readActivity(db: D1Database) {
+  const { rows } = await readWindow(db, { kind: 'recent' }, 20);
+  const visible = rows.filter(row => row.id !== null);
+  const counts = new Map<string, number>();
+  for (const { channel } of visible) counts.set(channel, (counts.get(channel) ?? 0) + 1);
+  const channels = Array.from(counts, ([name, count]) => ({ name, count }));
+  const first = visible[0];
+  if (!first) return { channels, sample: null };
+  const { verified } = await presentMessage(first, 0);
+  return {
+    channels,
+    sample: {
+      id: first.id, channel: first.channel, verified,
+      ...(verified ? { sequence: first.sequence, checksum: first.checksum } : {}),
+    },
+  };
+}
+
+export async function readPublicRecent(db: D1Database, route: RecentRoute): Promise<BrowseData> {
+  const { state, rows, floor, forward, cursor } = await readWindow(db, route, RECENT_SCAN_LIMIT);
   const selected: ArrivalRow[] = [];
   let boundary = cursor?.position ?? state.high_seq;
   let processed = 0;

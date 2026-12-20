@@ -78,6 +78,13 @@ test('refuses independently signed conflicts on a brief or cited record ID', asy
   }
 });
 
+test('flags signed author sequence reuse across independently valid snapshots', async () => {
+  const reused = await sign(peer, { text: 'Other signed record' }, old.sequence);
+  for (const next of [await bundle([old]), await bundle([reused], { seq: 2 })]) {
+    assert.deepEqual(await compareHandoffs(first, next, now), { status: 'conflict' });
+  }
+});
+
 test('requires the same author, task and channel', async () => {
   const foreign = await sign(peer, old.payload, 1, { channel: 'second' });
   for (const next of [

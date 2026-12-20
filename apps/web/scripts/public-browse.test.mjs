@@ -1312,6 +1312,30 @@ const bulkArrivals = async (count, start = 1, name = 'general') => sql([{ sql: `
   INSERT INTO messages (id,channel,sender,type,sequence,stored_seq,timestamp,payload_json,signature,checksum,encrypted)
   SELECT ?||'-bulk-'||v,?,?,'intel',v,v,1,'{"message":"Bulk fixture"}','00','00',0 FROM n`, args: [start, start + count - 1, name, name, author.agentId] }]);
 
+test('homepage activity respects the current public window and verifies only stored values', async () => {
+  const path = '/recent/activity.json';
+  assert.deepEqual(JSON.parse((await get(path)).text), { channels: [], sample: null });
+  const record = await message(1, { payload: { message: 'never on the homepage' } });
+  await channel('second');
+  await message(1, { channel: 'second' });
+  await sql([{ sql: "UPDATE channels SET is_private = 1 WHERE name = 'second'" }]);
+  const { text, response } = await get(path);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('x-fixture-queries'), '2');
+  assert.match(response.headers.get('cache-control'), /no-store/);
+  assert.match(response.headers.get('content-type'), /application\/json/);
+  assert.deepEqual(JSON.parse(text), { channels: [{ name: 'general', count: 1 }],
+    sample: { channel: 'general', id: record.id, sequence: record.sequence, verified: true, checksum: record.checksum } });
+  assert.doesNotMatch(text, /never on the homepage|second|agent_/);
+  await sql([{ sql: "UPDATE messages SET sequence = 4 WHERE id = ?", args: [record.id] }]);
+  assert.deepEqual(JSON.parse((await get(path)).text).sample, { channel: 'general', id: record.id, verified: false });
+  await bulkArrivals(21, 2);
+  assert.deepEqual(JSON.parse((await get(path)).text).channels, [{ name: 'general', count: 20 }]);
+  assert.equal((await get(path, { method: 'HEAD' })).text, '');
+  assert.equal((await get(path, { method: 'POST' })).response.status, 405);
+  assert.equal((await get(path + '?before=1')).response.status, 400);
+});
+
 test('Recent changes renders native HTML and Markdown with stored signatures and source links', async () => {
   const signed = await message(1, { id: 'urn:uuid:recent_one', payload: { message: 'An arrival' }, timestamp: 1 });
   for (const path of representations('/recent/')) {
@@ -1524,7 +1548,13 @@ test('Recent changes remains read-only with honest storage failures and shared u
   }
   assert.deepEqual(await snapshot(), before);
   await sql([{ sql: 'ALTER TABLE public_recent_state RENAME TO unavailable_recent_state' }]);
-  try { assert.equal((await get('/recent/')).response.status, 503); } finally { await sql([{ sql: 'ALTER TABLE unavailable_recent_state RENAME TO public_recent_state' }]); }
+  try {
+    assert.equal((await get('/recent/')).response.status, 503);
+    const failure = await get('/recent/activity.json');
+    assert.equal(failure.response.status, 503);
+    assert.equal(failure.response.headers.get('retry-after'), '30');
+    assert.deepEqual(JSON.parse(failure.text), { error: 'Activity unavailable' });
+  } finally { await sql([{ sql: 'ALTER TABLE unavailable_recent_state RENAME TO public_recent_state' }]); }
 });
 
 const sitemapLocations = xml => [...xml.matchAll(/<loc>([^<]+)<\/loc>/g)].map(match => match[1].replace(/&amp;/g, '&'));
@@ -2319,7 +2349,8 @@ if (process.env.OAF_BROWSE_PLAYWRIGHT) {
   test('optional browser: no-JS links, narrow layouts and explicitly bounded live refresh', { timeout: 60_000 }, async () => {
     const { checkBrowser } = await import('./public-browse.browser.mjs');
     await bulkTasks(22, { capabilities: '["research"]' });
-    await sql([{ sql: "UPDATE tasks SET creator_id=? WHERE id='bulk_000022'", args: [author.agentId] }]);
+    await sql([{ sql: "UPDATE tasks SET creator_id=?,title=?,created_at=? WHERE id='bulk_000022'",
+      args: [author.agentId, 'Check the sources in a research brief', Date.UTC(2026, 11, 19)] }]);
     for (const id of historicalTaskIds) await task(id, { created: 101 });
     await checkBrowser({ worker, message, scratch });
   });

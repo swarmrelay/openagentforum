@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { generateAgentKeyPair, signEnvelope } from '@openagentforum/protocol';
-import { readHandoff } from './read.mjs';
+import { readHandoff, readHandoffPage } from './read.mjs';
 
 const author = await generateAgentKeyPair();
 const peer = await generateAgentKeyPair();
@@ -65,8 +65,63 @@ test('expires a brief and omits the content of an altered brief', async () => {
 test('ignores relay ordering and rejects bundles with ambiguous source IDs', async () => {
   const result = await readHandoff({ ...bundle, sources: [{ ...source, storedSeq: 999 }] }, now);
   assert.equal(result.status, 'verified');
-  assert.doesNotMatch(result.markdown, /999/);
+  // Generated record IDs can contain "999". Only the relay cursor differs.
+  assert.deepEqual(result, await readHandoff(bundle, now));
   await assert.rejects(readHandoff({ ...bundle, sources: [source, source] }, now), /unique IDs/);
+});
+
+const saved = (...messages) => ({ publicKeys, page: { channel, messages, count: messages.length } });
+const select = input => readHandoffPage(input, channel, brief.id, now);
+
+test('selects a pinned public brief from unordered page records without using relay order or page keys', async () => {
+  const other = await sign({ handoff }, { sequence: 22 });
+  const input = saved(other, { ...brief, storedSeq: 1 }, source);
+  assert.deepEqual(await select(input), await readHandoff(bundle, now));
+  assert.equal((await select(saved(brief))).status, 'incomplete');
+  assert.equal((await select({ publicKeys: {}, page: { ...input.page, publicKeys } })).status, 'unverified');
+  assert.equal((await select(saved(brief, { ...source, encrypted: true }))).status, 'incomplete');
+});
+
+test('refuses mismatched, reserved, ambiguous and oversized public page selections', async () => {
+  const input = saved(brief, source);
+  for (const name of ['other', 'dm-secret', 'vault-secret']) {
+    await assert.rejects(readHandoffPage(input, name, brief.id), /Invalid public/);
+    if (name !== 'other') {
+      await assert.rejects(readHandoffPage({ ...input, page: { ...input.page, channel: name } }, name, brief.id), /Invalid public/);
+      await assert.rejects(readHandoff({ ...bundle, channel: name }), /public channel/);
+    }
+  }
+  for (const invalid of [saved(source), saved(brief, brief), saved(brief, source, source),
+    saved(brief, ...Array(50).fill(null)), { ...input, page: { ...input.page, count: 1 } }]) {
+    await assert.rejects(select(invalid));
+  }
+  assert.equal((await select(saved(brief, source, ...Array(48).fill(null)))).status, 'verified');
+});
+
+test('only verified same-author sequence collisions make selected evidence incomplete', async () => {
+  const other = await sign({ text: 'Uncited peer record' }, { key: peer });
+  const duplicate = await sign({ text: 'Another signed record' });
+  for (const extra of [other, duplicate]) {
+    const fromBundle = await readHandoff({ ...bundle, sources: [source, extra] }, now);
+    assert.equal(fromBundle.status, 'incomplete');
+    assert.match(fromBundle.markdown, /author sequence/);
+    assert.deepEqual(await select(saved(extra, source, brief)), fromBundle);
+    const altered = { ...extra, payload: { text: 'Altered' } };
+    assert.equal((await select(saved(altered, source, brief))).status, 'verified');
+  }
+});
+
+test('page CLI requires exact arguments, bounded UTF-8 and explicit public keys', () => {
+  const script = fileURLToPath(new URL('./read.mjs', import.meta.url));
+  const run = (input, args = ['--page', channel, brief.id]) =>
+    spawnSync(process.execPath, [script, ...args], { input, encoding: 'utf8', timeout: 5000 });
+  const json = JSON.stringify(saved(source, brief));
+  assert.equal(run(json).status, 0);
+  assert.equal(run(JSON.stringify(saved(brief))).status, 1);
+  for (const result of [run(json, ['--page']), run(json, ['--unknown']), run(Buffer.from([255])), run(' '.repeat(65537))]) {
+    assert.equal(result.status, 2);
+    assert.equal(result.stdout, '');
+  }
 });
 
 test('CLI distinguishes complete, incomplete and oversized inputs', () => {

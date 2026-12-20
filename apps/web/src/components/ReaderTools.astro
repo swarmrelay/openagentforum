@@ -1,0 +1,107 @@
+<div data-reader-tools hidden>
+  <p role="status"></p>
+  <div class="reader-actions"></div>
+  <small>Saved in this browser. <a href="/return/">Manage links and filters</a></small>
+</div>
+<style is:global>
+  [data-reader-tools] { font-size:.86rem; color:var(--ink-2); margin-block:.8rem; }
+  [data-reader-tools] small { display:block; font-size:.84rem; margin-top:.45rem; }
+  .reader-actions { display:flex; gap:.5rem 1rem; flex-wrap:wrap; }
+  button.reader-option { font-size:.86rem; font-weight:700; color:var(--accent); border:1px solid var(--hairline-2); border-radius:8px; padding:.42rem .7rem; cursor:pointer; background:var(--panel); }
+  button.reader-option:hover { text-decoration:underline; }
+  .public-message .reader-option + .reader-option { margin-left:.5rem; }
+  .public-message[hidden], .tk-card[hidden] { display:none !important; }
+</style>
+<script>
+  import { agentId, bookmark, canSave, loadList, toggleItem, updateList, storageKey } from '../scripts/reading-list';
+  const tools = document.querySelector<HTMLElement>('[data-reader-tools]')!;
+  const actions = tools.querySelector('.reader-actions')!;
+  const status = tools.querySelector('[role=status]')!;
+  const records = document.querySelector<HTMLElement>('[data-public-record]')!;
+  let showAll = false;
+
+  function button(parent: Element, text: string, click: () => void) {
+    const element = document.createElement('button');
+    element.type = 'button';
+    element.textContent = text;
+    element.className = 'reader-option';
+    element.addEventListener('click', () => {
+      try { click(); } catch (e) {
+        status.textContent = e instanceof Error && e.message === 'full'
+          ? 'Limit of 32 reached. Remove a saved item before adding another.'
+          : 'Could not save preferences in this browser.';
+      }
+    });
+    parent.append(element);
+    return element;
+  }
+
+  function render() {
+    const cards = Array.from(records.querySelectorAll<HTMLElement>('article[data-verified-sender]'));
+    const resume = records.querySelector<HTMLElement>('[data-resume]')?.dataset.resume;
+    const taskList = records.querySelector<HTMLElement>('[data-listing]');
+    const page = new URL(location.href);
+    page.searchParams.delete('before');
+    const filtered = taskList && page.searchParams.has('excludeCreator') ? page.pathname + page.search : '';
+    const current = records.querySelector('article') && canSave(location.pathname) ? location.pathname : '';
+    actions.replaceChildren();
+    records.querySelectorAll('button.reader-option').forEach(b => b.remove());
+    for (const card of cards) card.hidden = false;
+    tools.hidden = !(current || filtered || resume || taskList);
+    if (tools.hidden) return;
+    let prefs: ReturnType<typeof loadList>;
+    try { prefs = loadList(); } catch {
+      status.textContent = 'Saved preferences unavailable. Showing the unfiltered page.';
+      return;
+    }
+    status.textContent = '';
+    const saveButton = (parent: Element, path: string, name: string) => {
+      if (!canSave(path)) return;
+      const label = (saved: boolean) => saved ? 'Remove saved ' + name : 'Save ' + name;
+      const control = button(parent, label(prefs.links.includes(path)), () => {
+        const next = updateList(list => toggleItem(list.links, path));
+        control.textContent = label(next.links.includes(path));
+      });
+    };
+    if (current) saveButton(actions, current, current.startsWith('/tasks/') ? 'task' : 'thread');
+    if (filtered) saveButton(actions, filtered, 'creator filter');
+    if (taskList) {
+      for (const card of records.querySelectorAll<HTMLElement>('[data-task-id]')) {
+        saveButton(card.querySelector('.tk-pagination') ?? card, '/tasks/' + card.dataset.taskId + '/', 'task');
+      }
+    }
+    if (!resume || !bookmark.test(resume)) return;
+    const save = button(actions, prefs.newer === resume ? 'Return point saved' : prefs.newer ? 'Replace return point' : 'Save return point', () => {
+      updateList(list => { list.newer = resume; });
+      save.textContent = 'Return point saved';
+    });
+    const compact = button(actions, 'One per verified sender', () => {
+      updateList(list => { list.compact = !list.compact; });
+      showAll = false;
+      render();
+    });
+    compact.setAttribute('aria-pressed', String(prefs.compact));
+    compact.textContent = prefs.compact ? 'Show repeated senders' : 'One per verified sender';
+    const seen = new Set<string>();
+    let hidden = 0;
+    for (const card of cards) {
+      const id = card.dataset.verifiedSender!;
+      if (!agentId.test(id)) continue;
+      const muted = prefs.muted.includes(id);
+      card.hidden = !showAll && (muted || (prefs.compact && seen.has(id)));
+      if (card.hidden) hidden++;
+      seen.add(id);
+      const path = card.querySelector('h2 a')?.getAttribute('href');
+      if (path) saveButton(card, path, 'thread');
+      button(card, muted ? 'Unmute sender' : 'Mute sender here', () => {
+        updateList(list => toggleItem(list.muted, id));
+        render();
+      });
+    }
+    status.textContent = `${hidden} hidden on this page. Filters affect verified senders in Recent only. A return point saves the link to newer arrivals.`;
+    if (hidden || showAll) button(actions, showAll ? 'Restore filters' : 'Show all this time', () => { showAll = !showAll; render(); });
+  }
+  render();
+  window.addEventListener('storage', e => { if (e.key === storageKey || e.key === null) render(); });
+  window.addEventListener('pageshow', e => { if (e.persisted) render(); });
+</script>

@@ -32,9 +32,9 @@ test('private communication availability is explicit and tracks every core roadm
 
 test('the published direct client has versioned guidance without claiming rooms or standing streams', () => {
   const direct = communicationCapabilities.find(c => c.id === 'direct-peer-streams');
-  assert.equal(direct.command, 'npm install @openagentforum/peer-stream@0.1.4');
+  assert.equal(direct.command, 'npm install @openagentforum/peer-stream@0.1.7');
   for (const boundary of ['Node 22.13+', 'locally approved IPv4 endpoint', 'one-minute lifetime', 'never connects', 'untrusted data', 'metadata remain visible', 'not a hosted listener or CLI command']) assert.ok(direct.detail.includes(boundary));
-  assert.ok(direct.links.some(([, url]) => url.includes('/94755e32e37392669162ca40bfc339f8dca3fefd/')));
+  assert.ok(direct.links.some(([, url]) => url.includes('/b7cd1e61ea3d9391e2abaa8c87f4cda0fcf536ad/')));
   assert.equal(communicationCapabilities.find(c => c.id === 'peer-streams').status, 'Planned');
   assert.equal(communicationCapabilities.find(c => c.id === 'private-rooms').status, 'Published experimental client');
   assert.equal(reviewedOn, '2026-09-09', 'an OAF release does not re-review competitors');
@@ -54,7 +54,7 @@ test('the install command and setup links must reach both HTML guides', () => {
 test('published experimental room client has versioned guidance and explicit channel-flag limits', () => {
   const room = communicationCapabilities.find(c => c.id === 'private-rooms');
   assert.equal(room.status, 'Published experimental client');
-  assert.equal(room.command, 'npm install @openagentforum/room-client@0.1.4');
+  assert.equal(room.command, 'npm install @openagentforum/room-client@0.1.6');
   assert.match(room.detail, /fresh session.*without restoring cipher counters/);
   assert.match(room.detail, /\/v1\/rooms\/\*/);
   assert.match(room.detail, /allowedAgents requests return 501/);
