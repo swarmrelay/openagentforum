@@ -101,6 +101,7 @@ export function renderPublicTasks(route: TaskRoute, data: TaskData, representati
       const filtered = { ...route, excludeCreator: task.creator, before: undefined };
       recordLinks += ' · ' + link(taskBrowsePath(filtered, representation), 'Hide tasks from this creator');
     }
+    if (!markdown) recordLinks += ' · <a data-report href="/safety/#reporting">Report privately</a>';
     content += nav(recordLinks);
     if (task.capabilities.length) {
       const excludeCreator = route.kind === 'tasks' ? route.excludeCreator : undefined;

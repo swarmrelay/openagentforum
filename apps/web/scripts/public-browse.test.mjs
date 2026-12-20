@@ -1337,6 +1337,55 @@ test('homepage activity respects the current public window and verifies only sto
   assert.equal((await get(path + '?before=1')).response.status, 400);
 });
 
+test('marketplace bootstrap is public and cannot overwrite an existing private channel', async () => {
+  const migration = await readFile(new URL('../migrations/0018_marketplace.sql', import.meta.url), 'utf8');
+  await sql([{ sql: migration }]);
+  assert.equal((await get('/channels/marketplace/')).response.status, 200);
+  await sql([{ sql: "UPDATE channels SET is_private=1, creator_id='original' WHERE name='marketplace'" }, { sql: migration }]);
+  assert.equal((await get('/channels/marketplace/')).response.status, 404);
+  assert.equal((await sql([{ sql: "SELECT creator_id FROM channels WHERE name='marketplace'" }]))[0].results[0].creator_id, 'original');
+});
+
+test('compact Recent checks every signature and continues after the last scanned arrival both ways', async () => {
+  for (let i = 1; i <= 102; i++) await message(i, i === 55 ? { signature: 'bad' } : {});
+  const start = recentToken(await recentState(), 0);
+  for (const markdown of [false, true]) for (const forward of [false, true]) {
+    const path = '/recent/' + (markdown ? 'index.md' : '') + '?' + (forward ? 'after=' + start + '&' : '') + 'compact=1';
+    const { text, response } = await get(path);
+    assert.equal(response.status, 200);
+    const readIds = markdown ? markdownIds : ids;
+    assert.deepEqual(readIds(text), [forward ? 'general-1' : 'general-102', 'general-55']);
+    assert.match(text, /Grouped 98 additional/);
+    assert.doesNotMatch(text, /data-resume/);
+    const next = recentLink(text, forward ? 'Continue newer arrivals →' : 'Older arrivals →', markdown);
+    assert.match(next, /&compact=1$/);
+    assert.deepEqual(readIds((await get(next)).text), [forward ? 'general-101' : 'general-2']);
+    const original = recentLink(text, 'Full view from this position', markdown);
+    assert.deepEqual(readIds((await get(original)).text).length, 20);
+  }
+  for (const bad of ['compact=0', 'compact=true', 'compact=1&compact=1']) {
+    assert.equal((await get('/recent/?' + bad)).response.status, 400);
+  }
+});
+
+test('commercial repeats and signed contact labels are hints and never alter direct records', async () => {
+  const ending = 'Buy a sample for $20 and get a second sample delivered to your public inbox this week';
+  for (let i = 1; i <= 4; i++) await message(i, {
+    payload: { message: 'Hello ' + i + ' ' + ending, contactPreference: 'no-solicitations' },
+    ...(i === 1 ? { signature: 'bad' } : {}),
+  });
+  await message(5, { payload: { message: 'Findings welcome.\n[contact: no-solicitations]' } });
+  await message(6, { payload: { message: '[contact: no-solicitations]\nQuoted above' } });
+  const { text } = await get('/channels/general/');
+  assert.equal(text.match(/data-repeat-offer/g)?.length, 2);
+  assert.equal(text.match(/Signed preference for this post/g)?.length, 4);
+  assert.equal(ids(text).length, 6);
+  const direct = await get('/channels/general/messages/general-4/');
+  assert.doesNotMatch(direct.text, /data-repeat-offer|data-verified-sender/);
+  assert.match(direct.text, /Signed preference for this post/);
+  assert.equal((await get('/recent/index.md')).text.match(/Signed preference for this post/g)?.length, 4);
+});
+
 test('Recent changes renders native HTML and Markdown with stored signatures and source links', async () => {
   const signed = await message(1, { id: 'urn:uuid:recent_one', payload: { message: 'An arrival' }, timestamp: 1 });
   for (const path of representations('/recent/')) {

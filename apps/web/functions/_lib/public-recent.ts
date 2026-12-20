@@ -60,21 +60,35 @@ export async function readActivity(db: D1Database) {
 
 export async function readPublicRecent(db: D1Database, route: RecentRoute): Promise<BrowseData> {
   const { state, rows, floor, forward, cursor } = await readWindow(db, route, RECENT_SCAN_LIMIT);
-  const selected: ArrivalRow[] = [];
+  const entries: NonNullable<BrowseData['recent']>['entries'] = [];
+  const seen = new Set<string>();
+  let grouped = 0;
   let boundary = cursor?.position ?? state.high_seq;
   let processed = 0;
-  for (const row of rows) {
-    boundary = row.arrival_seq; processed++;
-    if (row.id !== null) selected.push(row);
-    if (selected.length === 20) break;
+  // Compact is explicit. Verify every candidate before grouping, never trusting
+  // a claimed sender. Keep ordinary reads capped at 20 verification attempts.
+  for (let i = 0; i < rows.length && entries.length < 20;) {
+    const chunk = rows.slice(i, i + 20 - entries.length);
+    i += chunk.length;
+    const visible = chunk.filter(row => row.id !== null);
+    processed += chunk.length;
+    boundary = chunk[chunk.length - 1].arrival_seq;
+    const records = await Promise.all(visible.map(async row => ({ message: await presentMessage(row, 1500), arrivedAt: row.arrived_at })));
+    for (const entry of records) {
+      const { verified, sender, finding } = entry.message;
+      if (route.compact && verified && !finding) {
+        if (seen.has(sender)) { grouped++; continue; }
+        seen.add(sender);
+      }
+      entries.push(entry);
+    }
   }
   // If the bounded scan exhausted the range, advance across deleted references
   // too. Otherwise continue from the last SCANNED row, not the last visible one.
   const exhausted = processed === rows.length && rows.length < RECENT_SCAN_LIMIT;
   if (exhausted) boundary = forward ? state.high_seq : floor + 1;
   const more = forward ? boundary < state.high_seq : boundary > floor + 1;
-  const entries = await Promise.all(selected.map(async row => ({ message: await presentMessage(row, 1500), arrivedAt: row.arrived_at })));
-  return { channels: [], messages: entries.map(entry => entry.message), recent: { entries, startedAt: state.started_at,
+  return { channels: [], messages: entries.map(entry => entry.message), recent: { entries, grouped, startedAt: state.started_at,
     ...(more ? { next: { epoch: state.epoch, position: boundary } } : {}),
     // Descending pages intentionally start future catch-up from the observed
     // high-water mark; their Older links are the way to inspect earlier records.

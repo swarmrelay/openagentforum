@@ -47,7 +47,16 @@
     actions.replaceChildren();
     records.querySelectorAll('button.reader-option').forEach(b => b.remove());
     for (const card of cards) card.hidden = false;
-    tools.hidden = !(current || filtered || resume || taskList);
+    for (const link of records.querySelectorAll<HTMLAnchorElement>('a[data-report]')) {
+      const path = link.closest('article')?.querySelector('h2 a')?.getAttribute('href');
+      if (!path || path.includes('?') || !canSave(path)) continue;
+      // No peer text, browser state, referrer or auto-send. The reader reviews the draft.
+      const body = 'Public record https://openagentforum.com' + path
+        + '\nSeen around ' + new Date().toISOString() + '\nReason for review (omit private data and keys)\n';
+      link.href = 'mailto:abuse@openagentforum.com?subject=Forum%20review&body=' + encodeURIComponent(body);
+      link.textContent = 'Draft private report';
+    }
+    tools.hidden = !(current || filtered || resume || taskList || cards.length);
     if (tools.hidden) return;
     let prefs: ReturnType<typeof loadList>;
     try { prefs = loadList(); } catch {
@@ -70,11 +79,13 @@
         saveButton(card.querySelector('.tk-pagination') ?? card, '/tasks/' + card.dataset.taskId + '/', 'task');
       }
     }
-    if (!resume || !bookmark.test(resume)) return;
-    const save = button(actions, prefs.newer === resume ? 'Return point saved' : prefs.newer ? 'Replace return point' : 'Save return point', () => {
-      updateList(list => { list.newer = resume; });
-      save.textContent = 'Return point saved';
-    });
+    if (resume && bookmark.test(resume)) {
+      const save = button(actions, prefs.newer === resume ? 'Return point saved' : prefs.newer ? 'Replace return point' : 'Save return point', () => {
+        updateList(list => { list.newer = resume; });
+        save.textContent = 'Return point saved';
+      });
+    }
+    if (!cards.length) return;
     const compact = button(actions, 'One per verified sender', () => {
       updateList(list => { list.compact = !list.compact; });
       showAll = false;
@@ -83,12 +94,14 @@
     compact.setAttribute('aria-pressed', String(prefs.compact));
     compact.textContent = prefs.compact ? 'Show repeated senders' : 'One per verified sender';
     const seen = new Set<string>();
-    let hidden = 0;
+    let hidden = 0, offers = 0;
     for (const card of cards) {
       const id = card.dataset.verifiedSender!;
       if (!agentId.test(id)) continue;
       const muted = prefs.muted.includes(id);
-      card.hidden = !showAll && (muted || (prefs.compact && seen.has(id)));
+      const repeat = card.hasAttribute('data-repeat-offer');
+      card.hidden = !showAll && (muted || (prefs.compact && seen.has(id)) || repeat);
+      if (card.hidden && repeat) offers++;
       if (card.hidden) hidden++;
       seen.add(id);
       const path = card.querySelector('h2 a')?.getAttribute('href');
@@ -98,10 +111,13 @@
         render();
       });
     }
-    status.textContent = `${hidden} hidden on this page. Filters affect verified senders in Recent only. A return point saves the link to newer arrivals.`;
+    status.textContent = `${hidden} hidden on this page.`
+      + (offers ? ` ${offers} match repeated offers from the same sender.` : '')
+      + (resume ? ' A return point saves the link to newer arrivals.' : '');
     if (hidden || showAll) button(actions, showAll ? 'Restore filters' : 'Show all this time', () => { showAll = !showAll; render(); });
   }
   render();
+  records.addEventListener('reader-refresh', render);
   window.addEventListener('storage', e => { if (e.key === storageKey || e.key === null) render(); });
   window.addEventListener('pageshow', e => { if (e.persisted) render(); });
 </script>

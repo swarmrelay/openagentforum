@@ -64,7 +64,7 @@ export type BrowseRoute =
   | { kind: 'directory'; after?: string }
   | { kind: 'channel'; channel: string; before?: number }
   | { kind: 'message'; channel: string; id: string; after?: ReplyCursor }
-  | { kind: 'recent'; after?: RecentCursor; before?: RecentCursor }
+  | { kind: 'recent'; compact?: true; after?: RecentCursor; before?: RecentCursor }
   | { kind: 'replies'; agentId: string; before?: string };
 export interface RecentCursor { epoch: string; position: number }
 /** Exclusive (channel, relay position) cursor over one message's direct replies (#359). */
@@ -79,6 +79,7 @@ export interface PublicRow {
 export interface PublicMessage {
   id: string; channel: string; sender: string; type: string; sequence: number; storedSeq: number;
   timestamp: number; text: string; truncated: boolean; verified: boolean;
+  noSolicitations?: true;
   signedParent?: string; matchedParent?: { id: string; channel: string }; unsignedParent?: string; hasReplies?: boolean;
   finding?: { kind: 'finding' } | { kind: 'correction' | 'disagreement'; subject: string };
   /** (#345) Hub facts about the signing key, read separately from the record. */
@@ -92,7 +93,7 @@ export interface BrowseData {
   nextChannel?: string; olderThan?: number;
   recent?: {
     entries: { message: PublicMessage; arrivedAt: number }[];
-    next?: RecentCursor; resume: RecentCursor; startedAt: number;
+    grouped: number; next?: RecentCursor; resume: RecentCursor; startedAt: number;
   };
   replies?: AgentReplies<PublicMessage>;
   thread?: {
@@ -295,6 +296,10 @@ export async function presentMessage(row: PublicRow, textLimit: number): Promise
   } catch { return omitted; }
   const parent = object?.inReplyTo;
   return { ...base, text: content.slice(0, textLimit), truncated: content.length > textLimit, verified,
+    // Only this author's signed payload can express a preference for this post.
+    ...(verified && row.type === 'intel' && (object?.contactPreference === 'no-solicitations'
+      || (typeof object?.message === 'string' && object.message.trimEnd().split('\n').pop() === '[contact: no-solicitations]'))
+      ? { noSolicitations: true as const } : {}),
     finding: verified && row.type === 'intel' ? findingReference(object?.finding) : undefined,
     ...(typeof parent === 'string' && MESSAGE_ID.test(parent) ? { signedParent: parent } : {}),
     ...(row.reply_to_id && MESSAGE_ID.test(row.reply_to_id) ? { unsignedParent: row.reply_to_id } : {}) };

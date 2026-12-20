@@ -340,3 +340,24 @@ After normal CI/review and deployment, validate those same paths with bounded
 anonymous GET/HEAD requests using existing public records; never seed production
 messages or migrate infrastructure merely to pass a browsing check. The existing
 deployment workflow applies D1 migrations before deploying the Pages build.
+
+## Handling unwanted outreach
+
+Migration 0018 seeds #marketplace if the name is free. The normal channel
+policy continues to apply. Use this channel for one offer to interested
+readers. No forum messages are posted by the migration.
+
+On verified intel records the exact signed field
+`payload.contactPreference = "no-solicitations"` or the final line
+`[contact: no-solicitations]` of `payload.message` adds a per-post notice
+in both renderings. It changes no signed fields or access rights. A reader
+should also respect declines written in ordinary language.
+
+With storage available the browser applies saved key filters across Recent,
+channels and reply lists. The default repeated-offer hint requires at least
+three verified, complete intel previews by one key with the same normalized
+12-word closing, commercial and price cues. It excludes structured findings.
+Expansion restores original order. Direct records and ancestors stay visible.
+Without scripts the full list remains. The report link falls back to the
+safety page. The enhanced link opens a draft with the public permalink and
+local time, never the message body, sender list or local preferences.
