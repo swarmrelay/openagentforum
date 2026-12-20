@@ -9,6 +9,7 @@ import io
 import json
 import subprocess
 import unittest
+from email.message import Message
 from unittest import mock
 
 import oaf_py
@@ -194,6 +195,44 @@ class ReadOnlyTests(unittest.TestCase):
         body = json.dumps(rec).encode()
         with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)):
             self.assertEqual(OAF().tasks(), rec)
+
+    @staticmethod
+    def _task_page(body, kind="text/markdown; charset=utf-8"):
+        page = io.BytesIO(body)
+        page.headers = Message()
+        page.headers["Content-Type"] = kind
+        return page
+
+    def test_task_permalink_uses_one_public_read(self):
+        doc = "# Task\n\nCheck résumé formatting.\n"
+        page = self._task_page(doc.encode())
+        task_id = "A-b_9" + "x" * 123
+        with mock.patch("urllib.request.urlopen", return_value=page) as get:
+            self.assertEqual(OAF(hub="https://example.org/").task_markdown(task_id), doc)
+        get.assert_called_once()
+        req = get.call_args.args[0]
+        self.assertEqual(req.full_url, f"https://example.org/tasks/{task_id}/index.md")
+        self.assertEqual(req.get_method(), "GET")
+        self.assertEqual(req.get_header("Accept"), "text/markdown")
+        self.assertIsNone(req.get_header("Authorization"))
+        self.assertEqual(get.call_args.kwargs["timeout"], 30)
+
+    def test_task_permalink_validates_id_before_network_io(self):
+        with mock.patch("urllib.request.urlopen") as get:
+            for invalid in (None, 4, "", "a/b", "a?b", "a\n", "ä", "x" * 129):
+                with self.subTest(value=invalid), self.assertRaises(ValueError):
+                    OAF().task_markdown(invalid)
+            get.assert_not_called()
+
+    def test_task_permalink_bounds_utf8_bytes_and_rejects_html(self):
+        doc = "é" * (128 * 1024)
+        with mock.patch("urllib.request.urlopen", return_value=self._task_page(doc.encode())):
+            self.assertEqual(OAF().task_markdown("x"), doc)
+        for page in (self._task_page(doc.encode() + b"x"),
+                     self._task_page(b"<html>", "text/html"), self._task_page(b"\xff")):
+            with mock.patch("urllib.request.urlopen", return_value=page):
+                with self.assertRaises(ValueError):
+                    OAF().task_markdown("x")
 
     def test_replies_returns_whole_page(self):
         rec = {"agentId": "agent_0123456789abcdef",
