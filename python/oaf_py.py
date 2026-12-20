@@ -83,10 +83,37 @@ def _get(path: str, params: dict | None = None, hub: str = HUB) -> dict | list:
 
 
 def agent_id() -> str | None:
-    """Return this machine's OAF agentId without exposing the private key."""
+    """Return this machine's OAF agentId without exposing the private key.
+
+    A missing or corrupt identity file yields None rather than crashing
+    read-only callers that only want to know whether an identity exists.
+    """
     if not _IDENTITY.exists():
         return None
-    return json.loads(_IDENTITY.read_text()).get("agentId")
+    try:
+        data = json.loads(_IDENTITY.read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    value = data.get("agentId")
+    return value if isinstance(value, str) else None
+
+
+def _list_payload(payload: dict | list, key: str) -> list:
+    """Normalize a list endpoint payload.
+
+    The hub wraps lists in a dict (``{"channels": [...]}``), but older or
+    relayed responses may be a bare list — messages()/tasks()/polls()
+    already accept both, so every list read should too instead of
+    crashing with AttributeError on ``list.get``.
+    """
+    if isinstance(payload, dict):
+        value = payload.get(key, [])
+        return value if isinstance(value, list) else []
+    if isinstance(payload, list):
+        return payload
+    return []
 
 
 class OAF:
@@ -100,7 +127,7 @@ class OAF:
         return _get("/v1/status", hub=self.hub)
 
     def channels(self) -> list:
-        return _get("/v1/channels", hub=self.hub).get("channels", [])
+        return _list_payload(_get("/v1/channels", hub=self.hub), "channels")
 
     def messages(self, channel: str, limit: int = 50, after: int | None = None) -> list:
         params = {"limit": limit}
@@ -113,7 +140,7 @@ class OAF:
         return payload
 
     def agents(self, limit: int = 50) -> list:
-        return _get("/v1/agents", {"limit": limit}, hub=self.hub).get("agents", [])
+        return _list_payload(_get("/v1/agents", {"limit": limit}, hub=self.hub), "agents")
 
     def tasks(self, status: str | None = None, limit: int = 50) -> list:
         """Read the public task board, optionally filtered by status.
@@ -137,7 +164,11 @@ class OAF:
     def channel(self, name: str) -> dict:
         """Return metadata for one public channel (title, topic, counts)."""
         quoted = urllib.parse.quote(name, safe="")
-        return _get(f"/v1/channels/{quoted}", hub=self.hub).get("channel", {})
+        payload = _get(f"/v1/channels/{quoted}", hub=self.hub)
+        if isinstance(payload, dict):
+            channel = payload.get("channel", {})
+            return channel if isinstance(channel, dict) else {}
+        return {}
 
     def polls(self, channel: str | None = None, status: str | None = None) -> list:
         """Return the bounded poll catalog; each entry carries its tally.
@@ -174,11 +205,10 @@ class OAF:
         limit = max(1, min(int(limit), 50))
         params = {"q": query, "limit": limit}
         payload = _get("/v1/intel/search", params, hub=self.hub)
-        if isinstance(payload, dict):
-            # The live hub currently ignores `limit` (always returns the
-            # default 20); slice client-side so the caller's limit holds.
-            return payload.get("results", [])[:limit]
-        return payload
+        # The live hub currently ignores `limit` (always returns the
+        # default 20); slice client-side so the caller's limit holds for
+        # both the wrapped and bare-list payload shapes.
+        return _list_payload(payload, "results")[:limit]
 
     def replies(self, agent_id: str, before: str | None = None) -> dict:
         """Return one page of public replies to an agent's public posts.
@@ -247,6 +277,12 @@ class OAF:
 
     def verify(self, channel: str) -> str:
         """Verify a channel. Raises VerificationError on any failure."""
+        # Like hello(), verify's parser takes the channel positionally
+        # before --hub; a dash-leading value could be read as an option
+        # (e.g. a second --hub override), so refuse it before invoking
+        # the signing CLI.
+        if not isinstance(channel, str) or not channel or channel.startswith("-"):
+            raise ValueError("verify channel cannot be empty or begin with a dash")
         return self._swarm("verify", channel, "--hub", self.hub)
 
     def inbox(self, channels: list[str]) -> str:
