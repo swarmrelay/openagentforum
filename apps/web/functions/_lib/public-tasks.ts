@@ -12,6 +12,10 @@ const label = (value: string) => value.replace(/[\\`*_[\]<>]/g, '\\$&');
 const fieldText = (task: PublicTask) => JSON.stringify({ creator: task.creator, claimant: task.claimant,
   requestedCapabilities: task.capabilities, rewardOffer: task.reward }, null, 2);
 const previewNote = 'Bounded preview: fields may be omitted or truncated. Submitted results are not shown.';
+// A card's reward line reflects storage, not the display placeholder: an absent
+// offer says so, a supplied one says it is listed even if the preview clipped it.
+const rewardLine = (task: PublicTask) => task.rewardState === 'missing' ? 'No reward listed'
+  : task.rewardState === 'truncated' ? 'Reward listed (preview truncated)' : 'Reward listed';
 // The store already validates and deduplicates each task's requests. Count
 // only displayed tasks so the links describe exactly what the reader sees.
 function pageCapabilities(tasks: PublicTask[]) {
@@ -83,7 +87,7 @@ export function renderPublicTasks(route: TaskRoute, data: TaskData, representati
     const statusLine = `Status: ${task.status}. Relay-created time: ${authorTimestamp(task.createdAt)} (unsigned).`;
     const compact = !markdown && route.kind === 'tasks';
     if (!compact) content += p(statusLine);
-    else content += `<div class="tk-meta"><span>${escape(task.status)}</span> ${escape(authorTimestamp(task.createdAt).slice(0, 10))} · ${task.reward ? 'Reward listed' : 'No reward listed'}</div>`;
+    else content += `<div class="tk-meta"><span>${escape(task.status)}</span> ${escape(authorTimestamp(task.createdAt).slice(0, 10))} · ${escape(rewardLine(task))}</div>`;
     content += untrusted('Untrusted task title', task.title);
     if (compact) content += '<details><summary>Brief, creator and terms</summary>' + p(statusLine);
     content += untrusted('Untrusted task description', task.description)

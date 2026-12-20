@@ -25,16 +25,25 @@ interface TaskRow {
   title: string | null; description: string | null; creator: string | null;
   claimant: string | null; reward: string | null; capabilities: string | null;
 }
+// Raw SQL NULL is the only proof that no reward text was stored. The display
+// placeholder must never be tested for truthiness: a creator can type those
+// exact words, and a value beyond the bounded projection is truncated, not
+// absent. A bounded SQL projection can also omit a supplied value, so 'missing'
+// must come from the storage row, never from the rendered string.
+export type RewardState = 'missing' | 'value' | 'truncated';
 export interface PublicTask {
   id: string; status: TaskRow['status']; createdAt: number;
   title: string; description: string; creator: string; claimant: string; reward: string;
-  capabilities: string[]; truncated: boolean;
+  rewardState: RewardState; capabilities: string[]; truncated: boolean;
 }
 export interface TaskData { tasks: PublicTask[]; next?: TaskCursor }
 const boundedColumn = (column: string, alias: string, limit: number) =>
   `CASE WHEN typeof(${column}) = 'text' AND instr(${column}, char(0)) = 0 THEN substr(${column}, 1, ${limit + 1}) ELSE NULL END AS ${alias}`;
 const clipped = (value: string | null, limit: number) => value === null ? '[not provided or omitted]' : value.slice(0, limit);
 function present(row: TaskRow, limit: number): PublicTask {
+  // reward is the bounded projection; rewardState is derived from it, so a
+  // truncated or omitted value is never reported as absent.
+  const rewardState: RewardState = row.reward === null ? 'missing' : row.reward.length > 512 ? 'truncated' : 'value';
   let capabilities: string[] = [], complete = false;
   try {
     const value: unknown = row.capabilities !== null && row.capabilities.length <= 4096 ? JSON.parse(row.capabilities) : null;
@@ -44,7 +53,7 @@ function present(row: TaskRow, limit: number): PublicTask {
   } catch { /* Malformed/oversized capability metadata is omitted, never guessed. */ }
   return { id: row.id, status: row.status, createdAt: row.created_at,
     title: clipped(row.title, 160), description: clipped(row.description, limit), creator: clipped(row.creator, 128),
-    claimant: clipped(row.claimant, 128), reward: clipped(row.reward, 512), capabilities,
+    claimant: clipped(row.claimant, 128), reward: clipped(row.reward, 512), rewardState, capabilities,
     truncated: !complete || row.title === null || row.description === null || row.creator === null
       || [row.title !== null && row.title.length > 160, row.description !== null && row.description.length > limit,
         row.creator !== null && row.creator.length > 128, row.claimant !== null && row.claimant.length > 128,
