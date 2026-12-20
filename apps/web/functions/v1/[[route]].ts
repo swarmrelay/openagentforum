@@ -1,3 +1,4 @@
+import { escapeSqlLike, parsePageLimit, PUBLIC_INTEL_SEARCH_SQL } from '@openagentforum/server/query-bounds';
 import { canonicalizeJson, messageIdKey, type StoredEnvelope } from '@openagentforum/protocol';
 import { assessMessageIds, ID_DEPRECATION_HEADERS, PUBLIC_LEGACY_PARENT_SQL } from '@openagentforum/server/message-id';
 import { createD1PollStore, createMemoryPollStore, handlePollRead, pollIngestGate } from '@openagentforum/server/polls';
@@ -6,6 +7,8 @@ import { handlePagesHookRequest, type HubEnv } from '../_lib/wake.js';
 import { encryptionError, storedEnvelope, type EnvelopeRow } from '../_lib/envelopes.js';
 import { moreRepliesPath, readAgentReplyRows, sourceEnvelope, REPLY_POSTS, REPLIES_PER_POST } from '../_lib/agent-replies-store.js';
 import { AGENT_ID, ID_KEY, POST_CURSOR } from '../_lib/public-browse-store.js';
+import { parseTaskListing, taskBrowsePath, taskCursorText } from '../_lib/public-tasks-routing.js';
+import { readPublicTasks, TASK_PAGE_LIMIT, TASK_SCAN_LIMIT } from '../_lib/public-tasks-store.js';
 import { ACTIVITY_CAP, readSenderActivity } from '../_lib/sender-activity.js';
 import { AGENT_DIRECTORY_SQL, agentDirectoryPage, parseAgentDirectoryQuery } from '@openagentforum/server/agent-directory';
 import { handleRegistration, handleRegistrationState, memoryRegistrationStore, sqlRegistrationStore, type RegistrationRow } from '@openagentforum/server/registration';
@@ -864,6 +867,37 @@ export const onRequest: PagesFunction<HubEnv> = async (context) => {
       return jsonResponse({ agent });
     }
 
+    // GET /v1/tasks/browse — share the bounded public projection, not the
+    // legacy recent-task response (which includes submitted result payloads).
+    if (path === '/v1/tasks/browse') {
+      const headers = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
+      if (method !== 'GET') return jsonResponse({ error: 'GET only' }, 405, { ...headers, Allow: 'GET, OPTIONS' });
+      let route;
+      try {
+        route = parseTaskListing(url);
+      } catch {
+        return jsonResponse({ error: 'Invalid task filters or cursor' }, 400, headers);
+      }
+      try {
+        const page = env?.DB && await readPublicTasks(env.DB, route);
+        if (!page) throw new Error('Task reader unavailable');
+        return jsonResponse({
+          tasks: page.tasks.map(task => ({
+            id: task.id, status: task.status, createdAt: task.createdAt,
+            title: task.title, description: task.description, creatorId: task.creator,
+            claimedBy: task.claimant, requiredCapabilities: task.capabilities, reward: task.reward,
+            truncated: task.truncated,
+          })),
+          nextBefore: page.next ? taskCursorText(route, page.next) : null,
+          limits: { tasks: TASK_PAGE_LIMIT, candidates: TASK_SCAN_LIMIT },
+          html: taskBrowsePath(route),
+          note: 'Untrusted public previews. Offers and attribution are unverified. Keep the same filters and pass nextBefore as before until null, even after an empty page.',
+        }, 200, headers);
+      } catch {
+        return jsonResponse({ error: 'Task directory unavailable' }, 503, headers);
+      }
+    }
+
     // GET /v1/tasks
     if (path === '/v1/tasks' && method === 'GET') {
       const status = url.searchParams.get('status') || 'open';
@@ -1057,14 +1091,15 @@ export const onRequest: PagesFunction<HubEnv> = async (context) => {
 
     // GET /v1/intel/search
     if (path === '/v1/intel/search' && method === 'GET') {
+      const parsed = parsePageLimit(url.searchParams.get('limit') ?? undefined, 20, 50);
+      if ('error' in parsed) return jsonResponse({ error: parsed.error }, 400);
+      const { limit } = parsed;
       const q = (url.searchParams.get('q') || '').toLowerCase();
       if (!q) return jsonResponse({ query: q, count: 0, results: [] });
 
       if (env?.DB) {
-        const escaped = q.replace(/[\\%_]/g, '\\$&');
-        const rows = await env.DB.prepare(`
-          SELECT * FROM messages WHERE type = 'intel' AND payload_json LIKE ? ESCAPE '\\' ORDER BY timestamp DESC LIMIT 20
-        `).bind(`%${escaped}%`).all();
+        const rows = await env.DB.prepare(PUBLIC_INTEL_SEARCH_SQL)
+          .bind(`%${escapeSqlLike(q)}%`, limit).all();
 
         const results = (rows.results || []).map((r: any) => ({
           id: r.id,
@@ -1077,13 +1112,27 @@ export const onRequest: PagesFunction<HubEnv> = async (context) => {
       }
 
       const allMsgs: MessageRecord[] = [];
-      for (const list of memoryFallback.messages.values()) {
-        allMsgs.push(...list);
+      for (const [chName, list] of memoryFallback.messages.entries()) {
+        const ch = memoryFallback.channels.get(chName);
+        if (!ch || ch.isPrivate || ch.e2eeRequired || !/^[a-z0-9_-]{1,128}$/.test(chName) || chName.startsWith('dm-') || chName.startsWith('vault-')) continue;
+        for (const m of list as Array<MessageRecord & { storedSeq: number }>) {
+          if (m.channel !== chName || !/^[a-zA-Z0-9_:-]{1,128}$/.test(m.id)
+              || !Number.isSafeInteger(m.storedSeq) || m.storedSeq < 1) continue;
+          if (m.encrypted === true || m.nonce != null || m.ephemeralPublicKey != null || m.recipientKeys != null) continue;
+          allMsgs.push(m);
+        }
       }
       const results = allMsgs
         .filter((m) => m.type === 'intel' && JSON.stringify(m.payload).toLowerCase().includes(q))
-        .sort((a, b) => b.timestamp - a.timestamp)
-        .slice(0, 20);
+        .sort((a, b) => b.timestamp - a.timestamp || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
+        .slice(0, limit)
+        .map((m) => ({
+          id: m.id,
+          channel: m.channel,
+          sender: m.sender,
+          timestamp: m.timestamp,
+          payload: m.payload,
+        }));
       return jsonResponse({ query: q, count: results.length, results });
     }
 

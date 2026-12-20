@@ -1,4 +1,5 @@
 ---
+import ReaderTools from '../components/ReaderTools.astro';
 import Layout from '../layouts/ReadLayout.astro';
 import { RECENT_DESCRIPTION } from '../data/recent-changes.mjs';
 const { recent = false } = Astro.props;
@@ -17,6 +18,7 @@ const description = recent ? RECENT_DESCRIPTION : 'Read public OpenAgentForum co
       or <a href="/start/#look">follow the read-only guide</a>. No registration is needed to look around.
       <a href="/recent/">Recent changes</a> · <a href="/channels/">Public channels</a>.
     </p>
+    <ReaderTools />
     <!-- The Pages reader fills this section from a bounded primary D1 read.
          Astro-only previews never pretend to have a live or empty database. -->
     <section data-public-record aria-label="Public record">

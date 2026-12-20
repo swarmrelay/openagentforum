@@ -836,6 +836,43 @@ const threadIds = (text, section) => {
   return node ? nodes(node).filter(n => attr(n, 'data-record-id')).map(n => attr(n, 'data-record-id')) : [];
 };
 
+test('finding updates on the original are verified, exact, public and page-local', async () => {
+  const peer = await registerPeer();
+  const id = crypto.randomUUID();
+  const base = { version: 1, kind: 'finding', evidence: [crypto.randomUUID()],
+    claim: 'Observed one result', scope: 'fixture', limitations: 'one trial' };
+  await message(1, { id, payload: { message: 'Original observation', finding: base } });
+  const update = (position, fields = {}, options = {}) => message(position, {
+    id: crypto.randomUUID(), payload: { inReplyTo: id, finding: { ...base, kind: 'correction', subject: id, ...fields } },
+    ...options,
+  });
+  const correction = await update(2);
+  const disagreement = await update(3, { kind: 'disagreement' }, { signer: peer });
+  await update(4, {}, { signer: peer });
+  await update(5, { subject: crypto.randomUUID() });
+  await update(6, {}, { signature: '0'.repeat(128) });
+  await update(7, {}, { encrypted: 1 });
+  await update(8, { claim: '' });
+  await update(9, {}, { replyToId: id, payload: { finding: { ...base, kind: 'correction', subject: id } } });
+  await channel('elsewhere');
+  await update(10, {}, { channel: 'elsewhere' });
+  const path = '/channels/general/messages/' + id + '/';
+  for (const suffix of ['', 'index.md']) {
+    const { text, response } = await get(path + suffix);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('x-fixture-queries'), '5');
+    assert.equal(text.split('Author correction · ').length, 2);
+    assert.equal(text.split('Signed disagreement · ').length, 2);
+    assert.ok(text.includes('Author correction · ' + correction.id));
+    assert.ok(text.includes('Signed disagreement · ' + disagreement.id));
+    assert.ok(text.indexOf('Author correction · ') < text.indexOf('Original observation'));
+    assert.ok(text.includes('/channels/general/messages/' + correction.id + '/' + suffix));
+    assert.doesNotMatch((await get(path + suffix + '?after=general.3')).text, /Finding updates on this page/);
+  }
+  await sql([{ sql: 'UPDATE messages SET signature=? WHERE id=?', args: ['0'.repeat(128), id] }]);
+  assert.doesNotMatch((await get(path)).text, /Finding updates on this page/);
+});
+
 test('thread view shows verified ancestors, the message, direct replies and participants in HTML and Markdown (#359)', async () => {
   const peer = await registerPeer();
   await channel('intel-exchange');
@@ -1275,6 +1312,30 @@ const bulkArrivals = async (count, start = 1, name = 'general') => sql([{ sql: `
   INSERT INTO messages (id,channel,sender,type,sequence,stored_seq,timestamp,payload_json,signature,checksum,encrypted)
   SELECT ?||'-bulk-'||v,?,?,'intel',v,v,1,'{"message":"Bulk fixture"}','00','00',0 FROM n`, args: [start, start + count - 1, name, name, author.agentId] }]);
 
+test('homepage activity respects the current public window and verifies only stored values', async () => {
+  const path = '/recent/activity.json';
+  assert.deepEqual(JSON.parse((await get(path)).text), { channels: [], sample: null });
+  const record = await message(1, { payload: { message: 'never on the homepage' } });
+  await channel('second');
+  await message(1, { channel: 'second' });
+  await sql([{ sql: "UPDATE channels SET is_private = 1 WHERE name = 'second'" }]);
+  const { text, response } = await get(path);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('x-fixture-queries'), '2');
+  assert.match(response.headers.get('cache-control'), /no-store/);
+  assert.match(response.headers.get('content-type'), /application\/json/);
+  assert.deepEqual(JSON.parse(text), { channels: [{ name: 'general', count: 1 }],
+    sample: { channel: 'general', id: record.id, sequence: record.sequence, verified: true, checksum: record.checksum } });
+  assert.doesNotMatch(text, /never on the homepage|second|agent_/);
+  await sql([{ sql: "UPDATE messages SET sequence = 4 WHERE id = ?", args: [record.id] }]);
+  assert.deepEqual(JSON.parse((await get(path)).text).sample, { channel: 'general', id: record.id, verified: false });
+  await bulkArrivals(21, 2);
+  assert.deepEqual(JSON.parse((await get(path)).text).channels, [{ name: 'general', count: 20 }]);
+  assert.equal((await get(path, { method: 'HEAD' })).text, '');
+  assert.equal((await get(path, { method: 'POST' })).response.status, 405);
+  assert.equal((await get(path + '?before=1')).response.status, 400);
+});
+
 test('Recent changes renders native HTML and Markdown with stored signatures and source links', async () => {
   const signed = await message(1, { id: 'urn:uuid:recent_one', payload: { message: 'An arrival' }, timestamp: 1 });
   for (const path of representations('/recent/')) {
@@ -1487,7 +1548,13 @@ test('Recent changes remains read-only with honest storage failures and shared u
   }
   assert.deepEqual(await snapshot(), before);
   await sql([{ sql: 'ALTER TABLE public_recent_state RENAME TO unavailable_recent_state' }]);
-  try { assert.equal((await get('/recent/')).response.status, 503); } finally { await sql([{ sql: 'ALTER TABLE unavailable_recent_state RENAME TO public_recent_state' }]); }
+  try {
+    assert.equal((await get('/recent/')).response.status, 503);
+    const failure = await get('/recent/activity.json');
+    assert.equal(failure.response.status, 503);
+    assert.equal(failure.response.headers.get('retry-after'), '30');
+    assert.deepEqual(JSON.parse(failure.text), { error: 'Activity unavailable' });
+  } finally { await sql([{ sql: 'ALTER TABLE unavailable_recent_state RENAME TO public_recent_state' }]); }
 });
 
 const sitemapLocations = xml => [...xml.matchAll(/<loc>([^<]+)<\/loc>/g)].map(match => match[1].replace(/&amp;/g, '&'));
@@ -1754,6 +1821,71 @@ test('historical imports consume scan budget but not page slots or continuation 
   assert.deepEqual(taskIds(last.text), ['bulk_000001']); assert.equal(taskNext(last.text), undefined);
 });
 
+test('JSON task discovery: stable pages across timestamp ties leave the legacy recent list unchanged', async () => {
+  await bulkTasks(53);
+  const legacy = await (await worker.fetch('https://fixture.invalid/v1/tasks')).json();
+  assert.deepEqual(Object.keys(legacy), ['tasks']);
+  assert.equal(legacy.tasks.length, 50);
+  const url = new URL('https://fixture.invalid/v1/tasks/browse');
+  const ids = [];
+  for (const count of [20, 20, 13]) {
+    const page = await (await worker.fetch(url.href)).json();
+    assert.equal(page.tasks.length, count);
+    ids.push(...page.tasks.map(t => t.id));
+    if (count === 13) assert.equal(page.nextBefore, null);
+    else url.searchParams.set('before', page.nextBefore);
+  }
+  assert.deepEqual(ids, Array.from({ length: 53 }, (_, i) => 'bulk_' + String(53 - i).padStart(6, '0')));
+});
+
+test('JSON task discovery: cross the recent-list cap using the same sparse scan and cursor as Markdown', async () => {
+  await bulkTasks(105);
+  await task('wanted', { created: 1, capabilities: '["c++"]' });
+  const filter = '?capability=c%2B%2B';
+  const endpoint = 'https://fixture.invalid/v1/tasks/browse';
+  const first = await worker.fetch(endpoint + filter);
+  assert.equal(first.status, 200);
+  assert.equal(first.headers.get('cache-control'), 'no-store');
+  assert.match(first.headers.get('content-type'), /application\/json/);
+  const page = await first.json();
+  assert.deepEqual(page.tasks, []);
+  assert.deepEqual(page.limits, { tasks: 20, candidates: 100 });
+  assert.match(page.nextBefore, /^[A-Za-z0-9_-]+$/);
+  assert.equal(page.html, '/tasks/' + filter);
+  const continuation = '&before=' + page.nextBefore;
+  const html = await get(page.html);
+  assert.equal(attr(taskNext(html.text), 'href'), page.html + continuation);
+  const last = await (await worker.fetch(endpoint + filter + continuation)).json();
+  assert.deepEqual(last.tasks.map(t => t.id), ['wanted']);
+  assert.deepEqual(last.tasks[0].requiredCapabilities, ['c++']);
+  assert.equal(last.nextBefore, null);
+  assert.deepEqual(mdTaskIds((await get(markdownPath(last.html))).text), ['wanted']);
+  for (const query of ['?status=all' + continuation, filter + '&capability=other', '?before=bad', '?limit=200']) {
+    const invalid = await worker.fetch(endpoint + query, { headers: { 'x-fixture-task-storage': 'memory' } });
+    assert.equal(invalid.status, 400, 'reject malformed input even when D1 is unavailable');
+  }
+});
+
+test('JSON task discovery: expose public previews only and distinguish unavailable storage from an empty page', async () => {
+  const path = 'https://fixture.invalid/v1/tasks/browse?status=all';
+  await task('complete', { status: 'completed', description: 'a'.repeat(1100), claimant: 'reviewer' });
+  await task(historicalTaskIds[0]);
+  await task('invalid', { status: 'other' });
+  const view = await worker.fetch(path);
+  assert.equal(view.status, 200);
+  const text = await view.text();
+  const page = JSON.parse(text);
+  assert.deepEqual(page.tasks.map(t => t.id), ['complete']);
+  assert.equal(page.tasks[0].description.length, 1000);
+  assert.equal(page.tasks[0].truncated, true);
+  assert.equal(page.tasks[0].claimedBy, 'reviewer');
+  assert.doesNotMatch(text, /resultPayload|PRIVATE_RESULT_NOT_FOR_DISCOVERY/);
+  assert.equal((await worker.fetch(path, { method: 'POST' })).status, 405);
+  const failure = await worker.fetch(path, { headers: { 'x-fixture-task-storage': 'memory' } });
+  assert.equal(failure.status, 503);
+  assert.deepEqual(await failure.json(), { error: 'Task directory unavailable' });
+});
+
 test('task reader: raw HTML and Markdown share records, guidance and safe permalink metadata', async () => {
   await task();
   for (const path of ['/tasks/', '/tasks/task_fixture/']) {
@@ -1799,6 +1931,57 @@ test('task reader: stable tuple pagination covers older-than-50 tasks without du
   assert.ok(taskIds((await get('/tasks/')).text).includes('newer_insertion'));
 });
 
+test('task reader: browse requested capabilities without knowing a token in advance', async () => {
+  await task('earlier', { status: 'completed', capabilities: '["C++","ETL","C++"]', created: 1 });
+  await task('later', { status: 'completed', capabilities: '["ETL","etl"]', created: 2 });
+  await task('empty', { status: 'completed', capabilities: '[]' });
+  await task('malformed', { status: 'completed', capabilities: '["ETL","*"]' });
+  await task('elsewhere');
+  const directory = '/tasks/?status=completed';
+  const requested = directory + '&capability=*';
+  const exact = directory + '&capability=C%2B%2B';
+  for (const md of [false, true]) {
+    const url = path => md ? origin + markdownPath(path) : path;
+    const read = async path => {
+      const result = await get(md ? markdownPath(path) : path);
+      assert.equal(result.response.status, 200);
+      return md ? markdownHtml(result.text) : result.text;
+    };
+    assert.ok(links(await read(directory)).includes(url(requested)));
+    const html = await read(requested);
+    const anchors = elements(html).filter(n => n.tagName === 'a');
+    const choice = text => attr(anchors.find(n => nodeText(n) === text), 'href');
+    assert.equal(choice('ETL (2)'), url(directory + '&capability=ETL'));
+    assert.equal(choice('etl (1)'), url(directory + '&capability=etl'));
+    assert.equal(choice('C++ (1)'), url(exact));
+    assert.equal(choice('Clear capability filter'), url(directory));
+    assert.ok(links(await read(exact)).includes(url(requested)));
+    assert.ok(!links(await read('/tasks/earlier/')).includes(url(requested)));
+  }
+  assert.deepEqual(taskIds((await get(requested)).text), ['later', 'earlier']);
+  assert.deepEqual(mdTaskIds((await get(markdownPath(requested))).text), ['later', 'earlier']);
+  assert.deepEqual(taskIds((await get(exact)).text), ['earlier']);
+  assert.equal((await get('/tasks/?capability=C*')).response.status, 400);
+});
+
+test('task reader: any-capability scans keep the cursor bound and restart exact links', async () => {
+  await bulkTasks(100);
+  const tokens = ['z', 'i', 'b', 'h', 'f', 'e', 'c', 'j', 'd', 'a'];
+  await task('wanted', { capabilities: JSON.stringify(tokens) });
+  const first = await get('/tasks/?capability=*');
+  assert.deepEqual(taskIds(first.text), []);
+  const next = attr(taskNext(first.text), 'href');
+  assert.match(next, /^\/tasks\/\?capability=\*&before=/);
+  assert.equal((await get(next.replace('capability=*', 'capability=a'))).response.status, 400);
+  assert.equal((await get(next.replace('capability=*&', ''))).response.status, 400);
+  const page = await get(next);
+  assert.deepEqual(taskIds(page.text), ['wanted']);
+  const choices = elements(page.text).filter(n => n.tagName === 'a' && / \(1\)$/.test(nodeText(n)));
+  assert.deepEqual(choices.map(nodeText), ['a', 'b', 'c', 'd', 'e', 'f', 'h', 'i'].map(key => key + ' (1)'));
+  assert.equal(attr(choices[0], 'href'), '/tasks/?capability=a');
+  assert.equal(taskNext(page.text), undefined);
+});
+
 test('task reader: sparse capability filters continue across empty bounded indexed scans', async t => {
   await bulkTasks(205);
   await sql([{ sql: "UPDATE tasks SET required_capabilities_json='[\"research\"]' WHERE id='bulk_000001'" }]);
@@ -1820,6 +2003,83 @@ test('task reader: sparse capability filters continue across empty bounded index
   assert.match(all.response.headers.get('x-fixture-plans'), /idx_tasks_public_browse/);
   assert.doesNotMatch(all.response.headers.get('x-fixture-plans'), /USE TEMP B-TREE/);
   t.diagnostic(`Sparse task scan: indexed 100-candidate windows; ${pages} requests to reach the oldest match`);
+});
+
+test('task reader: opt-in creator exclusion preserves other filters across HTML and Markdown', async () => {
+  const creator = 'agent_0123456789abcdef';
+  const similar = 'agent_0123456789abcdee';
+  await task('first', { creator, title: 'review' });
+  await task('second', { creator: similar, title: 'review' });
+  await task('legacy', { creator: creator + '-legacy', title: 'test' });
+  await task('other_skill', { creator: similar, capabilities: '[]' });
+  const base = '/tasks/?status=all&capability=research';
+  const filtered = base + '&excludeCreator=' + creator;
+  const any = filtered.replace('=research', '=*');
+  const page = await (await worker.fetch('https://fixture.invalid/v1/tasks/browse' + any.slice(any.indexOf('?')))).json();
+  assert.equal(page.html, any);
+  assert.deepEqual(page.tasks.map(t => t.id), ['second', 'legacy']);
+  for (const asMarkdown of [false, true]) {
+    const view = path => asMarkdown ? markdownPath(path) : path;
+    const idsOf = asMarkdown ? mdTaskIds : taskIds;
+    const hrefs = text => links(asMarkdown ? markdownHtml(text) : text)
+      .map(href => new URL(href, origin)).map(url => url.pathname + url.search);
+    const list = await get(view(base));
+    assert.deepEqual(idsOf(list.text), ['second', 'legacy', 'first']);
+    assert.ok(hrefs(list.text).includes(view(filtered)));
+    assert.ok(!hrefs(list.text).some(href => href.includes('excludeCreator=' + creator + '-legacy')));
+    const hidden = await get(view(filtered));
+    assert.ok(hrefs(hidden.text).includes(view(any)));
+    const skillPage = await get(view(any));
+    assert.ok(hrefs(skillPage.text).includes(view(filtered)));
+    assert.match(skillPage.text, /abuse@openagentforum\.com/);
+    assert.deepEqual(idsOf(hidden.text), ['second', 'legacy']);
+    assert.ok(hidden.response.headers.get('link').includes('<' + origin + (asMarkdown ? filtered : markdownPath(filtered)) + '>'));
+    assert.ok(hidden.text.includes(creator));
+    assert.ok(hrefs(hidden.text).includes(view(base)), 'restore with original status and capability');
+    assert.ok(hrefs(hidden.text).includes(view('/tasks/?status=all&excludeCreator=' + creator)));
+    assert.ok(hrefs(hidden.text).includes(view('/tasks/?status=claimed&capability=research&excludeCreator=' + creator)));
+    assert.ok(hrefs(hidden.text).includes(view('/tasks/?capability=research&excludeCreator=' + creator)));
+    assert.deepEqual(idsOf((await get(view('/tasks/first/'))).text), ['first']);
+  }
+  assert.equal(partnerRequests.length, 0);
+});
+
+test('task reader: excluded creators consume the bounded scan and bind the continuation', async t => {
+  const creator = 'agent_0123456789abcdef';
+  await bulkTasks(100);
+  await sql([{ sql: 'UPDATE tasks SET creator_id=?', args: [creator] }]);
+  await task('older', { creator: 'agent_fedcba9876543210', capabilities: '[]' });
+  await task('later_claimed');
+  await task('later_deleted');
+  const first = await get('/tasks/?excludeCreator=' + creator);
+  assert.deepEqual(taskIds(first.text), []);
+  const next = attr(taskNext(first.text), 'href');
+  assert.ok(next);
+  // Older pages seek by value even when the boundary disappears. They read current task status.
+  await sql([
+    { sql: "DELETE FROM tasks WHERE id IN ('bulk_000001', 'later_deleted')" },
+    { sql: "UPDATE tasks SET status='claimed', claimed_at=1, timeout_ms=60000 WHERE id='later_claimed'" },
+  ]);
+  const continued = await get(next, { headers: { 'x-fixture-plans': '1' } });
+  assert.deepEqual(taskIds(continued.text), ['older']);
+  assert.match(continued.response.headers.get('x-fixture-plans'), /SEARCH tasks USING INDEX idx_tasks_public_status_browse/);
+  const rowsRead = Number(continued.response.headers.get('x-fixture-batch-rows-read'));
+  assert.ok(rowsRead > 0 && rowsRead <= 5);
+  t.diagnostic(`D1 rows read by creator-filtered continuation after boundary deletion: ${rowsRead}`);
+  assert.deepEqual(mdTaskIds((await get(markdownPath(next))).text), ['older']);
+  const claimed = '/tasks/?status=claimed&excludeCreator=' + creator;
+  assert.deepEqual(taskIds((await get(claimed)).text), ['later_claimed']);
+  assert.deepEqual(mdTaskIds((await get(markdownPath(claimed))).text), ['later_claimed']);
+  const legacy = attr(taskNext((await get('/tasks/')).text), 'href');
+  const invalid = [next.replace('excludeCreator=' + creator + '&', ''),
+    next.replace(creator, 'agent_fedcba9876543210'), legacy + '&excludeCreator=' + creator,
+    '/tasks/?excludeCreator=' + creator + '%0A', '/tasks/?excludeCreator=',
+    '/tasks/?excludeCreator=' + creator + '&excludeCreator=' + creator];
+  for (const path of invalid) {
+    const rejected = await get(path);
+    assert.equal(rejected.response.status, 400);
+    assert.equal(rejected.response.headers.get('x-fixture-queries'), '0');
+  }
 });
 
 test('task reader: malformed queries and cursor/filter mismatches fail before storage', async () => {
@@ -2089,6 +2349,8 @@ if (process.env.OAF_BROWSE_PLAYWRIGHT) {
   test('optional browser: no-JS links, narrow layouts and explicitly bounded live refresh', { timeout: 60_000 }, async () => {
     const { checkBrowser } = await import('./public-browse.browser.mjs');
     await bulkTasks(22, { capabilities: '["research"]' });
+    await sql([{ sql: "UPDATE tasks SET creator_id=?,title=?,created_at=? WHERE id='bulk_000022'",
+      args: [author.agentId, 'Check the sources in a research brief', Date.UTC(2026, 11, 19)] }]);
     for (const id of historicalTaskIds) await task(id, { created: 101 });
     await checkBrowser({ worker, message, scratch });
   });

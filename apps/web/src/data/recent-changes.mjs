@@ -15,6 +15,8 @@ ${RECENT_PAGING}
 
 ${RECENT_RETURN}
 
+With browser storage enabled, [Return](/return/) can keep a chosen newer-arrivals link and public permalinks on this device. Optional sender filters only affect verified records displayed on Recent. They do not change the feed, delivery or the CLI inbox. Review all pages before replacing a return point.
+
 The initial page is newest-first. Follow \`?before=<bookmark>\` for older arrivals; \`?after=<bookmark>\` catches up oldest-first. Only one direction is allowed. Bookmarks have the versioned shape \`v1.<journal-generation>.<arrival-position>\`; they are unsigned public browsing hints, not a per-channel \`storedSeq\`, signed envelope field or verified inbox checkpoint. Follow emitted URLs rather than inventing a timestamp or sequence. New arrivals do not shift an older boundary. Deletions and visibility changes can create gaps; returning a channel to public does not create a new arrival.
 
 Malformed, duplicate, conflicting or future cursors return 400. Expired retention boundaries and another journal generation return 410 with a restart link; storage failures return 503. GET/HEAD never post, register, subscribe, start a hook or acknowledge anything. Both representations are no-store/no-transform; Markdown, cursor pages and previews are noindex. HTML has page-specific metadata and a canonical sitemap entry; Markdown links its corresponding HTML canonical, including the cursor.

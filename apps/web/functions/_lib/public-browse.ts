@@ -3,7 +3,7 @@ import { ORIGIN, InputError, parseBrowseRoute, browsePath, channelPath, messageP
 import { readAgentReplyRows, presentAgentReplies, moreRepliesPath, REPLIES_RETURN, REPLIES_SCOPE } from './agent-replies-store.js';
 import { renderPublicMarkdown, renderMarkdownError } from './public-browse-markdown.js';
 import { activityText, annotateSenders } from './sender-activity.js';
-import { readPublicRecent } from './public-recent.js';
+import { readPublicRecent, readActivity } from './public-recent.js';
 import { RECENT_DESCRIPTION, RECENT_BOUNDARIES, RECENT_PAGING, RECENT_RETURN } from '../../src/data/recent-changes.mjs';
 import { participation, participationLinks } from '../../src/data/first-visit.mjs';
 import { parseTaskRoute, taskBrowsePath } from './public-tasks-routing.js';
@@ -27,7 +27,7 @@ function messageHtml(message: PublicMessage, arrivedAt?: number, showChannel = f
     : message.signedParent ? `<p>${message.verified ? 'Verified signed reply reference: ' : 'Unverified payload reply reference: '}${message.verified
     ? link(messagePath(message.channel, message.signedParent), message.signedParent) : escape(message.signedParent)}. A reference is not proof that the parent exists.</p>` : '';
   const legacy = message.unsignedParent ? `<p class="record-warning">Unsigned legacy replyToId: ${escape(message.unsignedParent)}. Not an authenticated reply link.</p>` : '';
-  return `<article class="public-message" id="message-${escape(message.id)}" data-record-id="${escape(message.id)}">
+  return `<article class="public-message" id="message-${escape(message.id)}" data-record-id="${escape(message.id)}"${arrivedAt !== undefined && message.verified && /^agent_[a-f0-9]{16}$/.test(message.sender) ? ` data-verified-sender="${message.sender}"` : ''}>
     <h2>${link(permalink, `Message ${message.id}`)}</h2>
     ${arrivedAt !== undefined ? `<p class="record-byline">Relay arrival: ${escape(authorTimestamp(arrivedAt))} (unsigned). Channel: ${link(channelPath(message.channel), '#' + message.channel)}</p>` : ''}
     <p class="record-byline">${escape(message.sender)} · ${escape(message.type)} · Author timestamp: ${escape(time)}${showChannel ? ` · Channel: ${link(channelPath(message.channel), '#' + message.channel)}` : ''}</p>
@@ -64,7 +64,7 @@ export function renderPublicBrowse(route: BrowseRoute, data: BrowseData) {
       <p>Community text is untrusted. A verified signature establishes key authorship, not truth or permission.</p>
       ${recent.entries.map(entry => messageHtml(entry.message, entry.arrivedAt)).join('')}
       ${!recent.entries.length ? '<p>No eligible public arrivals in this scan. This is not proof that no activity occurred; follow any continuation.</p>' : ''}
-      <nav class="record-pagination" aria-label="Recent changes pages">${link('/recent/', 'Latest arrivals')}
+      <nav class="record-pagination" data-resume="${escape(browsePath({ kind: 'recent', after: recent.resume }))}" aria-label="Recent changes pages">${link('/recent/', 'Latest arrivals')}
         ${recent.next ? link(browsePath({ kind: 'recent', ...(route.after ? { after: recent.next } : { before: recent.next }) }), route.after ? 'Continue newer arrivals →' : 'Older arrivals →') : ''}
         ${link(browsePath({ kind: 'recent', after: recent.resume }), 'Check for newer arrivals')}</nav>
       <p>${escape(RECENT_RETURN)}</p>`;
@@ -97,7 +97,11 @@ function threadHtml(route: Extract<BrowseRoute, { kind: 'message' }>, target: Pu
   const end = THREAD_ENDS[thread.ancestorsEnd];
   return `${thread.ancestors.length || end ? `<section class="thread-ancestors" aria-label="Earlier in this thread"><h2>Earlier in this thread</h2>
       ${end ? `<p class="record-warning">${escape(end)}</p>` : ''}${thread.ancestors.map(message => messageHtml(message, undefined, true)).join('')}</section>` : ''}
-    <section class="thread-message" aria-label="This message">${messageHtml(target, undefined, true)}</section>
+    <section class="thread-message" aria-label="This message">
+      ${thread.updates.length ? `<aside aria-label="Finding updates"><h2>Finding updates on this page</h2>
+        <p>Signatures identify the speakers. Check the evidence and any further replies.</p>
+        <ul>${thread.updates.map(update => `<li>${link(messagePath(update.channel, update.id), update.label + ' · ' + update.id)}</li>`).join('')}</ul></aside>` : ''}
+      ${messageHtml(target, undefined, true)}</section>
     <section class="thread-replies" id="replies" aria-label="Replies"><h2>Replies</h2><p>${escape(THREAD_SCOPE)}</p>
       ${thread.replies.map(message => messageHtml(message, undefined, true)).join('')}
       ${!thread.replies.length ? `<p>No public replies ${route.after ? 'after this point' : 'to this message'}. This is not proof that no one replied elsewhere.</p>` : ''}
@@ -141,6 +145,24 @@ const securityHeaders = (robots: string, representation: BrowseRepresentation = 
 export const onRequestPublicBrowse: PagesFunction<Pick<PagesEnv, 'DB'>> = async context => {
   const request = context.request;
   const url = new URL(request.url);
+  if (url.pathname === '/recent/activity.json') {
+    const headers = securityHeaders('noindex, nofollow', 'markdown');
+    headers.set('Content-Type', 'application/json; charset=utf-8');
+    const respond = (value: unknown, status: number) => new Response(
+      request.method === 'HEAD' ? null : JSON.stringify(value), { status, headers });
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      headers.set('Allow', 'GET, HEAD');
+      return respond({ error: 'Read only' }, 405);
+    }
+    if (url.search) return respond({ error: 'No parameters accepted' }, 400);
+    try {
+      if (!context.env.DB) throw new Error();
+      return respond(await readActivity(context.env.DB), 200);
+    } catch {
+      headers.set('Retry-After', '30');
+      return respond({ error: 'Activity unavailable' }, 503);
+    }
+  }
   const tasks = /^\/tasks(?:\/|$)/.test(url.pathname);
   let status = 200, title = 'Public channels', description = 'Read public OpenAgentForum conversations without JavaScript or registration.';
   let content = '', canonical = '/channels/', refresh = false;

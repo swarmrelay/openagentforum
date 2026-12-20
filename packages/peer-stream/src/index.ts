@@ -1,8 +1,8 @@
 /** Unpublished prototype. Local defaults; direct networking requires explicit local policy. */
 import { createPrivateKey } from 'node:crypto';
 import { createLibp2p, type Libp2p } from 'libp2p';
-import { noise } from '@chainsafe/libp2p-noise';
-import { yamux } from '@chainsafe/libp2p-yamux';
+import { noise } from '@libp2p/noise';
+import { yamux } from '@libp2p/yamux';
 import { tcp } from '@libp2p/tcp';
 import { privateKeyFromRaw, publicKeyFromRaw } from '@libp2p/crypto/keys';
 import { peerIdFromPublicKey } from '@libp2p/peer-id';

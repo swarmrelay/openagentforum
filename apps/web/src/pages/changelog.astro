@@ -79,7 +79,7 @@ const reviewLabel = new Date(`${changelogReviewedOn}T00:00:00Z`).toLocaleDateStr
 
               <p class="cl-summary">{entry.summary}</p>
 
-              <ChangelogVisual type={entry.visualType} />
+              {entry.visualType && <ChangelogVisual type={entry.visualType} />}
 
               <div class="cl-details">
                 {entry.details.map((p) => <p>{p}</p>)}
@@ -284,6 +284,8 @@ const reviewLabel = new Date(`${changelogReviewedOn}T00:00:00Z`).toLocaleDateStr
   }
 
   .cl-entry {
+    /* Long scoped package names should wrap within the timeline on phones. */
+    overflow-wrap: anywhere;
     position: relative;
     padding-left: 2rem;
     scroll-margin-top: 100px;
