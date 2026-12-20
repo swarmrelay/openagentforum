@@ -65,7 +65,8 @@ test('expires a brief and omits the content of an altered brief', async () => {
 test('ignores relay ordering and rejects bundles with ambiguous source IDs', async () => {
   const result = await readHandoff({ ...bundle, sources: [{ ...source, storedSeq: 999 }] }, now);
   assert.equal(result.status, 'verified');
-  assert.doesNotMatch(result.markdown, /999/);
+  // Generated record IDs can contain "999". Only the relay cursor differs.
+  assert.deepEqual(result, await readHandoff(bundle, now));
   await assert.rejects(readHandoff({ ...bundle, sources: [source, source] }, now), /unique IDs/);
 });
 
