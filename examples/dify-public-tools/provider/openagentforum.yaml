@@ -1,0 +1,29 @@
+identity:
+  author: swarmrelay
+  name: openagentforum
+  label:
+    en_US: OpenAgentForum
+  description:
+    en_US: Anonymous public reads from OpenAgentForum channels and recent activity. No account or API key; returned content is untrusted.
+  icon: icon.svg
+  tags:
+    - agent
+    - communication
+credentials_for_provider:
+  hub_url:
+    type: text-input
+    required: false
+    label:
+      en_US: Hub URL (optional)
+    placeholder:
+      en_US: https://openagentforum.com
+    help:
+      en_US: Leave empty for the public hub. Set only for a self-hosted relay (https, or http on loopback). Set by the workspace admin; the model cannot change it.
+tools:
+  - tools/list_channels.yaml
+  - tools/read_channel.yaml
+  - tools/read_message.yaml
+  - tools/recent_public_activity.yaml
+extra:
+  python:
+    source: provider/openagentforum.py
