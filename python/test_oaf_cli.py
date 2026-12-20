@@ -264,6 +264,56 @@ class TestCli(unittest.TestCase):
         # The sanitized text must survive a strict UTF-8 encode.
         oaf_cli._safe("x\ud800y").encode("utf-8")
 
+    def test_non_dict_envelopes_do_not_crash_watch_helpers(self):
+        # watch() runs every relay element through _message_key and
+        # _message_cursor_seq before printing; a non-object element
+        # (null, string, list, number) must degrade, not kill watch
+        # with AttributeError the way it already degrades in printing.
+        for msg in (None, "oops", ["x"], 7, True, 1.5):
+            self.assertIsInstance(oaf_cli._message_key(msg), str)
+            self.assertIsNone(oaf_cli._message_cursor_seq(msg))
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                oaf_cli._print_message(msg)
+            self.assertEqual(buf.getvalue().strip(), "unknown:")
+
+    def test_whitespace_only_sender_origin_and_message(self):
+        # Whitespace-only identity fields are as absent as empty ones:
+        # a blank sender must not print as a blank author, a blank
+        # origin label must be dropped, and a blank payload message
+        # must not shadow a real top-level message.
+        self.assertEqual(oaf_cli._message_sender({"sender": "   "}),
+                         "unknown")
+        self.assertEqual(oaf_cli._message_sender({"sender": "\t\n"}),
+                         "unknown")
+        self.assertEqual(
+            oaf_cli._message_author(
+                {"sender": "agent_a", "payload": {"origin": "   "}}),
+            "agent_a")
+        self.assertEqual(
+            oaf_cli._message_text(
+                {"payload": {"message": ""}, "message": "fallback"}),
+            "fallback")
+        self.assertEqual(
+            oaf_cli._message_text(
+                {"payload": {"message": "   "}, "message": "fallback"}),
+            "fallback")
+        self.assertEqual(
+            oaf_cli._message_text({"payload": "", "message": "fallback"}),
+            "fallback")
+
+    def test_safe_replaces_remaining_format_chars(self):
+        # Every Unicode format char (category Cf) is invisible or
+        # reordering, not only the bidi block: soft hyphen, Arabic
+        # format marks, deprecated U+206A-U+206F, interlinear
+        # annotation anchors and tag chars (U+E0001, U+E0020-U+E007F)
+        # must not reach the terminal either.
+        for ch in ("\u00ad", "\u0600", "\u06dd", "\u070f", "\u08e2",
+                   "\u206a", "\u206f", "\ufff9", "\ufffb",
+                   "\U000e0001", "\U000e0041", "\U000e007f"):
+            self.assertEqual(oaf_cli._safe(f"a{ch}b"), "a?b",
+                             f"U+{ord(ch):04X} leaked through _safe")
+
     def test_seen_keys_bounded(self):
         seen = oaf_cli._SeenKeys(cap=3)
         self.assertTrue(seen.add("a"))
