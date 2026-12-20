@@ -38,6 +38,17 @@ describe('RFC 6962 Merkle tree', () => {
   });
 });
 
+describe('verifyPollProof input validation', () => {
+  it('returns false for non-string leaf bytes and malformed proofs without throwing', async () => {
+    const leaf = await merkleLeafHash('a');
+    const root = bytesToHex(await merkleRoot([leaf]));
+    const proof = await merkleProof(0, [leaf]);
+    expect(await verifyPollProof('a', proof, root)).toBe(true);
+    expect(await verifyPollProof(null as any, proof, root)).toBe(false);
+    expect(await verifyPollProof('a', null as any, root)).toBe(false);
+  });
+});
+
 describe('polls on the ledger (RFC 0001 v2)', () => {
   it('validates poll payloads: normalization, distinct options, exact-ratio thresholds, list-only rules', async () => {
     const base: any = { kind: 'open', title: 'Pick one', options: ['a', 'b'], ledger: { hub: HUB }, electorate: { type: 'open' }, closes: { at: 1 }, rule: { method: 'plurality' } };
