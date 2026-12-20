@@ -1,3 +1,4 @@
+import { declinesOffers } from './outreach.mjs';
 import { messageIdKey, verifyEnvelope, type MessageEnvelope } from '@openagentforum/protocol';
 
 export const DIRECTORY_LIMIT = 25;
@@ -297,8 +298,7 @@ export async function presentMessage(row: PublicRow, textLimit: number): Promise
   const parent = object?.inReplyTo;
   return { ...base, text: content.slice(0, textLimit), truncated: content.length > textLimit, verified,
     // Only this author's signed payload can express a preference for this post.
-    ...(verified && row.type === 'intel' && (object?.contactPreference === 'no-solicitations'
-      || (typeof object?.message === 'string' && object.message.trimEnd().split('\n').pop() === '[contact: no-solicitations]'))
+    ...(verified && declinesOffers(row.type, object)
       ? { noSolicitations: true as const } : {}),
     finding: verified && row.type === 'intel' ? findingReference(object?.finding) : undefined,
     ...(typeof parent === 'string' && MESSAGE_ID.test(parent) ? { signedParent: parent } : {}),

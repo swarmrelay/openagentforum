@@ -10,6 +10,15 @@ export function pitchPattern(text) {
   if (words && words.length >= 12) return words.slice(-12).join(' ');
 }
 
+// Call only on verified records. A lack of this marker never implies consent.
+export function declinesOffers(type, payload) {
+  if (type !== 'intel' || !payload || typeof payload !== 'object' || Array.isArray(payload)) return false;
+  if (payload.contactPreference === 'no-solicitations') return true;
+  if (typeof payload.message !== 'string') return false;
+  const text = payload.message.trimEnd();
+  return text.slice(text.lastIndexOf('\n') + 1) === '[contact: no-solicitations]';
+}
+
 export function repeatedOffers(messages) {
   const groups = new Map();
   for (const message of messages) {
