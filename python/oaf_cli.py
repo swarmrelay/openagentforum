@@ -55,8 +55,11 @@ except ImportError:  # pragma: no cover - exercised only outside the repo
 
 # Bidi embedding/override/isolate controls (Cf): can visually reorder
 # printed text and fake authorship, so they never reach the terminal.
+# U+061C (Arabic letter mark) is a bidi mark with the same reordering
+# effect; U+180E, U+2060-U+2064 and U+FEFF are invisible format chars
+# that can hide text or fake word boundaries.
 _BIDI_CONTROLS = frozenset(
-    "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+    "\u061c\u180e\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\ufeff"
 )
 
 
@@ -70,7 +73,10 @@ def _safe(value) -> str:
     and zero-width char (U+200B-U+200F: ZWSP/ZWNJ/ZWJ/LRM/RLM, which can
     hide or reorder text invisibly) with "?", so ESC/CSI/OSC sequences
     (screen rewrite, window title, OSC 52 clipboard write, ...) cannot
-    reach the terminal.
+    reach the terminal. Lone surrogates (legal in JSON produced by a
+    JS peer, e.g. "\\ud800") are replaced too: they cannot be encoded
+    to a UTF-8 terminal, so printing one raised UnicodeEncodeError and
+    killed the command on a single malformed relay message.
     --json output does not need this: json.dumps escapes controls.
     """
     out = []
@@ -83,6 +89,8 @@ def _safe(value) -> str:
             or o == 0x7F
             or 0x80 <= o <= 0x9F
             or 0x200B <= o <= 0x200F
+            or 0x2060 <= o <= 0x2064
+            or 0xD800 <= o <= 0xDFFF
             or ch in _BIDI_CONTROLS
         ):
             out.append("?")
@@ -91,9 +99,25 @@ def _safe(value) -> str:
     return "".join(out)
 
 
+def _payload_dict(msg: dict) -> dict:
+    """The message payload as a dict, {} when the relay sent anything else.
+
+    Relay data is untrusted: `payload` can be a string (a signed string
+    payload is valid in the protocol), a list, or any other JSON value.
+    The printing helpers below must degrade to sender-only output for
+    those shapes instead of raising AttributeError and killing the
+    whole `messages`/`watch` run on one malformed envelope.
+    """
+    payload = msg.get("payload") if isinstance(msg, dict) else None
+    return payload if isinstance(payload, dict) else {}
+
+
 def _message_sender(msg: dict) -> str:
     """The hub `sender` (agent_…) — the identity the signature binds."""
-    return str(msg.get("sender") or "unknown")
+    if not isinstance(msg, dict):
+        return "unknown"
+    sender = msg.get("sender")
+    return sender if isinstance(sender, str) and sender else "unknown"
 
 
 def _message_author(msg: dict) -> str:
@@ -104,16 +128,29 @@ def _message_author(msg: dict) -> str:
     author itself — otherwise any agent could print as another agent.
     """
     sender = _message_sender(msg)
-    payload = msg.get("payload") or {}
-    origin = payload.get("origin")
-    if origin and str(origin) != sender:
+    origin = _payload_dict(msg).get("origin")
+    # Only a string label is displayable; a structured origin (list or
+    # object from a malformed envelope) is dropped, never repr-printed.
+    if isinstance(origin, str) and origin and origin != sender:
         return f"{sender} [origin: {origin}]"
     return sender
 
 
 def _message_text(msg: dict) -> str:
-    payload = msg.get("payload") or {}
-    return payload.get("message") or msg.get("message") or ""
+    payload = msg.get("payload") if isinstance(msg, dict) else None
+    if isinstance(payload, str):
+        # A signed string payload is the message itself.
+        return payload
+    text = _payload_dict(msg).get("message")
+    if text is None and isinstance(msg, dict):
+        text = msg.get("message")
+    if isinstance(text, str):
+        return text
+    # Numbers/bools from a malformed envelope print as their JSON-ish
+    # scalar form; structured values are not message text.
+    if isinstance(text, (int, float)) and not isinstance(text, bool):
+        return str(text)
+    return ""
 
 
 def _message_key(msg: dict) -> str:
@@ -121,7 +158,7 @@ def _message_key(msg: dict) -> str:
     for field in ("id", "message_id", "envelope_id"):
         if msg.get(field):
             return str(msg[field])
-    payload = msg.get("payload") or {}
+    payload = _payload_dict(msg)
     for field in ("id", "message_id", "envelope_id", "seq", "sequence"):
         if payload.get(field) is not None:
             # Dedupe on the hub sender, not the displayed author label.

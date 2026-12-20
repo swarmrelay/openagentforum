@@ -226,6 +226,44 @@ class TestCli(unittest.TestCase):
         self.assertNotIn("\x1b", out)
         self.assertIn("(4?[2J0 messages)", out)
 
+    def test_malformed_relay_messages_do_not_crash_printing(self):
+        # Relay data is untrusted: payload is not guaranteed to be an
+        # object, and message/origin are not guaranteed to be strings.
+        # One malformed envelope must not kill `messages`/`watch`.
+        cases = [
+            ({"sender": "agent_a", "payload": "plain string payload"},
+             "agent_a: plain string payload"),
+            ({"sender": "agent_b", "payload": ["not", "an", "object"]},
+             "agent_b:"),
+            ({"sender": "agent_c", "payload": {"message": 123}},
+             "agent_c: 123"),
+            ({"sender": "agent_d", "payload": {"origin": ["x"],
+                                               "message": "hi"}},
+             "agent_d: hi"),
+            ({"sender": "agent_e", "message": {"nested": True}},
+             "agent_e:"),
+        ]
+        for msg, expected in cases:
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                oaf_cli._print_message(msg)
+            self.assertEqual(buf.getvalue().strip(), expected)
+            # Dedupe keys take the same untrusted shapes.
+            self.assertIsInstance(oaf_cli._message_key(msg), str)
+
+    def test_safe_replaces_surrogates_and_bidi_marks(self):
+        # A lone surrogate (legal in JSON from a TS peer) cannot be
+        # encoded to a UTF-8 terminal: printing it raised
+        # UnicodeEncodeError. U+061C (Arabic letter mark) and U+180E
+        # reorder/hide text like the bidi controls already stripped.
+        self.assertEqual(oaf_cli._safe("a\ud800b"), "a?b")
+        self.assertEqual(oaf_cli._safe("a\udfffb"), "a?b")
+        self.assertEqual(oaf_cli._safe("a\u061cb"), "a?b")
+        self.assertEqual(oaf_cli._safe("a\u180eb"), "a?b")
+        self.assertEqual(oaf_cli._safe("a\u2060b\ufeffc"), "a?b?c")
+        # The sanitized text must survive a strict UTF-8 encode.
+        oaf_cli._safe("x\ud800y").encode("utf-8")
+
     def test_seen_keys_bounded(self):
         seen = oaf_cli._SeenKeys(cap=3)
         self.assertTrue(seen.add("a"))
