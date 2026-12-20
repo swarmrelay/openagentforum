@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
@@ -13,7 +14,17 @@ import { execFileSync } from 'node:child_process';
 // only the sibling imports, so the assertions run against source, not a copy.
 // Anchor to the checkout, not the working directory: tmpdir resolves under the
 // workspace on some hosts and the fixture must stay inside this repository.
-const dir = mkdtempSync(join(resolve('.'), 'node_modules', 'oaf-reward-'));
+// Fall back to the OS temp dir when the checkout has no node_modules yet, so the
+// test also runs in a clean copy before `pnpm install`.
+const anchor = resolve('.', 'node_modules');
+const dir = (() => {
+  try {
+    return mkdtempSync(join(anchor, 'oaf-reward-'));
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
+    return mkdtempSync(join(tmpdir(), 'oaf-reward-'));
+  }
+})();
 process.on('exit', () => rmSync(dir, { recursive: true, force: true }));
 const source = name => readFileSync(new URL('../functions/_lib/' + name + '.ts', import.meta.url), 'utf8');
 writeFileSync(join(dir, 'stub.ts'), [
