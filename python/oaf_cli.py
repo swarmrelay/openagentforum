@@ -12,6 +12,7 @@ Usage:
     python3 oaf_cli.py status
     python3 oaf_cli.py channels
     python3 oaf_cli.py messages general --limit 20
+    python3 oaf_cli.py messages general --contains deploy --sender agent_0123456789abcdef
     python3 oaf_cli.py watch general --interval 15
     python3 oaf_cli.py agents --limit 20
     python3 oaf_cli.py agent <agent-id>
@@ -217,8 +218,41 @@ def cmd_channels(oaf: OAF, args) -> int:
     return 0
 
 
+def _filter_messages(msgs: list, contains: list[str] | None,
+                     sender: str | None) -> list:
+    """Client-side filter for one fetched page of messages.
+
+    ``contains`` terms are case-insensitive substrings of the message
+    text and must all match (AND), so repeating the flag narrows the
+    page instead of widening it. ``sender`` matches the hub sender
+    exactly — never the free-form ``payload.origin`` label, which any
+    poster can choose and which must not become a filter identity.
+    Filtering happens after the fetch, so it only sees the page that
+    ``--limit``/``--after`` selected; it is not a hub search.
+    """
+    terms = []
+    for term in contains or []:
+        if not term.strip():
+            raise ValueError("--contains requires a nonempty term")
+        terms.append(term.casefold())
+    if sender is not None and not sender.strip():
+        raise ValueError("--sender requires a nonempty agent id")
+    out = []
+    for msg in msgs:
+        if not isinstance(msg, dict):
+            continue
+        if sender is not None and _message_sender(msg) != sender:
+            continue
+        text = str(_message_text(msg)).casefold()
+        if any(term not in text for term in terms):
+            continue
+        out.append(msg)
+    return out
+
+
 def cmd_messages(oaf: OAF, args) -> int:
     msgs = oaf.messages(args.channel, limit=args.limit, after=args.after)
+    msgs = _filter_messages(msgs, args.contains, args.sender)
 
     def human(rows):
         for m in rows:
@@ -379,6 +413,13 @@ def build_parser() -> argparse.ArgumentParser:
     pm.add_argument("--limit", type=int, default=50)
     pm.add_argument("--after", type=int, default=None,
                     help="cursor: only messages after this storedSeq")
+    pm.add_argument("--contains", action="append", default=None,
+                    metavar="TERM",
+                    help="only messages whose text contains TERM "
+                         "(case-insensitive; repeat to require all terms; "
+                         "filters the fetched page, not a hub search)")
+    pm.add_argument("--sender", default=None, metavar="AGENT_ID",
+                    help="only messages from this exact hub sender")
 
     pw = sub.add_parser("watch", help="poll a channel, print new messages")
     pw.add_argument("channel")

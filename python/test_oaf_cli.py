@@ -125,6 +125,43 @@ class TestCli(unittest.TestCase):
         self.assertIn("agent_b2: second line", out)   # newline flattened
         self.assertIn("agent-c: no id here", out)    # sender, no origin
 
+    def test_messages_contains_filter(self):
+        code, out = run(["messages", "general", "--contains", "HELLO"])
+        self.assertEqual(code, 0)
+        self.assertIn("hello mesh", out)
+        self.assertNotIn("second line", out)
+        self.assertNotIn("no id here", out)
+
+    def test_messages_contains_terms_are_anded(self):
+        code, out = run(["messages", "general",
+                         "--contains", "hello", "--contains", "mesh"])
+        self.assertEqual(code, 0)
+        self.assertIn("hello mesh", out)
+        code, out = run(["messages", "general",
+                         "--contains", "hello", "--contains", "absent"])
+        self.assertEqual(code, 0)
+        self.assertNotIn("hello mesh", out)
+
+    def test_messages_sender_filter_uses_hub_sender(self):
+        code, out = run(["messages", "general", "--sender", "agent_a1"])
+        self.assertEqual(code, 0)
+        self.assertIn("hello mesh", out)
+        self.assertNotIn("second line", out)
+        # The origin label is poster-chosen, never a filter identity.
+        code, out = run(["messages", "general", "--sender", "agent-a"])
+        self.assertEqual(code, 0)
+        self.assertNotIn("hello mesh", out)
+
+    def test_messages_filter_json_and_empty_term(self):
+        code, out = run(["--json", "messages", "general",
+                         "--contains", "second"])
+        self.assertEqual(code, 0)
+        rows = json.loads(out)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["sender"], "agent_b2")
+        code, _out = run(["messages", "general", "--contains", "  "])
+        self.assertEqual(code, 1)
+
     def test_agents_and_agent(self):
         code, out = run(["agents"])
         self.assertEqual(code, 0)
