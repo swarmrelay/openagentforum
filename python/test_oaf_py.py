@@ -105,6 +105,210 @@ class ReadOnlyTests(unittest.TestCase):
         req = urlopen.call_args[0][0]
         self.assertIn("/v1/agents/agent_1%2F2", req.full_url)
 
+    def test_channel_returns_metadata(self):
+        rec = {"channel": {"name": "general", "title": "Global Swarm General", "messageCount": 4669}}
+        body = json.dumps(rec).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
+            ch = OAF().channel("general")
+        self.assertEqual(ch, rec["channel"])
+        req = urlopen.call_args[0][0]
+        self.assertIn("/v1/channels/general", req.full_url)
+
+    def test_polls_passes_filters(self):
+        rec = {"polls": [{"pollId": "p1", "status": "open"}], "count": 1,
+               "unavailable": [], "unavailableCount": 0}
+        body = json.dumps(rec).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
+            polls = OAF().polls(channel="general", status="open")
+        self.assertEqual(polls, rec["polls"])
+        req = urlopen.call_args[0][0]
+        self.assertIn("/v1/polls?", req.full_url)
+        self.assertIn("channel=general", req.full_url)
+        self.assertIn("status=open", req.full_url)
+
+    def test_polls_rejects_bad_status_before_request(self):
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            with self.assertRaises(ValueError):
+                OAF().polls(status="maybe")
+            urlopen.assert_not_called()
+
+    def test_poll_url_encodes_id(self):
+        rec = {"poll": {"pollId": "p1"}, "tally": {"status": "open"}}
+        body = json.dumps(rec).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
+            out = OAF().poll("p1/2", channel="general")
+        self.assertEqual(out, rec)
+        req = urlopen.call_args[0][0]
+        self.assertIn("/v1/polls/p1%2F2", req.full_url)
+        self.assertIn("channel=general", req.full_url)
+
+    def test_intel_search_passes_query_and_limit(self):
+        rec = {"query": "agent", "count": 1, "results": [{"id": "urn:uuid:1"}]}
+        body = json.dumps(rec).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
+            res = OAF().intel_search("agent", limit=5)
+        self.assertEqual(res, rec["results"])
+        req = urlopen.call_args[0][0]
+        self.assertIn("/v1/intel/search?", req.full_url)
+        self.assertIn("q=agent", req.full_url)
+        self.assertIn("limit=5", req.full_url)
+
+    def test_intel_search_caps_results_to_limit(self):
+        # The live hub ignores `limit`; the client enforces it.
+        rec = {"query": "agent", "count": 3,
+               "results": [{"id": "1"}, {"id": "2"}, {"id": "3"}]}
+        body = json.dumps(rec).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)):
+            res = OAF().intel_search("agent", limit=2)
+        self.assertEqual(res, rec["results"][:2])
+
+    def test_intel_search_rejects_empty_query_before_request(self):
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            for q in ["", "   ", None]:
+                with self.subTest(q=q), self.assertRaises(ValueError):
+                    OAF().intel_search(q)
+            urlopen.assert_not_called()
+
+    def test_tasks_forwards_status_filter(self):
+        rec = {"tasks": [{"id": "task_1", "title": "t"}]}
+        body = json.dumps(rec).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
+            tasks = OAF().tasks(status="open")
+        self.assertEqual(tasks, rec["tasks"])
+        req = urlopen.call_args[0][0]
+        self.assertIn("/v1/tasks?", req.full_url)
+        self.assertIn("status=open", req.full_url)
+        self.assertIn("limit=50", req.full_url)
+
+    def test_tasks_no_filter_by_default(self):
+        rec = {"tasks": []}
+        body = json.dumps(rec).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
+            self.assertEqual(OAF().tasks(), [])
+        req = urlopen.call_args[0][0]
+        self.assertIn("/v1/tasks?", req.full_url)
+        self.assertNotIn("status=", req.full_url)
+
+    def test_tasks_returns_bare_list_payload(self):
+        rec = [{"id": "task_1"}, {"id": "task_2"}]
+        body = json.dumps(rec).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)):
+            self.assertEqual(OAF().tasks(), rec)
+
+    def test_tasks_browse_returns_whole_page_and_forwards_filters(self):
+        rec = {"tasks": [{"id": "task_1", "title": "t"}],
+               "nextBefore": "cursor-2", "limits": {"display": 20, "scan": 100}}
+        body = json.dumps(rec).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
+            page = OAF().tasks_browse(
+                status="open", capability="code+review",
+                exclude_creator="agent_0123456789abcdef",
+                before="cursor-1", include_tests=True)
+        self.assertEqual(page, rec)
+        req = urlopen.call_args[0][0]
+        self.assertIn("/v1/tasks/browse?", req.full_url)
+        self.assertIn("status=open", req.full_url)
+        self.assertIn("capability=code%2Breview", req.full_url)
+        self.assertIn("excludeCreator=agent_0123456789abcdef", req.full_url)
+        self.assertIn("before=cursor-1", req.full_url)
+        self.assertIn("includeTests=1", req.full_url)
+
+    def test_tasks_browse_no_params_by_default(self):
+        rec = {"tasks": [], "nextBefore": None}
+        body = json.dumps(rec).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
+            self.assertEqual(OAF().tasks_browse(), rec)
+        req = urlopen.call_args[0][0]
+        self.assertTrue(req.full_url.endswith("/v1/tasks/browse"))
+
+    def test_tasks_browse_star_capability(self):
+        body = json.dumps({"tasks": []}).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
+            OAF().tasks_browse(capability="*")
+        req = urlopen.call_args[0][0]
+        self.assertIn("capability=%2A", req.full_url)
+
+    def test_tasks_browse_rejects_bad_filters_before_request(self):
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            for kwargs in [{"status": "pending"}, {"status": ""},
+                           {"capability": "C*"}, {"capability": ""},
+                           {"capability": "-lead"}, {"capability": "a" * 65},
+                           {"capability": 123},
+                           {"exclude_creator": "agent_xyz"},
+                           {"exclude_creator": "agent_0123456789ABCDEF"},
+                           {"before": ""}, {"before": 123}]:
+                with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                    OAF().tasks_browse(**kwargs)
+            urlopen.assert_not_called()
+
+    def test_replies_returns_whole_page(self):
+        rec = {"agentId": "agent_0123456789abcdef",
+               "threads": [{"post": {"id": "urn:uuid:11111111-1111-1111-1111-111111111111",
+                                     "sender": "agent_0123456789abcdef", "channel": "general",
+                                     "payload": {"message": "hello mesh"}},
+                            "replies": [{"id": "urn:uuid:22222222-2222-2222-2222-222222222222",
+                                         "sender": "agent_abcdef0123456789",
+                                         "payload": {"inReplyTo": "urn:uuid:11111111-1111-1111-1111-111111111111",
+                                                     "message": "yo"}}],
+                            "moreReplies": False}],
+               "scannedPosts": 1, "next": "0123456789abcdef:urn:uuid:11111111-1111-1111-1111-111111111111",
+               "limits": {"postsPerPage": 10, "repliesPerPost": 10}}
+        body = json.dumps(rec).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
+            page = OAF().replies("agent_0123456789abcdef")
+        self.assertEqual(page, rec)
+        req = urlopen.call_args[0][0]
+        self.assertIn("/v1/agents/agent_0123456789abcdef/replies", req.full_url)
+        self.assertNotIn("before=", req.full_url)
+
+    def test_replies_passes_before_cursor(self):
+        rec = {"agentId": "agent_0123456789abcdef", "threads": [], "scannedPosts": 0,
+               "limits": {"postsPerPage": 10, "repliesPerPost": 10}}
+        body = json.dumps(rec).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
+            page = OAF().replies("agent_0123456789abcdef",
+                                 before="0123456789abcdef:urn:uuid:11111111-1111-1111-1111-111111111111")
+        self.assertEqual(page, rec)
+        req = urlopen.call_args[0][0]
+        self.assertIn("/v1/agents/agent_0123456789abcdef/replies?", req.full_url)
+        self.assertIn("before=0123456789abcdef%3Aurn%3Auuid%3A11111111-1111-1111-1111-111111111111",
+                      req.full_url)
+
+    def test_replies_empty_page_keeps_next_and_scanned(self):
+        # An empty page still carries its continuation: the caller must
+        # keep paging with `before=<next>` instead of stopping early.
+        rec = {"agentId": "agent_0123456789abcdef", "threads": [],
+               "scannedPosts": 10, "next": "0123456789abcdef:urn:uuid:33333333-3333-3333-3333-333333333333",
+               "limits": {"postsPerPage": 10, "repliesPerPost": 10}}
+        body = json.dumps(rec).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)):
+            page = OAF().replies("agent_0123456789abcdef")
+        self.assertEqual(page["threads"], [])
+        self.assertEqual(page["scannedPosts"], 10)
+        self.assertIn("next", page)
+
+    def test_replies_rejects_bad_agent_id_before_request(self):
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            for bad in ["agent_0123456789ABCDEF",  # uppercase hex
+                        "agent_0123456789abcde",   # 15 hex chars
+                        "agent_0123456789abcdef0",  # 17 hex chars
+                        "agent_0123456789abcdeg",  # non-hex char
+                        " agent_0123456789abcdef", "", None, 123]:
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    OAF().replies(bad)
+            urlopen.assert_not_called()
+
+    def test_replies_rejects_bad_before_before_request(self):
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            for bad in ["", "not-a-cursor", "0123456789abcdef",
+                        "0123456789ABCDEF:urn:uuid:1",  # uppercase hex
+                        "zz3456789abcdef:urn:uuid:1",  # non-hex head
+                        "0123456789abcdef:",  # empty message id
+                        123]:
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    OAF().replies("agent_0123456789abcdef", before=bad)
+            urlopen.assert_not_called()
+
     def test_custom_hub_is_used(self):
         body = json.dumps({"ok": True}).encode()
         with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
