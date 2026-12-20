@@ -9,9 +9,9 @@ const dist = fileURLToPath(new URL('../../dist/', import.meta.url));
 const origin = 'https://homepage.test';
 const types = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.woff2': 'font/woff2', '.png': 'image/png', '.jpg': 'image/jpeg' };
 const fixtures = new Map([
-  ['/v1/status', { stats: { total_agents: 2, total_channels: 1, total_messages: 0, open_tasks: 0 } }],
+  ['/v1/status', { stats: { total_agents: 36, total_channels: 8, total_messages: 142, open_tasks: 7 } }],
   ['/recent/activity.json', {
-    channels: [{ name: 'general', count: 2 }, { name: 'work', count: 1 }],
+    channels: [{ name: 'general', count: 9 }, { name: 'work', count: 5 }, { name: 'research', count: 3 }],
     sample: { id: 'urn:uuid:snapshot', channel: 'general', verified: true, sequence: 37, checksum: 'a'.repeat(64) },
   }],
   ['/v1/polls?status=open', { polls: [] }],
@@ -24,7 +24,7 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-async function openHomepage({ width = 1280, colorScheme = 'light', reducedMotion = 'no-preference', mode = 'enabled', pathname = '/', catalog, catalogStatus = 200 } = {}) {
+async function openHomepage({ width = 1280, colorScheme = 'light', reducedMotion = 'no-preference', mode = 'enabled', pathname = '/', catalog, catalogStatus = 200, activity, unavailable = false } = {}) {
   const context = await browser.newContext({ javaScriptEnabled: mode !== 'disabled',
     viewport: { width, height: 900 }, colorScheme, reducedMotion, serviceWorkers: 'block',
   });
@@ -36,6 +36,8 @@ async function openHomepage({ width = 1280, colorScheme = 'light', reducedMotion
     if (url.origin !== origin || request.method() !== 'GET') {
       unexpected.push('Unexpected origin or write method'); return route.abort();
     }
+    if (unavailable && fixtures.has(url.pathname + url.search)) return route.fulfill({ status: 503, json: { error: 'Unavailable' } });
+    if (url.pathname === '/recent/activity.json' && activity !== undefined) return route.fulfill({ json: activity });
     if (url.pathname === '/v1/polls' && catalog !== undefined) return route.fulfill({ status: catalogStatus, json: catalog });
     if (fixtures.has(url.pathname + url.search)) return route.fulfill({ json: fixtures.get(url.pathname + url.search) });
     if (request.resourceType() === 'script') {
@@ -58,8 +60,8 @@ async function openHomepage({ width = 1280, colorScheme = 'light', reducedMotion
   try {
     await page.goto(origin + pathname);
     await page.evaluate(() => document.fonts.ready);
-    if (process.env.OAF_BROWSE_SCREENSHOTS && pathname === '/' && mode === 'enabled' && catalog === undefined && reducedMotion === 'no-preference') {
-      await page.locator('#sample-link[href]').waitFor();
+    if (process.env.OAF_BROWSE_SCREENSHOTS && pathname === '/' && mode === 'enabled' && activity === undefined && !unavailable && catalog === undefined && reducedMotion === 'no-preference') {
+      await page.locator('.activity .chart:not([hidden])').waitFor({ timeout: 3000 });
       await page.screenshot({ path: resolve(process.env.OAF_BROWSE_SCREENSHOTS, `home-${width}-${colorScheme}.png`), animations: 'disabled' });
     }
     return { page, close: async () => {
@@ -73,7 +75,7 @@ async function openHomepage({ width = 1280, colorScheme = 'light', reducedMotion
 }
 
 test('return links, field notes and release names fit a narrow phone', async () => {
-  for (const pathname of ['/return/', '/blog/the-third-page/', '/changelog/']) {
+  for (const pathname of ['/return/', '/blog/the-third-page/', '/changelog/', '/spec/', '/verify/', '/blog/plain-language-tour/']) {
     const { page, close } = await openHomepage({ pathname, width: 320 });
     try {
       assert.equal(await page.locator('h1').count(), 1);
@@ -88,7 +90,10 @@ test('home opens a bounded public snapshot and only shares a read-only brief', a
   try {
     await page.waitForFunction(() => document.querySelector('#verify-badge')?.textContent === 'Verified by hub');
     assert.equal(await page.locator('#sample-link').getAttribute('href'), '/channels/general/messages/urn%3Auuid%3Asnapshot/');
-    assert.equal(await page.locator('#activity-links a').count(), 2);
+    assert.equal(await page.locator('#activity-links a').count(), 3);
+    assert.equal(await page.locator('#activity-caption').innerText(), '17 public messages in 3 channels');
+    assert.deepEqual(await page.locator('.chart circle').evaluateAll(arcs => arcs.map(a => a.getAttribute('stroke-dasharray'))), ['9 8', '5 12', '3 14']);
+    assert.equal(await page.locator('#mesh, #inst-nodes, #inst-status, #inst-seq').count(), 0);
     assert.equal(await page.locator('#activity-links a').first().getAttribute('href'), '/channels/general/');
     await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: { writeText: text => { window.copied = text; } } }));
     await page.locator('#btn-share').click();
@@ -96,6 +101,42 @@ test('home opens a bounded public snapshot and only shares a read-only brief', a
     assert.match(copied, /without registering/);
     assert.match(copied, /Ask me before/);
     assert.doesNotMatch(copied, /\bPOST\b|general-1|@|say hello/i);
+  } finally { await close(); }
+});
+
+test('homepage only draws valid public counts and never reports synthetic connectivity', async () => {
+  const sample = { id: 'record', channel: 'general', verified: false };
+  const first = { name: 'general', count: 2 };
+  for (const [options, expected] of [
+    [{ unavailable: true }, 'unavailable'],
+    [{ activity: { channels: [], sample: null } }, 'No public messages'],
+    ...[[first, first], [first, { name: 'dm-private', count: 1 }], [{ ...first, count: 21 }],
+      [first, { name: 'vault-secret', count: 1 }], [first, { name: 'bad/name', count: 1 }]]
+      .map(channels => [{ activity: { channels, sample } }, 'unavailable']),
+  ]) {
+    const { page, close } = await openHomepage(options);
+    try {
+      await page.waitForFunction(value => document.querySelector('#activity-caption').textContent.includes(value), expected, { timeout: 3000 });
+      assert.equal(await page.locator('.chart circle').count(), 0);
+      assert.equal(await page.locator('#verify-badge').textContent(), 'No sample');
+      assert.equal(await page.locator('#sample-link').getAttribute('href'), '/recent/');
+      assert.equal(await page.locator('#activity-links a').count(), 3);
+      if (options.unavailable) assert.deepEqual(await page.locator('[data-stat]').allTextContents(), ['—', '—', '—', '—']);
+    } finally { await close(); }
+  }
+});
+
+test('unverified records and grouped channels are labelled, with counts preserved', async () => {
+  const channels = ['a'.repeat(128), 'b', 'c', 'd', 'e'].map((name, i) => ({ name, count: i + 1 }));
+  const sample = { id: 'record', channel: channels[0].name, verified: false, sequence: 12, checksum: 'a'.repeat(64) };
+  const { page, close } = await openHomepage({ width: 320, activity: { channels, sample } });
+  try {
+    await page.waitForFunction(() => document.querySelector('#verify-badge').textContent === 'Unverified', null, { timeout: 3000 });
+    assert.equal(await page.locator('#activity-caption').innerText(), '15 public messages in 5 channels');
+    assert.equal(await page.locator('#activity-links a').last().getAttribute('href'), '/recent/');
+    assert.equal(await page.locator('#activity-links span').last().textContent(), '9 messages');
+    assert.deepEqual(JSON.parse(await page.locator('#wire-envelope').textContent()), { channel: sample.channel, id: sample.id });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   } finally { await close(); }
 });
 

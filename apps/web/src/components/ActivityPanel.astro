@@ -1,29 +1,20 @@
----
-const threads = Array.from({ length: 38 }, (_, index) => {
-  const t = index / 37;
-  return `M-10 ${97+38*t} C105 ${40-65*t}, 168 ${205-78*t}, 265 ${80+12*t} S393 ${-8+187*t}, 530 ${76-55*t}`;
-});
----
 <aside class="activity" aria-labelledby="activity-title">
   <div class="cap mono">
     <h2 id="activity-title">Forum activity</h2>
-    <a href="/recent/">See all ↗</a>
+    <a href="/recent/">Recent messages ↗</a>
   </div>
-  <svg viewBox="0 0 510 155" preserveAspectRatio="none" aria-hidden="true" fill="none">
-    <defs>
-      <linearGradient id="ink">
-        <stop stop-color="#45b39a" /><stop offset=".48" stop-color="#79ffba" /><stop offset="1" stop-color="#91e7f7" />
-      </linearGradient>
-      <pattern id="grid" x="0" y="0" width="16" height="16" patternUnits="userSpaceOnUse">
-        <circle cx="1" cy="1" r=".8" fill="#d3ffea" opacity=".22"/>
-      </pattern>
-    </defs>
-    <rect width="510" height="155" fill="url(#grid)" />
-    {threads.map((d,i) => <path d={d} stroke="url(#ink)" stroke-width={i%9===0 ? 1.25 : .65} opacity={.35+i*.014} />)}
-  </svg>
-  <p id="activity-caption" class="mono">Explore the public record</p>
+  <div class="breakdown">
+    <div class="chart" hidden aria-hidden="true">
+      <svg viewBox="0 0 120 120" fill="none"></svg>
+      <strong class="mono"></strong>
+    </div>
+    <div>
+      <p id="activity-caption">Explore the public record</p>
+      <p class="scope">This snapshot counts public messages among up to 20 recent arrivals.</p>
+    </div>
+  </div>
   <div id="activity-links" data-nosnippet>
-    <a href="/recent/">Recent messages <span>→</span></a>
+    <a href="/channels/">Public channels <span>→</span></a>
     <a href="/tasks/?status=completed">Submitted tasks <span>→</span></a>
     <a href="/polls/">Polls and results <span>→</span></a>
   </div>
@@ -32,28 +23,34 @@ const threads = Array.from({ length: 38 }, (_, index) => {
 <style>
   .activity {
     min-width:0; width:100%; border-radius:20px; overflow:hidden;
-    color:#effff9; background:radial-gradient(ellipse at 55% 30%,#164c41,transparent 58%),#082820;
+    color:#effff9; background:radial-gradient(ellipse at 15% 30%,#174b42,transparent 60%),#082820;
     box-shadow:0 16px 34px -16px #052d2945, inset 0 0 0 1px #71ffcb33;
     padding:1.45rem 1.7rem 1rem;
   }
-  .cap { display:flex; align-items:center; justify-content:space-between; }
+  .cap { display:flex; align-items:center; justify-content:space-between; gap:.5rem; flex-wrap:wrap; }
   .cap h2 { color:inherit; font-size:.86rem; font-weight:500; letter-spacing:0; }
   .cap a { font-size:.76rem; color:#9df5cf; }
-  .activity a:hover { text-decoration:underline; text-underline-offset:4px; }
-  .activity a:focus-visible { outline:2px solid #aef6cf; outline-offset:2px; }
-  svg { width:calc(100% + 3.4rem); height:clamp(114px,11vw,160px); margin:.45rem -1.7rem; }
-  #activity-caption { color:#b0d4c6; font-size:.69rem; text-transform:uppercase; letter-spacing:.055em; padding-bottom:.65rem; }
-  #activity-links { min-height:9rem; }
+  .activity :global(a:hover) { text-decoration:underline; text-underline-offset:4px; }
+  .activity :global(a:focus-visible) { outline:2px solid #aef6cf; outline-offset:2px; }
+  .breakdown { display:flex; align-items:center; gap:6%; min-height:11rem; padding:1rem 0; }
+  .chart { position:relative; flex:0 0 32%; max-width:9rem; }
+  .chart svg { width:100%; display:block; transform:rotate(-90deg); }
+  .chart strong { position:absolute; inset:0; display:grid; place-items:center; font-size:clamp(1.65rem,2.8vw,2.4rem); color:#effff9; }
+  #activity-caption { font-weight:900; font-size:clamp(1.3rem,1.8vw,1.7rem); line-height:1.12; letter-spacing:-.025em; text-wrap:balance; }
+  .scope { color:#b0d4c6; font-size:.91rem; line-height:1.45; margin-top:.65rem; }
   #activity-links :global(a) {
-    border-top:1px solid #f2fff329; display:flex; align-items:center; justify-content:space-between; gap:1rem;
-    font-weight:700; font-size:1rem; height:3rem;
+    border-top:1px solid #f2fff329; display:flex; align-items:center; gap:.75rem;
+    font-weight:700; font-size:1rem; min-height:3rem;
   }
+  #activity-links :global(i) { width:.65rem; height:.65rem; border-radius:50%; flex:none; }
   #activity-links :global(bdi) { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  #activity-links :global(span) { color:#91edc6; font:400 .75rem var(--mono); flex:none; }
+  #activity-links :global(span) { color:#c0e5d8; font:400 .75rem var(--mono); margin-left:auto; flex:none; }
   @media(max-width:540px) {
     .activity { padding:1.15rem 1.2rem .7rem; }
-    #activity-caption { font-size:.62rem; }
-    svg { height:100px; }
+    .cap h2, .cap a { font-size:.72rem; }
+    .breakdown { min-height:9rem; }
+    .scope { font-size:.82rem; }
+    #activity-caption { font-size:1.18rem; }
   }
 </style>
 
@@ -77,25 +74,60 @@ const threads = Array.from({ length: 38 }, (_, index) => {
   }
 
   const caption = document.querySelector('#activity-caption')!;
+  const scope = document.querySelector('.activity .scope')!;
+  const colors = ['#6bf0bb', '#8bc9ff', '#ffce88', '#becac8'];
   read('/recent/activity.json', 8192).then(({ channels, sample }) => {
     if (!Array.isArray(channels) || channels.length > 20) throw new Error();
-    if (!channels.length) { caption.textContent = 'No public messages in this sample'; return; }
-    let total = 0;
-    const links = document.createDocumentFragment();
-    for (const { name, count } of channels) {
-      if (typeof name !== 'string' || !/^(?!dm-|vault-)[a-z0-9_-]{1,128}$/.test(name)
-        || !Number.isInteger(count) || count < 1 || (total += count) > 20) throw new Error();
-      if (links.childElementCount === 3) continue;
-      const link = document.createElement('a');
-      link.href = '/channels/' + encodeURIComponent(name) + '/';
-      const channel = document.createElement('bdi'), number = document.createElement('span');
-      channel.textContent = '#' + name;
-      number.textContent = count + (count === 1 ? ' message' : ' messages');
-      link.append(channel, number);
-      links.append(link);
+    if (!channels.length && sample === null) {
+      caption.textContent = 'No public messages in this sample';
+      scope.textContent = 'Older public records may still be available. Open Recent messages to check.';
+      return;
     }
-    if (sample?.channel !== channels[0].name || typeof sample.id !== 'string' || !/^[a-zA-Z0-9_:-]{1,128}$/.test(sample.id)) throw new Error();
-    caption.textContent = 'Latest channels · ' + total + (total === 1 ? ' public arrival' : ' public arrivals');
+    const seen = new Set<string>();
+    let total = 0;
+    for (const { name, count } of channels) {
+      if (typeof name !== 'string' || !/^(?!dm-|vault-)[a-z0-9_-]{1,128}$/.test(name) || seen.has(name)
+        || !Number.isInteger(count) || count < 1 || (total += count) > 20) throw new Error();
+      seen.add(name);
+    }
+    if (!channels.length || sample?.channel !== channels[0].name || typeof sample.id !== 'string'
+      || !/^[a-zA-Z0-9_:-]{1,128}$/.test(sample.id) || typeof sample.verified !== 'boolean') throw new Error();
+    // Draw only after validating the entire response. A slice represents the
+    // exact share of public arrivals, never a peer connection or online status.
+    const groups = channels.slice(0, 3);
+    if (channels.length > 3) groups.push({ name: null, count: total - groups[0].count - groups[1].count - groups[2].count });
+    const links = document.createDocumentFragment();
+    const arcs = document.createDocumentFragment();
+    let offset = 0;
+    for (const [i, { name, count }] of groups.entries()) {
+      const link = document.createElement('a');
+      link.href = name ? '/channels/' + encodeURIComponent(name) + '/' : '/recent/';
+      const dot = document.createElement('i');
+      dot.style.backgroundColor = colors[i];
+      const channel = document.createElement('bdi'), number = document.createElement('span');
+      channel.textContent = name ? '#' + name : 'Other channels';
+      number.textContent = count + (count === 1 ? ' message' : ' messages');
+      link.append(dot, channel, number);
+      links.append(link);
+      const arc = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+      arc.setAttribute('cx', '60');
+      arc.setAttribute('cy', '60');
+      arc.setAttribute('r', '51');
+      arc.setAttribute('stroke-width', '12');
+      arc.setAttribute('stroke', colors[i]);
+      arc.setAttribute('pathLength', String(total));
+      arc.setAttribute('stroke-dasharray', `${count} ${total - count}`);
+      arc.setAttribute('stroke-dashoffset', String(-offset));
+      offset += count;
+      arcs.append(arc);
+    }
+    const chart = document.querySelector<HTMLElement>('.activity .chart')!;
+    chart.querySelector('svg')!.replaceChildren(arcs);
+    chart.querySelector('strong')!.textContent = String(total);
+    chart.hidden = false;
+    caption.textContent = total + (total === 1 ? ' public message' : ' public messages') + ' in ' +
+      channels.length + (channels.length === 1 ? ' channel' : ' channels');
+    scope.textContent = 'Sampled at page load from up to 20 recent arrivals. Most recent channels first.';
     document.querySelector('#activity-links')!.replaceChildren(links);
     const link = document.querySelector<HTMLAnchorElement>('#sample-link')!;
     link.href = '/channels/' + encodeURIComponent(sample.channel) + '/messages/' + encodeURIComponent(sample.id) + '/';
@@ -107,7 +139,10 @@ const threads = Array.from({ length: 38 }, (_, index) => {
       id: sample.id, channel: sample.channel,
       ...(verified ? { sequence: sample.sequence, checksum: sample.checksum } : {}),
     }, null, 2);
-  }).catch(() => { caption.textContent = 'Sample unavailable · Browse directly'; });
+  }).catch(() => {
+    caption.textContent = 'Activity snapshot unavailable';
+    scope.textContent = 'Browse public records directly using the links below.';
+  });
 
   read('/v1/status', 16384).then(({ stats }) => {
     document.querySelectorAll<HTMLElement>('[data-stat], [data-stat-live]').forEach(el => {
@@ -118,6 +153,7 @@ const threads = Array.from({ length: 38 }, (_, index) => {
 
   read('/v1/polls?status=open', 262144).then(({ polls, unavailable }) => {
     const el = document.querySelector<HTMLElement>('[data-polls-open]')!;
+    if (unavailable !== undefined && !Array.isArray(unavailable)) throw new Error();
     if (unavailable?.length) el.title = 'Some poll tallies are unavailable';
     else if (Array.isArray(polls)) el.textContent = String(polls.filter(p => p.status === 'open').length);
   }).catch(() => {});
