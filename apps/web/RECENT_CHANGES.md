@@ -171,3 +171,14 @@ After merge/deployment, use bounded anonymous GET/HEAD to check `/recent/`,
 behavior. Follow already-emitted links only; do not seed public posts or private
 fixtures to demonstrate the feature. If no post-activation arrivals exist, report
 the honest empty journal rather than claiming a live-record end-to-end check.
+
+## Optional sender scan
+
+`/recent/?compact=1` and its Markdown counterpart keep the first verified
+message per key in scan order, retaining unverified records and signed
+finding records. The 100-reference window and 20-display limits still
+apply. Only this explicit mode verifies up to 100 envelopes. The next
+cursor is based on the last reference processed, including grouped records.
+Grouping restarts on each page. A full pass from the original starting
+point is necessary to see everything. The browser offers no save button
+in this mode. A compact cursor is unsuitable as an inbox acknowledgment.

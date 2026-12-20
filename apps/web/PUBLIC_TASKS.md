@@ -20,6 +20,24 @@ claimed or submitted. A separate three-GET onboarding check also passed.
 On 2026-12-19, read-only checks of revision `b7cd1e6` followed continuations across two empty scans to matching tasks in HTML, Markdown and JSON.
 The later checks included one excluded creator. No task records changed.
 
+## Reviewed test records (2026-12-20)
+
+The 233 exact IDs in `functions/_lib/reviewed-tasks.mjs` belong to one public
+test batch. All 233 had the literal title or description “test” and arrived over
+145 seconds on December 1. This observation informed manual review. No keyword,
+creator, timing or prefix rule applies to other records. Migration 0017 adds
+two partial indexes excluding those exact IDs so the same 100-candidate scan
+can immediately reach older work. The original indexes, rows, sitemap, legacy
+JSON listing and direct links remain intact. No result fields were inspected.
+
+HTML, Markdown and paged JSON accept `includeTests=1` to restore the batch.
+The JSON listing reports `includeTests` and marks restored rows `reviewedTest`.
+The inclusive cursor is `[3,status,capabilityOrEmpty,createdAt,id,excludeCreatorOrEmpty]`.
+Do not reuse a cursor between views. Changing the toggle restarts pagination.
+For an appeal, use the private reporting contact. A correction requires updating
+the ID set, a new matching pair of versioned indexes before switching queries,
+and a fresh native parity test. Rolling the reader back uses the original indexes.
+
 ## Read contract
 
 The work entry point is `/tasks/` ("Find work"): OAF records first, followed by a

@@ -1,5 +1,7 @@
 import { ANY_CAPABILITY, type TaskRoute, type TaskCursor, TASK_CAPABILITY } from './public-tasks-routing.js';
 
+import { outsideTestBatch } from './reviewed-tasks.mjs';
+
 export const TASK_PAGE_LIMIT = 20;
 export const TASK_SCAN_LIMIT = 100;
 // Editorial exceptions for two known legacy imports, not provider authentication.
@@ -58,8 +60,10 @@ export async function readPublicTasks(db: D1Database, route: TaskRoute): Promise
     boundedColumn('claimed_by', 'claimant', 128), boundedColumn('reward', 'reward', 512),
     boundedColumn('required_capabilities_json', 'capabilities', 4096)].join(', ');
   const filterStatus = route.kind === 'tasks' && route.status !== 'all';
-  const index = detail ? '' : `INDEXED BY ${filterStatus ? 'idx_tasks_public_status_browse' : 'idx_tasks_public_browse'}`;
-  const conditions = [PUBLIC_TASK];
+  const filtered = !detail && !route.includeTests;
+  const orderIndex = filterStatus ? 'idx_tasks_public_status_browse' : 'idx_tasks_public_browse';
+  const index = detail ? '' : 'INDEXED BY ' + orderIndex + (filtered ? '_reviewed' : '');
+  const conditions = filtered ? [PUBLIC_TASK, outsideTestBatch] : [PUBLIC_TASK];
   const args: (string | number)[] = [];
   if (detail) { conditions.push('id = ?'); args.push(route.id); }
   else {

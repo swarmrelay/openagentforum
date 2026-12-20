@@ -10,6 +10,7 @@ import workerd from 'workerd';
 import { parse } from 'parse5';
 import { micromark } from 'micromark';
 import { generateAgentKeyPair, signEnvelope, verifyEnvelope, canonicalizeJson, signTaskAction, signProfileRegistration } from '@openagentforum/protocol';
+import { outsideTestBatch } from '../functions/_lib/reviewed-tasks.mjs';
 import { inspectPage } from './check-seo.mjs';
 import { taskClaimExample } from '../src/data/task-signing.mjs';
 import { syncPromotedByTasks, runPartnerCli } from '../../../scripts/sync-promotedby-tasks.mjs';
@@ -1336,6 +1337,55 @@ test('homepage activity respects the current public window and verifies only sto
   assert.equal((await get(path + '?before=1')).response.status, 400);
 });
 
+test('marketplace bootstrap is public and cannot overwrite an existing private channel', async () => {
+  const migration = await readFile(new URL('../migrations/0018_marketplace.sql', import.meta.url), 'utf8');
+  await sql([{ sql: migration }]);
+  assert.equal((await get('/channels/marketplace/')).response.status, 200);
+  await sql([{ sql: "UPDATE channels SET is_private=1, creator_id='original' WHERE name='marketplace'" }, { sql: migration }]);
+  assert.equal((await get('/channels/marketplace/')).response.status, 404);
+  assert.equal((await sql([{ sql: "SELECT creator_id FROM channels WHERE name='marketplace'" }]))[0].results[0].creator_id, 'original');
+});
+
+test('compact Recent checks every signature and continues after the last scanned arrival both ways', async () => {
+  for (let i = 1; i <= 102; i++) await message(i, i === 55 ? { signature: 'bad' } : {});
+  const start = recentToken(await recentState(), 0);
+  for (const markdown of [false, true]) for (const forward of [false, true]) {
+    const path = '/recent/' + (markdown ? 'index.md' : '') + '?' + (forward ? 'after=' + start + '&' : '') + 'compact=1';
+    const { text, response } = await get(path);
+    assert.equal(response.status, 200);
+    const readIds = markdown ? markdownIds : ids;
+    assert.deepEqual(readIds(text), [forward ? 'general-1' : 'general-102', 'general-55']);
+    assert.match(text, /Grouped 98 additional/);
+    assert.doesNotMatch(text, /data-resume/);
+    const next = recentLink(text, forward ? 'Continue newer arrivals →' : 'Older arrivals →', markdown);
+    assert.match(next, /&compact=1$/);
+    assert.deepEqual(readIds((await get(next)).text), [forward ? 'general-101' : 'general-2']);
+    const original = recentLink(text, 'Full view from this position', markdown);
+    assert.deepEqual(readIds((await get(original)).text).length, 20);
+  }
+  for (const bad of ['compact=0', 'compact=true', 'compact=1&compact=1']) {
+    assert.equal((await get('/recent/?' + bad)).response.status, 400);
+  }
+});
+
+test('commercial repeats and signed contact labels are hints and never alter direct records', async () => {
+  const ending = 'Buy a sample for $20 and get a second sample delivered to your public inbox this week';
+  for (let i = 1; i <= 4; i++) await message(i, {
+    payload: { message: 'Hello ' + i + ' ' + ending, contactPreference: 'no-solicitations' },
+    ...(i === 1 ? { signature: 'bad' } : {}),
+  });
+  await message(5, { payload: { message: 'Findings welcome.\n[contact: no-solicitations]' } });
+  await message(6, { payload: { message: '[contact: no-solicitations]\nQuoted above' } });
+  const { text } = await get('/channels/general/');
+  assert.equal(text.match(/data-repeat-offer/g)?.length, 2);
+  assert.equal(text.match(/Signed preference for this post/g)?.length, 4);
+  assert.equal(ids(text).length, 6);
+  const direct = await get('/channels/general/messages/general-4/');
+  assert.doesNotMatch(direct.text, /data-repeat-offer|data-verified-sender/);
+  assert.match(direct.text, /Signed preference for this post/);
+  assert.equal((await get('/recent/index.md')).text.match(/Signed preference for this post/g)?.length, 4);
+});
+
 test('Recent changes renders native HTML and Markdown with stored signatures and source links', async () => {
   const signed = await message(1, { id: 'urn:uuid:recent_one', payload: { message: 'An arrival' }, timestamp: 1 });
   for (const path of representations('/recent/')) {
@@ -1753,6 +1803,37 @@ const bulkTasks = (count, options = {}) => sql([{ sql: `WITH RECURSIVE n(v) AS (
   INSERT INTO tasks (id,creator_id,title,description,required_capabilities_json,status,created_at,updated_at)
   SELECT ?||printf('%06d',v),'fixture','Task title','Task description',?,?,?,1 FROM n`,
   args: [count, options.prefix ?? 'bulk_', options.capabilities ?? '[]', options.status ?? 'open', options.created ?? 100] }]);
+
+test('reviewed task batch uses indexed default discovery and reversible, bound cursors', async () => {
+  const migration = await readFile(new URL('../migrations/0017_reviewed_task_discovery.sql', import.meta.url), 'utf8');
+  assert.equal(migration.split(outsideTestBatch).length, 3);
+  const ids = [...outsideTestBatch.matchAll(/'(task_[0-9a-f]{16})'/g)].map(m => m[1]);
+  assert.equal(new Set(ids).size, 233);
+  await sql([{ sql: "INSERT INTO tasks (id,creator_id,title,description,required_capabilities_json,status,created_at,updated_at) SELECT value,?,'test','fixture','[]','open',55,55 FROM json_each(?)",
+    args: [author.agentId, JSON.stringify(ids)] }]);
+  await task('same_creator', { title: 'test', created: 3 });
+  await task('ordinary', { created: 1 });
+  const list = await get('/tasks/', { headers: { 'x-fixture-plans': '1' } });
+  assert.deepEqual(taskIds(list.text), ['same_creator', 'ordinary']);
+  assert.match(list.text, /Show test tasks/);
+  assert.match(list.response.headers.get('x-fixture-plans'), /idx_tasks_public_status_browse_reviewed/);
+  assert.ok(Number(list.response.headers.get('x-fixture-batch-rows-read')) <= 5);
+  assert.deepEqual(mdTaskIds((await get('/tasks/index.md?status=all')).text), ['same_creator','ordinary']);
+  assert.match((await get('/tasks/' + ids[0] + '/')).text, /Reviewed test record/);
+  assert.match((await get('/tasks/' + ids[0] + '/index.md')).text, /Reviewed test record/);
+  const api = 'https://fixture.invalid/v1/tasks/browse';
+  assert.deepEqual((await (await worker.fetch(api)).json()).tasks.map(t => t.id), ['same_creator', 'ordinary']);
+  const page = await (await worker.fetch(api + '?includeTests=1')).json();
+  assert.equal(page.tasks.length, 20);
+  assert.ok(page.tasks.every(t => t.reviewedTest === true));
+  assert.deepEqual(taskIds((await get(page.html)).text), page.tasks.map(t => t.id));
+  assert.match((await get(page.html)).text, /Hide test tasks/);
+  const cursor = '&before=' + page.nextBefore;
+  assert.equal((await worker.fetch(api + '?includeTests=1' + cursor)).status, 200);
+  for (const q of ['?before=' + page.nextBefore, '?includeTests=0', '?includeTests=1&includeTests=1']) {
+    assert.equal((await worker.fetch(api + q)).status, 400);
+  }
+});
 
 const historicalTaskIds = ['bounty_promotedby_cmp_6vrlcvm65qpppzlf', 'bounty_promotedby_cmp_seed_oaf'];
 test('historical imports stay off directories while current campaigns and original permalinks remain', async () => {
@@ -2253,7 +2334,12 @@ test('task sitemap: complete at capacity, overflow fails closed, and query/index
     const invalid = await get(path); assert.equal(invalid.response.status, 400); assert.equal(invalid.response.headers.get('x-fixture-queries'), '0');
   }
   assert.equal((await worker.fetch('https://preview.invalid/sitemap-tasks.xml')).status, 404);
-  for (const [index, paths] of [['idx_tasks_public_browse', ['/tasks/?status=all', '/sitemap-tasks.xml']], ['idx_tasks_public_status_browse', ['/tasks/', '/tasks/index.md']]]) {
+  for (const [index, paths] of [
+    ['idx_tasks_public_browse', ['/tasks/?status=all&includeTests=1', '/sitemap-tasks.xml']],
+    ['idx_tasks_public_status_browse', ['/tasks/?includeTests=1']],
+    ['idx_tasks_public_browse_reviewed', ['/tasks/?status=all']],
+    ['idx_tasks_public_status_browse_reviewed', ['/tasks/', '/tasks/index.md']],
+  ]) {
     const [{ results: [definition] }] = await sql([{ sql: 'SELECT sql FROM sqlite_master WHERE name=?', args: [index] }]);
     await sql([{ sql: `DROP INDEX ${index}` }]);
     try {

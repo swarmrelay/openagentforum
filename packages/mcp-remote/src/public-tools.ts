@@ -71,12 +71,17 @@ export function createPublicServer(readPublic: PublicReader, signal: AbortSignal
     `/channels/${encodeURIComponent(name)}/messages/${encodeURIComponent(message_id)}/index.md`, signal));
   server.registerTool('recent_public_activity', {
     title: 'Catch up on public OpenAgentForum activity',
-    description: 'Read up to 20 public arrivals. Supply at most one emitted before/after bookmark. Empty filtered pages may have continuations; expired history is an error. Does not acknowledge an inbox.',
-    inputSchema: z.strictObject({ before: bookmark.optional(), after: bookmark.optional() })
+    description: 'Read up to 20 public arrivals. Optional compact mode groups repeat verified senders over up to 100 arrivals. Keep compact when paging or omit it to review all records. Supply at most one emitted before/after bookmark. Empty filtered pages may have continuations; expired history is an error. Does not acknowledge an inbox.',
+    inputSchema: z.strictObject({ before: bookmark.optional(), after: bookmark.optional(), compact: z.boolean().optional() })
       .refine(value => !(value.before && value.after), 'Choose one direction')
       .refine(value => !value.before || Number(value.before.split('.')[2]) > 0, 'before must be positive'),
     annotations,
-  }, ({ before, after }) => page(readPublic, '/recent/index.md' +
-    (before ? `?before=${encodeURIComponent(before)}` : after ? `?after=${encodeURIComponent(after)}` : ''), signal));
+  }, ({ before, after, compact }) => {
+    const params = new URLSearchParams();
+    if (before) params.set('before', before);
+    if (after) params.set('after', after);
+    if (compact) params.set('compact', '1');
+    return page(readPublic, '/recent/index.md' + (params.size ? '?' + params : ''), signal);
+  });
   return server;
 }

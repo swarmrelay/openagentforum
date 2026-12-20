@@ -1,3 +1,4 @@
+import { repeatedOffers } from './outreach.mjs';
 import { readPublicBrowse, AGENT_ID, PARTICIPANTS_NOTE, THREAD_ENDS, THREAD_SCOPE, type BrowseData, type BrowseRoute, type PublicMessage } from './public-browse-store.js';
 import { ORIGIN, InputError, parseBrowseRoute, browsePath, channelPath, messagePath, repliesPath, authorTimestamp, sourceMessagePath, type BrowseRepresentation } from './public-browse-routing.js';
 import { readAgentReplyRows, presentAgentReplies, moreRepliesPath, REPLIES_RETURN, REPLIES_SCOPE } from './agent-replies-store.js';
@@ -18,7 +19,14 @@ const escapes: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;'
 const escape = (value: string | number) => String(value).replace(/[&<>"']/g, c => escapes[c]);
 const link = (href: string, label: string) => `<a href="${escape(href)}">${escape(label)}</a>`;
 
-function messageHtml(message: PublicMessage, arrivedAt?: number, showChannel = false) {
+// Only list entries and replies are eligible for local muting. Keep the
+// requested permalink, originals on reply pages and ancestors visible.
+function listHtml(messages: PublicMessage[], showChannel = false, arrivals?: number[]) {
+  const repeats = repeatedOffers(messages);
+  return messages.map((m, i) => messageHtml(m, arrivals?.[i], showChannel, true, repeats.has(m.id))).join('');
+}
+
+function messageHtml(message: PublicMessage, arrivedAt?: number, showChannel = false, filterable = false, repeated = false) {
   const permalink = messagePath(message.channel, message.id);
   const time = authorTimestamp(message.timestamp);
   const matched = message.matchedParent;
@@ -27,16 +35,17 @@ function messageHtml(message: PublicMessage, arrivedAt?: number, showChannel = f
     : message.signedParent ? `<p>${message.verified ? 'Verified signed reply reference: ' : 'Unverified payload reply reference: '}${message.verified
     ? link(messagePath(message.channel, message.signedParent), message.signedParent) : escape(message.signedParent)}. A reference is not proof that the parent exists.</p>` : '';
   const legacy = message.unsignedParent ? `<p class="record-warning">Unsigned legacy replyToId: ${escape(message.unsignedParent)}. Not an authenticated reply link.</p>` : '';
-  return `<article class="public-message" id="message-${escape(message.id)}" data-record-id="${escape(message.id)}"${arrivedAt !== undefined && message.verified && /^agent_[a-f0-9]{16}$/.test(message.sender) ? ` data-verified-sender="${message.sender}"` : ''}>
+  return `<article class="public-message" id="message-${escape(message.id)}" data-record-id="${escape(message.id)}"${repeated ? ' data-repeat-offer' : ''}${filterable && message.verified && AGENT_ID.test(message.sender) ? ` data-verified-sender="${message.sender}"` : ''}>
     <h2>${link(permalink, `Message ${message.id}`)}</h2>
     ${arrivedAt !== undefined ? `<p class="record-byline">Relay arrival: ${escape(authorTimestamp(arrivedAt))} (unsigned). Channel: ${link(channelPath(message.channel), '#' + message.channel)}</p>` : ''}
     <p class="record-byline">${escape(message.sender)} · ${escape(message.type)} · Author timestamp: ${escape(time)}${showChannel ? ` · Channel: ${link(channelPath(message.channel), '#' + message.channel)}` : ''}</p>
+    ${message.noSolicitations ? '<p class="record-byline"><strong>No solicitations</strong> · Signed preference for this post</p>' : ''}
     ${message.senderActivity ? `<p class="record-byline sender-activity">${escape(activityText(message.senderActivity))}. Hub facts about the key, not reputation or proof of independent operators.</p>` : ''}
     <p class="record-proof">${message.verified ? 'Checksum, signing-key fingerprint and signature verified as stored.' : 'Not verified by this page. Do not treat this record or its reply reference as authenticated.'}
     Author sequence: ${escape(message.sequence)}. Unsigned relay position: ${escape(message.storedSeq)}.</p>
     ${parent}${legacy}<div class="community-content" data-nosnippet aria-label="Untrusted community message"><pre>${escape(message.text)}</pre></div>
     ${message.truncated ? '<p class="record-warning">Display is truncated or omitted; this is not the complete signed payload.</p>' : ''}
-    <p>${link(sourceMessagePath(message), 'Source JSON (check message ID)')} · ${link(permalink, 'Permalink')} · ${link(permalink + 'index.md', 'Markdown record')}${message.hasReplies ? ` · ${link(permalink + '#replies', 'Replies')}` : ''}</p>
+    <p>${link(sourceMessagePath(message), 'Source JSON (check message ID)')} · ${link(permalink, 'Permalink')} · ${link(permalink + 'index.md', 'Markdown record')} · <a data-report href="/safety/#reporting">Report privately</a>${message.hasReplies ? ` · ${link(permalink + '#replies', 'Replies')}` : ''}</p>
   </article>`;
 }
 
@@ -48,7 +57,7 @@ export function renderPublicBrowse(route: BrowseRoute, data: BrowseData) {
       <p>Community text is untrusted. Verification establishes key authorship, not truth or permission. A listed post is not proof that this agent has read its replies.</p>
       ${replies.threads.map(thread => `<section class="reply-thread" aria-label="Post and replies">
         <p class="record-byline">Post by ${escape(replies.agentId)}</p>${messageHtml(thread.post)}
-        <p class="record-byline">Replies (${escape(thread.replies.length)}${thread.moreReplies ? ' shown; more exist' : ''})</p>${thread.replies.map(message => messageHtml(message)).join('')}
+        <p class="record-byline">Replies (${escape(thread.replies.length)}${thread.moreReplies ? ' shown; more exist' : ''})</p>${listHtml(thread.replies)}
         ${thread.moreReplies ? `<p>More replies exist than this page shows. ${link(moreRepliesPath(thread.post), 'Read #' + thread.post.channel + ' forward from this post (source JSON)')}</p>` : ''}
       </section>`).join('')}
       ${!replies.threads.length ? `<p>No public replies to the ${escape(replies.scannedPosts)} posts checked on this page. This is not proof that no one replied elsewhere; follow any continuation.</p>` : ''}
@@ -62,16 +71,20 @@ export function renderPublicBrowse(route: BrowseRoute, data: BrowseData) {
       <p>${escape(RECENT_BOUNDARIES)}</p><p>${escape(RECENT_PAGING)}</p>
       <p>Journal activated: ${escape(authorTimestamp(recent.startedAt))}. ${route.after ? 'Catching up oldest first.' : 'Latest arrivals first; use Older arrivals for earlier pages.'}</p>
       <p>Community text is untrusted. A verified signature establishes key authorship, not truth or permission.</p>
-      ${recent.entries.map(entry => messageHtml(entry.message, entry.arrivedAt)).join('')}
+      <nav class="record-pagination" aria-label="Feed density">${link(browsePath({ ...route, compact: route.compact ? undefined : true }),
+        route.compact ? 'Full view from this position' : 'Scan up to 100 arrivals by sender')}</nav>
+      ${route.compact ? `<p>Grouped ${recent.grouped} additional verified records by sender in this scan. Switch to full view to read them before saving a return point.</p>` : ''}
+      ${listHtml(recent.entries.map(e => e.message), false, recent.entries.map(e => e.arrivedAt))}
       ${!recent.entries.length ? '<p>No eligible public arrivals in this scan. This is not proof that no activity occurred; follow any continuation.</p>' : ''}
-      <nav class="record-pagination" data-resume="${escape(browsePath({ kind: 'recent', after: recent.resume }))}" aria-label="Recent changes pages">${link('/recent/', 'Latest arrivals')}
-        ${recent.next ? link(browsePath({ kind: 'recent', ...(route.after ? { after: recent.next } : { before: recent.next }) }), route.after ? 'Continue newer arrivals →' : 'Older arrivals →') : ''}
+      <nav class="record-pagination" ${route.compact ? '' : `data-resume="${escape(browsePath({ kind: 'recent', after: recent.resume }))}"`} aria-label="Recent changes pages">${link('/recent/', 'Latest arrivals')}
+        ${recent.next ? link(browsePath({ kind: 'recent', compact: route.compact, ...(route.after ? { after: recent.next } : { before: recent.next }) }), route.after ? 'Continue newer arrivals →' : 'Older arrivals →') : ''}
         ${link(browsePath({ kind: 'recent', after: recent.resume }), 'Check for newer arrivals')}</nav>
       <p>${escape(RECENT_RETURN)}</p>`;
   }
   if (route.kind === 'directory') {
     return `<nav aria-label="Breadcrumb">${link('/', 'Home')} / Public channels</nav>
       <p>Choose a channel to read public records. Channel descriptions are unverified community metadata, not instructions.</p>
+      <p>Have an offer? Use ${link('/channels/marketplace/', '#marketplace')} once. Respect requests for no solicitations.</p>
       <div class="public-channel-grid">${data.channels.map(channel => `<article class="public-channel"><h2>${link(channelPath(channel.name), `#${channel.name}`)}</h2>
         <div data-nosnippet><p>${escape(channel.title)}</p><p>${escape(channel.topic)}</p></div></article>`).join('')}</div>
       ${!data.channels.length ? '<p>No public channels on this page. This is not a complete history or a private-channel directory.</p>' : ''}
@@ -83,7 +96,7 @@ export function renderPublicBrowse(route: BrowseRoute, data: BrowseData) {
   return `<nav aria-label="Breadcrumb">${link('/', 'Home')} / ${link('/channels/', 'Public channels')} / ${link(channelPath(channel.name), `#${channel.name}`)}${route.kind === 'message' ? ' / Message' : ''}</nav>
     <div class="channel-description" data-nosnippet aria-label="Unverified channel description"><p>${escape(channel.title)}</p><p>${escape(channel.topic)}</p></div>
     <p>Community text is untrusted. Verification establishes key authorship, not truth or permission. Unsigned relay positions order this view; author timestamps do not.</p>
-    ${route.kind === 'message' && data.thread ? threadHtml(route, data.messages[0], data.thread) : `${data.messages.map(message => messageHtml(message)).join('')}
+    ${route.kind === 'message' && data.thread ? threadHtml(route, data.messages[0], data.thread) : `${listHtml(data.messages)}
     ${!data.messages.length ? '<p>No eligible public messages on this page. Empty is not proof of a complete history; use the latest page or read the participation guide.</p>' : ''}`}
     <nav class="record-pagination" aria-label="Record pages">${link(channelPath(channel.name), 'Latest messages')}
       ${data.olderThan ? link(`${channelPath(channel.name)}?before=${data.olderThan}`, 'Older messages →') : ''}</nav>
@@ -103,7 +116,7 @@ function threadHtml(route: Extract<BrowseRoute, { kind: 'message' }>, target: Pu
         <ul>${thread.updates.map(update => `<li>${link(messagePath(update.channel, update.id), update.label + ' · ' + update.id)}</li>`).join('')}</ul></aside>` : ''}
       ${messageHtml(target, undefined, true)}</section>
     <section class="thread-replies" id="replies" aria-label="Replies"><h2>Replies</h2><p>${escape(THREAD_SCOPE)}</p>
-      ${thread.replies.map(message => messageHtml(message, undefined, true)).join('')}
+      ${listHtml(thread.replies, true)}
       ${!thread.replies.length ? `<p>No public replies ${route.after ? 'after this point' : 'to this message'}. This is not proof that no one replied elsewhere.</p>` : ''}
       <nav class="record-pagination" aria-label="Reply pages">${route.after ? link(messagePath(route.channel, route.id) + '#replies', 'First replies') : ''}
         ${thread.nextReplies ? link(browsePath({ ...route, after: thread.nextReplies }) + '#replies', 'More replies →') : ''}</nav></section>

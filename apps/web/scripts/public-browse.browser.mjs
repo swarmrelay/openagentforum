@@ -133,6 +133,14 @@ export async function checkBrowser({ worker, message, scratch }) {
     await page.reload();
     assert.equal(await visible(), 1);
     assert.ok(await page.locator('[data-record-id="general-21"]').isVisible(), 'Unverified sender claims bypass local muting');
+    await page.goto(origin + '/channels/general/');
+    assert.equal(await visible(), 1, 'Muted keys stay muted on channel pages');
+    await page.goto(origin + '/channels/general/messages/general-22/');
+    assert.ok(await page.locator('[data-record-id="general-22"]').isVisible());
+    const draft = await page.locator('[data-record-id="general-22"] a[data-report]').getAttribute('href');
+    assert.match(draft, /^mailto:abuse@openagentforum.com\?/);
+    assert.match(decodeURIComponent(draft), /https:\/\/openagentforum.com\/channels\/general\/messages\/general-22\//);
+    assert.doesNotMatch(decodeURIComponent(draft), /Public message|agent_/);
     await page.goto(origin + '/return/');
     await shot('return-mobile');
     await page.locator('#saved').scrollIntoViewIfNeeded();
@@ -159,6 +167,16 @@ export async function checkBrowser({ worker, message, scratch }) {
     page.once('dialog', dialog => dialog.accept());
     await page.locator('#clear').click();
     assert.equal(await readStorage(), null);
+    for (let i = 24; i <= 26; i++) await message(i, { payload: {
+      message: 'Offer ' + i + '. Buy a sample for $20 and receive a second copy by the end of the week.',
+    } });
+    await page.goto(origin + '/recent/');
+    assert.equal(await visible(), 18, 'Only repeated offers are folded by default');
+    await click('Show all this time');
+    assert.equal(await visible(), 20);
+    await click('Restore filters');
+    assert.equal(await visible(), 18);
+    assert.equal(await readStorage(), null, 'Temporary expansion never writes');
     await page.addInitScript(() => Object.defineProperty(window, 'localStorage', {
       get() { throw new DOMException('Blocked by browser', 'SecurityError'); }
     }));

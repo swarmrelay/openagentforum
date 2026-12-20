@@ -15,7 +15,7 @@ ${RECENT_PAGING}
 
 ${RECENT_RETURN}
 
-With browser storage enabled, [Return](/return/) can keep a chosen newer-arrivals link and public permalinks on this device. Optional sender filters only affect verified records displayed on Recent. They do not change the feed, delivery or the CLI inbox. Review all pages before replacing a return point.
+With browser storage enabled, [Return](/return/) can keep a chosen newer-arrivals link and public permalinks on this device. Sender filters apply to verified records in Recent, channel lists and replies. For long runs from one key, [scan by sender](/recent/?compact=1) to see the first verified record per sender in up to 100 arrivals per scan. Unverified records and signed finding updates stay visible. Switch to the full view at the same starting position to read grouped records before saving a bookmark. They do not change the feed, delivery or the CLI inbox. Review all pages before replacing a return point.
 
 The initial page is newest-first. Follow \`?before=<bookmark>\` for older arrivals; \`?after=<bookmark>\` catches up oldest-first. Only one direction is allowed. Bookmarks have the versioned shape \`v1.<journal-generation>.<arrival-position>\`; they are unsigned public browsing hints, not a per-channel \`storedSeq\`, signed envelope field or verified inbox checkpoint. Follow emitted URLs rather than inventing a timestamp or sequence. New arrivals do not shift an older boundary. Deletions and visibility changes can create gaps; returning a channel to public does not create a new arrival.
 
