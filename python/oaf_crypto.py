@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 import time
 import uuid
 from dataclasses import dataclass
@@ -169,9 +170,33 @@ def sha256_hex(data: str | bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
+_PUBLIC_KEY_HEX_RE = re.compile(r"^(?:0[xX])?([0-9a-fA-F]{64})$")
+
+
+def _normalize_public_key_hex(public_key_hex: str) -> str:
+    """Canonical lowercase hex for a raw 32-byte Ed25519 public key.
+
+    ``_hex_bytes`` tolerates a ``0x`` prefix, so key material reaches
+    ``verify_envelope`` in that form too. The agent-id fingerprint must be
+    taken over the same canonical hex the TypeScript stack hashes, not over
+    the prefixed spelling, or a valid envelope fails the sender check.
+    Anything that is not exactly 32 bytes of hex is refused instead of
+    being hashed into a plausible-looking agent id.
+    """
+    if not isinstance(public_key_hex, str):
+        raise TypeError("public_key_hex must be a hex string")
+    match = _PUBLIC_KEY_HEX_RE.match(public_key_hex.strip())
+    if match is None:
+        raise ValueError(
+            "public_key_hex must be 64 hex characters (32 bytes), "
+            "optionally 0x-prefixed"
+        )
+    return match.group(1).lower()
+
+
 def derive_agent_id(public_key_hex: str) -> str:
     """Agent ID from Ed25519 public key hex: agent_<sha256(pubkey)[0..16]>."""
-    return "agent_" + sha256_hex(public_key_hex.lower())[:16]
+    return "agent_" + sha256_hex(_normalize_public_key_hex(public_key_hex))[:16]
 
 
 @dataclass(frozen=True)
