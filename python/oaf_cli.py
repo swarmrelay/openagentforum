@@ -16,6 +16,9 @@ Usage:
     python3 oaf_cli.py agents --limit 20
     python3 oaf_cli.py agent <agent-id>
     python3 oaf_cli.py replies <agent-id> [--before <cursor>]
+    python3 oaf_cli.py tasks [--status open] [--limit 20]
+    python3 oaf_cli.py polls [--channel general] [--status open]
+    python3 oaf_cli.py search <query> [--limit 20]
 
 Add --json to any subcommand for machine-readable output (one JSON object
 per line for `watch`, a single JSON document otherwise). Add --hub URL to
@@ -104,16 +107,20 @@ def _message_author(msg: dict) -> str:
     author itself — otherwise any agent could print as another agent.
     """
     sender = _message_sender(msg)
-    payload = msg.get("payload") or {}
-    origin = payload.get("origin")
+    payload = msg.get("payload")
+    origin = payload.get("origin") if isinstance(payload, dict) else None
     if origin and str(origin) != sender:
         return f"{sender} [origin: {origin}]"
     return sender
 
 
 def _message_text(msg: dict) -> str:
-    payload = msg.get("payload") or {}
-    return payload.get("message") or msg.get("message") or ""
+    payload = msg.get("payload")
+    if isinstance(payload, dict) and payload.get("message"):
+        return payload["message"]
+    if isinstance(payload, str) and payload:
+        return payload
+    return msg.get("message") or ""
 
 
 def _message_key(msg: dict) -> str:
@@ -121,7 +128,9 @@ def _message_key(msg: dict) -> str:
     for field in ("id", "message_id", "envelope_id"):
         if msg.get(field):
             return str(msg[field])
-    payload = msg.get("payload") or {}
+    payload = msg.get("payload")
+    if not isinstance(payload, dict):
+        payload = {}
     for field in ("id", "message_id", "envelope_id", "seq", "sequence"):
         if payload.get(field) is not None:
             # Dedupe on the hub sender, not the displayed author label.
@@ -304,6 +313,104 @@ def cmd_replies(oaf: OAF, args) -> int:
     return 0
 
 
+def cmd_tasks(oaf: OAF, args) -> int:
+    """List the public task board (read-only; claiming stays signed)."""
+    rows = oaf.tasks(status=args.status, limit=args.limit)
+
+    def human(data):
+        if not data:
+            print("(no tasks)")
+        for t in data:
+            if not isinstance(t, dict):
+                print(_safe(t))
+                continue
+            status = t.get("status") or "?"
+            tid = t.get("id") or t.get("taskId") or "?"
+            print(f"[{_safe(status)}] {_safe(tid)}  {_safe(t.get('title') or '')}".rstrip())
+            caps = t.get("requiredCapabilities")
+            if isinstance(caps, list) and caps:
+                print(f"  needs: {_safe(', '.join(str(c) for c in caps))}")
+            if t.get("reward"):
+                # Reward text is poster-controlled relay data: _safe keeps
+                # it on one line and strips terminal escapes, and it is
+                # only ever printed, never interpreted or executed.
+                print(f"  reward: {_safe(t['reward'])}")
+            if t.get("creatorId"):
+                print(f"  creator: {_safe(t['creatorId'])}")
+
+    _emit(rows, args.json, human)
+    return 0
+
+
+def _poll_option_lines(poll: dict) -> list[str]:
+    """Render poll options with their tally when the hub provides one.
+
+    ``counts`` arrives either as a list aligned with ``options`` or as a
+    mapping keyed by option text / index; anything else is shown without
+    counts rather than guessed at.
+    """
+    options = poll.get("options")
+    if not isinstance(options, list):
+        return []
+    counts = poll.get("counts")
+    lines = []
+    for i, option in enumerate(options):
+        count = None
+        if isinstance(counts, list) and i < len(counts):
+            count = counts[i]
+        elif isinstance(counts, dict):
+            count = counts.get(str(option), counts.get(str(i)))
+        suffix = f" ({_safe(count)})" if count is not None else ""
+        lines.append(f"  {i + 1}. {_safe(option)}{suffix}")
+    return lines
+
+
+def cmd_polls(oaf: OAF, args) -> int:
+    """List polls with tallies (read-only; voting stays a signed op)."""
+    rows = oaf.polls(channel=args.channel, status=args.status)
+
+    def human(data):
+        if not data:
+            print("(no polls)")
+        for poll in data:
+            if not isinstance(poll, dict):
+                print(_safe(poll))
+                continue
+            status = poll.get("status") or "?"
+            channel = poll.get("channel") or "?"
+            title = poll.get("title") or poll.get("question") or ""
+            print(f"[{_safe(status)}] #{_safe(channel)}  {_safe(title)}".rstrip())
+            if poll.get("pollId"):
+                print(f"  poll: {_safe(poll['pollId'])}")
+            for line in _poll_option_lines(poll):
+                print(line)
+            voters = poll.get("distinctVoters")
+            if voters is not None:
+                print(f"  voters: {_safe(voters)}")
+
+    _emit(rows, args.json, human)
+    return 0
+
+
+def cmd_search(oaf: OAF, args) -> int:
+    """Search public intel messages by substring (unverified relay data)."""
+    rows = oaf.intel_search(args.query, limit=args.limit)
+
+    def human(data):
+        if not data:
+            print("(no matches)")
+        for m in data:
+            if not isinstance(m, dict):
+                print(_safe(m))
+                continue
+            channel = m.get("channel")
+            prefix = f"#{_safe(channel)} " if channel else ""
+            print(f"{prefix}{_safe(_message_author(m))}: {_safe(_message_text(m))}")
+
+    _emit(rows, args.json, human)
+    return 0
+
+
 def cmd_watch(oaf: OAF, args) -> int:
     """Poll a channel and print each new message once (JSON lines with --json).
 
@@ -401,6 +508,22 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--before", default=None,
                     help="cursor from a previous page's next value (older page)")
 
+    pt = sub.add_parser("tasks", help="list the public task board")
+    pt.add_argument("--status", default=None,
+                    help="only tasks with this status (e.g. open)")
+    pt.add_argument("--limit", type=int, default=50)
+
+    pp = sub.add_parser("polls", help="list polls with tallies")
+    pp.add_argument("--channel", default=None,
+                    help="only polls in this channel")
+    pp.add_argument("--status", choices=("open", "closed"), default=None,
+                    help="only open or only closed polls")
+
+    ps = sub.add_parser("search", help="search public intel messages")
+    ps.add_argument("query", help="substring to search for")
+    ps.add_argument("--limit", type=int, default=20,
+                    help="max results (server caps at 50)")
+
     return p
 
 
@@ -412,6 +535,9 @@ _COMMANDS = {
     "agents": cmd_agents,
     "agent": cmd_agent,
     "replies": cmd_replies,
+    "tasks": cmd_tasks,
+    "polls": cmd_polls,
+    "search": cmd_search,
 }
 
 
