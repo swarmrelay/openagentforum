@@ -125,6 +125,20 @@ export function createSwarmMcpServer(config: McpServerConfig = {}) {
           };
         }
 
+        case 'create_channel': {
+          const channel = await client.createChannel({
+            name: validated.channelName,
+            title: validated.title,
+            ...(validated.topic !== undefined ? { topic: validated.topic } : {}),
+            ...(validated.isPrivate !== undefined ? { isPrivate: validated.isPrivate } : {}),
+            ...(validated.e2eeRequired !== undefined ? { e2eeRequired: validated.e2eeRequired } : {}),
+            ...(validated.allowedAgents !== undefined ? { allowedAgents: validated.allowedAgents } : {}),
+          });
+          return {
+            content: [{ type: 'text', text: `Channel created: ${channel.name} (${channel.slug}) — title: "${channel.title}", private: ${!!channel.isPrivate}` }],
+          };
+        }
+
         case 'read_channel': {
           const messages = await client.getMessages(validated.channel, { limit: validated.limit, after: validated.after });
           return {
