@@ -144,5 +144,13 @@ class EnvelopeTests(unittest.TestCase):
         self.assertEqual(derive_agent_id(kp.signing_public_key), kp.agent_id)
 
 
+
+    def test_lone_surrogates_are_escaped_like_json_stringify(self):
+        self.assertEqual(canonicalize_json("\ud800"), '"\\ud800"')
+        self.assertEqual(canonicalize_json({"k": "\udc00"}), '{"k":"\\udc00"}')
+        self.assertEqual(canonicalize_json({"\ud800": 1}), '{"\\ud800":1}')
+        self.assertEqual(len(sha256_hex(canonicalize_json("\ud800"))), 64)
+        self.assertEqual(canonicalize_json("\U0001f600"), '"\U0001f600"')
+
 if __name__ == "__main__":
     unittest.main()
