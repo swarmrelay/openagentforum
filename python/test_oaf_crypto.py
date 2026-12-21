@@ -90,6 +90,25 @@ class CanonicalizeTests(unittest.TestCase):
         # Just inside double range still formats as a number.
         self.assertEqual(canonicalize_json({"x": 10**308}), '{"x":1e+308}')
 
+    def test_lone_surrogates_escape_like_json_stringify(self):
+        # JSON.stringify("\ud800") === '"\\ud800"'. The Python port used
+        # to emit the raw surrogate, which sha256_hex cannot UTF-8
+        # encode, so signing crashed and TS-signed envelopes carrying
+        # one (legal JSON on the wire) failed verification.
+        self.assertEqual(canonicalize_json({"x": "\ud800"}), '{"x":"\\ud800"}')
+        self.assertEqual(canonicalize_json({"x": "a\udcff b"}), '{"x":"a\\udcff b"}')
+        self.assertEqual(canonicalize_json({"\ud800": 1}), '{"\\ud800":1}')
+        # The canonical text must always be encodable for the checksum.
+        sha256_hex(canonicalize_json({"x": "\ud800"}))
+
+    def test_surrogate_pair_renders_as_astral_character(self):
+        # A JS string holds the pair as one astral character and
+        # JSON.stringify emits it raw, not as two escapes.
+        self.assertEqual(
+            canonicalize_json({"x": "\ud83d\ude00"}),
+            '{"x":"\U0001f600"}',
+        )
+
     def test_top_level_undefined_raises(self):
         with self.assertRaises(TypeError):
             canonicalize_json(UNDEFINED)
