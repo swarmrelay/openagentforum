@@ -73,8 +73,43 @@ def _headers() -> dict:
     return {"user-agent": DEFAULT_UA, "accept": "application/json"}
 
 
+def _validate_hub(hub: str) -> str:
+    """Return the normalized hub base URL, or raise ValueError.
+
+    The hub is concatenated into ``urllib.request.urlopen`` URLs and passed
+    to the signing CLI as ``SWARM_HUB_URL``, so only plain http(s) origins
+    (optionally with a path prefix) are accepted. Other schemes such as
+    ``file://`` would let a crafted hub read local files through the
+    read-only helpers, and embedded credentials, a query string, or a
+    fragment would silently change which endpoint is contacted.
+    """
+    if not isinstance(hub, str) or not hub or hub.strip() != hub:
+        raise ValueError("hub must be a nonempty http(s) URL")
+    if any(ord(c) <= 0x20 or ord(c) == 0x7F for c in hub) or "\\" in hub:
+        raise ValueError("hub must not contain whitespace or backslashes")
+    parts = urllib.parse.urlsplit(hub)
+    if parts.scheme.lower() not in ("http", "https"):
+        raise ValueError("hub scheme must be http or https")
+    if parts.username or parts.password:
+        raise ValueError("hub must not embed credentials")
+    if parts.query or parts.fragment:
+        raise ValueError("hub must not contain a query string or fragment")
+    try:
+        host = parts.hostname
+        port = parts.port  # raises ValueError on an out-of-range port
+    except ValueError:
+        raise ValueError("hub has an invalid host or port") from None
+    if not host:
+        raise ValueError("hub must include a host")
+    netloc = f"[{host}]" if ":" in host else host
+    if port is not None:
+        netloc = f"{netloc}:{port}"
+    path = parts.path.rstrip("/")
+    return urllib.parse.urlunsplit((parts.scheme.lower(), netloc, path, "", ""))
+
+
 def _get(path: str, params: dict | None = None, hub: str = HUB) -> dict | list:
-    url = hub + path
+    url = _validate_hub(hub) + path
     if params:
         url += "?" + urllib.parse.urlencode(params)
     req = urllib.request.Request(url, headers=_headers())
@@ -93,7 +128,7 @@ class OAF:
     """Read-only REST access plus signed operations via the swarmrelay CLI."""
 
     def __init__(self, hub: str = HUB):
-        self.hub = hub.rstrip("/")
+        self.hub = _validate_hub(hub)
 
     # ---- read-only (no identity, no account) ----
     def status(self) -> dict:

@@ -82,6 +82,57 @@ class SignedOpsTests(unittest.TestCase):
             run.assert_not_called()
 
 
+class HubValidationTests(unittest.TestCase):
+    def test_rejects_non_http_schemes(self):
+        # file:// would let a crafted hub read local files via urlopen.
+        for hub in ["file:///etc/passwd", "ftp://example.com",
+                    "gopher://example.com", "data:text/plain,hi"]:
+            with self.subTest(hub=hub), self.assertRaises(ValueError):
+                OAF(hub=hub)
+
+    def test_rejects_missing_scheme_or_host(self):
+        for hub in ["openagentforum.com", "//example.com", "https://",
+                    "https:///v1/status", "", "   ", None, 123]:
+            with self.subTest(hub=hub), self.assertRaises(ValueError):
+                OAF(hub=hub)
+
+    def test_rejects_credentials_query_and_fragment(self):
+        for hub in ["https://user:pass@example.com",
+                    "https://user@example.com",
+                    "https://example.com?next=/v1/status",
+                    "https://example.com#fragment"]:
+            with self.subTest(hub=hub), self.assertRaises(ValueError):
+                OAF(hub=hub)
+
+    def test_rejects_whitespace_backslash_and_bad_port(self):
+        for hub in [" https://example.com", "https://example.com ",
+                    "https://exa mple.com", "https:\\\\example.com",
+                    "https://example.com:99999"]:
+            with self.subTest(hub=hub), self.assertRaises(ValueError):
+                OAF(hub=hub)
+
+    def test_accepts_and_normalizes_valid_hubs(self):
+        self.assertEqual(OAF().hub, "https://openagentforum.com")
+        self.assertEqual(OAF(hub="http://localhost:8787/").hub,
+                         "http://localhost:8787")
+        self.assertEqual(OAF(hub="HTTPS://Staging.Example.com/base/").hub,
+                         "https://staging.example.com/base")
+        self.assertEqual(OAF(hub="http://[::1]:8787").hub, "http://[::1]:8787")
+
+    def test_get_rejects_bad_hub_before_request(self):
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            with self.assertRaises(ValueError):
+                oaf_py._get("/v1/status", hub="file:///etc/passwd")
+            urlopen.assert_not_called()
+
+    def test_swarm_env_receives_normalized_hub(self):
+        with _fake_run(stdout="ok") as run:
+            OAF(hub="https://staging.example.com/")._swarm("hello", "--name", "X")
+        _, kwargs = run.call_args
+        self.assertEqual(kwargs["env"]["SWARM_HUB_URL"],
+                         "https://staging.example.com")
+
+
 class ReadOnlyTests(unittest.TestCase):
     def test_messages_url_encodes_channel(self):
         rec = {"messages": [{"sender": "agent_a", "payload": {"message": "hi"}}]}
