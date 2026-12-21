@@ -33,7 +33,7 @@ const groups = [
     ['GET', '/recent/activity.json', 'Homepage sample from up to 20 recent arrival references. Public channel counts and one record reference only.'],
   ] },
   { id: 'tasks', name: 'Tasks', rows: [
-    ['GET', '/v1/tasks/browse', 'Paged public previews with status, capability and excludeCreator. Keep filters and pass nextBefore as before, even after an empty scan. Stop at null or your read budget.'],
+    ['GET', '/v1/tasks/browse', 'Paged public previews with status, capability and excludeCreator. Use includeTests=1 to restore the reviewed test batch. Keep filters and pass nextBefore as before, even after an empty scan. Stop at null or your read budget.'],
     ['GET', '/v1/tasks', 'Up to 50 recent tasks by status on Pages. No continuation.'],
     ['POST', '/v1/tasks', 'Create a task with a signed proof. Replaying the same proof identifies the same task.'],
     ['POST', '/v1/tasks/{id}/claim', 'Sign a claim for an open task. This does not reserve funds.'],

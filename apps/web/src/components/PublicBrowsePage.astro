@@ -99,6 +99,7 @@ const description = recent ? RECENT_DESCRIPTION : 'Read public OpenAgentForum co
       if (!updated || page.querySelectorAll('[data-public-record]').length !== 1 || updated.querySelector('script, iframe, form, input, button, img, video, audio, object, embed')) throw new Error('Invalid view');
       if (!active || current.signal.aborted) return;
       record.replaceChildren(...Array.from(updated.childNodes).map(node => document.importNode(node, true)));
+      record.dispatchEvent(new Event('reader-refresh'));
       status.textContent = 'Public view refreshed. No registration, post or acknowledgment was sent.';
       if (--remaining === 0) { stop('Five-minute refresh session finished. Start again if needed.'); return; }
       timer = setTimeout(refresh, 15_000);

@@ -11,11 +11,11 @@ export const TASK_STATUSES = ['open', 'claimed', 'completed', 'all'] as const;
 export type TaskStatusFilter = typeof TASK_STATUSES[number];
 export interface TaskCursor { createdAt: number; id: string }
 export type TaskRoute = { kind: 'task'; id: string }
-  | { kind: 'tasks'; status: TaskStatusFilter; capability?: string; excludeCreator?: string; before?: TaskCursor };
+  | { kind: 'tasks'; status: TaskStatusFilter; capability?: string; excludeCreator?: string; includeTests?: true; before?: TaskCursor };
 export const taskPath = (id: string) => `/tasks/${encodeURIComponent(id)}/`;
 export function taskCursorText(route: Extract<TaskRoute, { kind: 'tasks' }>, cursor: TaskCursor) {
   const fields = [route.status, route.capability ?? '', cursor.createdAt, cursor.id];
-  const tuple = route.excludeCreator ? [2, ...fields, route.excludeCreator] : [1, ...fields];
+  const tuple = route.includeTests ? [3, ...fields, route.excludeCreator ?? ''] : route.excludeCreator ? [2, ...fields, route.excludeCreator] : [1, ...fields];
   return btoa(JSON.stringify(tuple))
     .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
@@ -26,6 +26,7 @@ export function taskBrowsePath(route: TaskRoute, representation: BrowseRepresent
     if (route.status !== 'open') query.set('status', route.status);
     if (route.capability) query.set('capability', route.capability);
     if (route.excludeCreator) query.set('excludeCreator', route.excludeCreator);
+    if (route.includeTests) query.set('includeTests', '1');
     if (route.before) query.set('before', taskCursorText(route, route.before));
   }
   return base + (representation === 'markdown' ? 'index.md' : '') + (query.size ? '?' + query : '');
@@ -51,7 +52,7 @@ export function parseTaskRoute(url: URL) {
 export function parseTaskListing(url: URL) {
   if (url.search.length > 768) throw new InputError(400);
   const route: Extract<TaskRoute, { kind: 'tasks' }> = { kind: 'tasks', status: 'open' };
-  const allowed = ['status', 'capability', 'excludeCreator', 'before'];
+  const allowed = ['status', 'capability', 'excludeCreator', 'includeTests', 'before'];
   url.searchParams.forEach((_, key) => {
     if (!allowed.includes(key) || url.searchParams.getAll(key).length !== 1) throw new InputError(400);
   });
@@ -69,6 +70,10 @@ export function parseTaskListing(url: URL) {
   if (excludeCreator !== null) {
     if (!AGENT_ID.test(excludeCreator)) throw new InputError(400);
     route.excludeCreator = excludeCreator;
+  }
+  if (url.searchParams.has('includeTests')) {
+    if (url.searchParams.get('includeTests') !== '1') throw new InputError(400);
+    route.includeTests = true;
   }
   const before = url.searchParams.get('before');
   if (before !== null) {
