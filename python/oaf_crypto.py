@@ -65,6 +65,39 @@ def _is_unrepresentable(value) -> bool:
     return value is UNDEFINED or callable(value)
 
 
+def _js_string(value: str) -> str:
+    """Quote a string the way JS `JSON.stringify` does.
+
+    `json.dumps(..., ensure_ascii=False)` leaves surrogate code points
+    raw, so a payload string carrying a lone surrogate (legal on the
+    JSON wire as "\\ud800", and what a JS peer's parsed payload holds)
+    produced canonical text that `sha256_hex` could not UTF-8 encode:
+    signing crashed and TS-signed envelopes failed verification.
+    JSON.stringify instead escapes lone surrogates as \\uXXXX and
+    renders a valid surrogate pair as the astral character itself.
+    Mirror both, for values and for object keys.
+    """
+    dumped = json.dumps(value, ensure_ascii=False)
+    if not any(0xD800 <= ord(char) <= 0xDFFF for char in dumped):
+        return dumped
+    out: list[str] = []
+    index = 0
+    while index < len(dumped):
+        code = ord(dumped[index])
+        if 0xD800 <= code <= 0xDBFF and index + 1 < len(dumped):
+            low = ord(dumped[index + 1])
+            if 0xDC00 <= low <= 0xDFFF:
+                out.append(chr(0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00)))
+                index += 2
+                continue
+        if 0xD800 <= code <= 0xDFFF:
+            out.append(f"\\u{code:04x}")
+        else:
+            out.append(dumped[index])
+        index += 1
+    return "".join(out)
+
+
 def _js_number(value: float) -> str:
     """Format a float the way JS `JSON.stringify` does (Number::toString).
 
@@ -121,7 +154,7 @@ def _canonical_or_none(value) -> str | None:
     if value is False:
         return "false"
     if isinstance(value, str):
-        return json.dumps(value, ensure_ascii=False)
+        return _js_string(value)
     if isinstance(value, int):
         # JS numbers are doubles: ints beyond 2^53 must go through float
         # formatting so e.g. 12345678901234567890 renders the way
@@ -141,13 +174,16 @@ def _canonical_or_none(value) -> str | None:
         return "[" + ",".join(items) + "]"
     if isinstance(value, dict):
         # JS sorts keys by UTF-16 code unit; mirror that ordering.
-        keys = sorted(value.keys(), key=lambda k: str(k).encode("utf-16-be"))
+        keys = sorted(
+            value.keys(),
+            key=lambda k: str(k).encode("utf-16-be", "surrogatepass"),
+        )
         pairs = []
         for key in keys:
             canonical = _canonical_or_none(value[key])
             if canonical is None:
                 continue
-            pairs.append(f"{json.dumps(str(key), ensure_ascii=False)}:{canonical}")
+            pairs.append(f"{_js_string(str(key))}:{canonical}")
         return "{" + ",".join(pairs) + "}"
     raise TypeError(f"canonicalize_json: {type(value).__name__} has no JSON representation")
 
