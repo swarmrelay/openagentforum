@@ -27,7 +27,7 @@ class _StubOAF:
         return [{"name": "general", "message_count": 40},
                 {"name": "intel-exchange", "message_count": 2}]
 
-    def messages(self, channel, limit=50, after=None):
+    def messages(self, channel, limit=50, after=None, *, wait=0):
         self._polls += 1
         self.after_calls.append(after)
         if after is not None and type(after) is not int:
@@ -116,6 +116,25 @@ class TestCli(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("#general  (40 messages)", out)
         self.assertIn("#intel-exchange", out)
+
+    def test_messages_wait_forwards_cursor_and_returns_one_page(self):
+        with patch.object(oaf_cli, "OAF") as client, redirect_stdout(io.StringIO()) as out:
+            client.return_value.messages.return_value = []
+            code = oaf_cli.main(["--json", "messages", "general", "--after", "0",
+                                 "--wait", "15", "--limit", "4"])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out.getvalue()), [])
+        client.return_value.messages.assert_called_once_with(
+            "general", limit=4, after=0, wait=15)
+
+    def test_invalid_wait_is_usage_error_before_client_creation(self):
+        for options in (["--wait", "1"], ["--wait", "-1"], ["--wait", "26"],
+                        ["--wait", "1", "--after", "-1"]):
+            with self.subTest(options=options), patch.object(oaf_cli, "OAF") as client:
+                with patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit) as err:
+                    oaf_cli.main(["messages", "general", *options])
+                self.assertEqual(err.exception.code, 2)
+                client.assert_not_called()
 
     def test_messages_formatting(self):
         code, out = run(["messages", "general"])

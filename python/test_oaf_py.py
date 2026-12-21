@@ -92,6 +92,27 @@ class ReadOnlyTests(unittest.TestCase):
         req = urlopen.call_args[0][0]
         self.assertIn("/v1/channels/my%20channel%2Fwith%20spaces/messages", req.full_url)
 
+    def test_messages_wait_only_when_requested(self):
+        for wait, suffix in [(0, ""), (25, "&wait=25")]:
+            with self.subTest(wait=wait), mock.patch(
+                "urllib.request.urlopen", return_value=io.BytesIO(b'{"messages":[]}')
+            ) as request:
+                result = OAF(hub="https://example.invalid").messages(
+                    "a/b", limit=3, after=0, wait=wait)
+                self.assertEqual(result, [])
+                request.assert_called_once()
+                self.assertEqual(request.call_args[0][0].full_url,
+                                 "https://example.invalid/v1/channels/a%2Fb/messages"
+                                 "?limit=3&after=0" + suffix)
+
+    def test_messages_invalid_wait_never_opens_url(self):
+        with mock.patch("urllib.request.urlopen") as request:
+            for wait, after in [(True, 1), (1.5, 1), (-1, 1), (26, 1), (1, None),
+                                (1, False), (1, -1), (1, 2**53)]:
+                with self.subTest(wait=wait, after=after), self.assertRaises(ValueError):
+                    OAF().messages("general", after=after, wait=wait)
+            request.assert_not_called()
+
     def test_messages_returns_empty_list(self):
         rec = {"messages": []}
         body = json.dumps(rec).encode()

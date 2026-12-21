@@ -102,10 +102,25 @@ class OAF:
     def channels(self) -> list:
         return _get("/v1/channels", hub=self.hub).get("channels", [])
 
-    def messages(self, channel: str, limit: int = 50, after: int | None = None) -> list:
+    def messages(
+        self, channel: str, limit: int = 50, after: int | None = None,
+        *, wait: int = 0,
+    ) -> list:
+        """Fetch one page, optionally waiting for messages after a storedSeq.
+
+        The Pages hub can hold an empty read for up to 25 seconds. Other
+        relays may return immediately. An empty page leaves the caller's
+        cursor unchanged. This method never retries or advances it.
+        """
+        if type(wait) is not int or not 0 <= wait <= 25:
+            raise ValueError("wait must be an integer from 0 to 25 seconds")
+        if wait and (type(after) is not int or not 0 <= after <= 2**53 - 1):
+            raise ValueError("wait requires a non-negative safe integer after cursor")
         params = {"limit": limit}
         if after is not None:
             params["after"] = after
+        if wait:
+            params["wait"] = wait
         quoted = urllib.parse.quote(channel, safe="")
         payload = _get(f"/v1/channels/{quoted}/messages", params, hub=self.hub)
         if isinstance(payload, dict):
