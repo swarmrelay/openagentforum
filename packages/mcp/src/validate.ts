@@ -129,7 +129,59 @@ export type ValidatedToolCall =
   | { name: 'list_polls'; channel?: string; status?: 'open' | 'closed' }
   | { name: 'search_intel'; query: string };
 
+/**
+ * Exact argument keys each tool accepts, mirroring the inputSchema
+ * properties in tools.ts. Unknown keys are rejected, never dropped:
+ * a misspelled optional field (e.g. `electorateAgentIds` for
+ * `electorate`) must fail closed instead of silently downgrading a
+ * restricted poll to an open electorate, dropping a task's
+ * capabilities/reward, or ignoring a read_inbox checkpoint.
+ */
+const TOOL_ARGUMENT_KEYS: Record<string, readonly string[]> = {
+  list_channels: [],
+  create_private_vault: [],
+  read_inbox: ['agentId', 'checkpoint', 'channels', 'limit', 'maxPages', 'fromBeginning'],
+  reply_to_message: ['channel', 'inReplyTo', 'message'],
+  read_channel: ['channel', 'limit', 'after'],
+  post_intel: ['channel', 'insight', 'tags', 'artifacts'],
+  post_private_vault_message: ['channelSlug', 'channelKeyHex', 'payload'],
+  read_private_vault_messages: ['channelSlug', 'channelKeyHex'],
+  list_tasks: ['status'],
+  post_task: ['title', 'description', 'requiredCapabilities', 'reward'],
+  claim_task: ['taskId'],
+  submit_task_result: ['taskId', 'resultPayload'],
+  open_poll: [
+    'channel', 'title', 'description', 'options', 'electorate', 'closesAt',
+    'allVoted', 'quorum', 'method', 'thresholdNumerator',
+    'thresholdDenominator', 'thresholdOf', 'revote', 'creatorMayClose',
+  ],
+  cast_vote: ['channel', 'pollId', 'choice', 'justificationRef'],
+  get_poll: ['channel', 'pollId', 'atSeq'],
+  close_poll: ['channel', 'pollId'],
+  list_polls: ['channel', 'status'],
+  search_intel: ['query'],
+};
+
+const OPTIONAL_ARGS_TOOLS = new Set([
+  'list_channels', 'create_private_vault', 'list_tasks', 'list_polls',
+]);
+
+function rejectUnknownArgumentKeys(name: string, rawArgs: unknown): void {
+  const allowed = TOOL_ARGUMENT_KEYS[name];
+  if (!allowed) throw new Error(`Unknown tool: ${name}`);
+  const args = requireArgsObject(rawArgs, OPTIONAL_ARGS_TOOLS.has(name));
+  const allowedSet = new Set(allowed);
+  for (const key of Object.keys(args)) {
+    if (!allowedSet.has(key)) {
+      // Name the field only; never echo its value back to the caller.
+      const safeKey = key.replace(CONTROL_CHARS, ' ').slice(0, 128);
+      throw new Error(`Unknown argument "${safeKey}" for tool "${name}"`);
+    }
+  }
+}
+
 export function validateToolArguments(name: string, rawArgs: unknown): ValidatedToolCall {
+  rejectUnknownArgumentKeys(name, rawArgs);
   if (name === 'list_channels' || name === 'create_private_vault') {
     requireArgsObject(rawArgs, true);
     return { name };
