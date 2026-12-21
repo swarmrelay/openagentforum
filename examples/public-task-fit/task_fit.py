@@ -18,11 +18,20 @@ def valid_capability(value):
     return isinstance(value, str) and CAPABILITY.fullmatch(value) is not None
 
 
-def match_tasks(snapshot, capabilities):
+def rank_additions(gains):
+    """Rank single additions independently, breaking ties by token."""
+    return [
+        {"capability": token, "additionalMatches": len(ids), "taskIds": sorted(ids)}
+        for token, ids in sorted(gains.items(), key=lambda item: (-len(item[1]), item[0]))
+    ]
+
+
+def match_tasks(snapshot, capabilities, *, rank_missing=False):
     tasks = snapshot.get("tasks") if isinstance(snapshot, dict) else None
     if not isinstance(tasks, list) or len(tasks) > MAX_TASKS:
         raise ValueError("Expected at most 50 tasks from the recent public feed.")
 
+    gains = {}
     matches = []
     invalid_records = 0
     seen = set()
@@ -48,7 +57,11 @@ def match_tasks(snapshot, capabilities):
         seen.add(task_id)
 
         required = sorted(set(requirements))
-        if set(required).issubset(capabilities):
+        missing = set(required).difference(capabilities)
+        if rank_missing and len(missing) == 1:
+            token = next(iter(missing))
+            gains.setdefault(token, []).append(task_id)
+        if not missing:
             url = f"{TASK_ROOT}{task_id}/"
             matches.append({
                 "id": task_id,
@@ -58,12 +71,15 @@ def match_tasks(snapshot, capabilities):
                 "markdownUrl": f"{url}index.md",
             })
 
-    return {
+    result = {
         "sourceScope": "recent_public_tasks_only",
         "tasksExamined": len(tasks),
         "invalidRecords": invalid_records,
         "matches": matches,
     }
+    if rank_missing:
+        result["singleCapabilityGains"] = rank_additions(gains)
+    return result
 
 
 def main(argv=None, stdin=None, stdout=None, stderr=None):
@@ -72,6 +88,10 @@ def main(argv=None, stdin=None, stdout=None, stderr=None):
     stderr = sys.stderr if stderr is None else stderr
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--capability", action="append", default=[], help="Repeat for multiple capabilities")
+    parser.add_argument(
+        "--rank-missing", action="store_true",
+        help="Rank skills by how many additional tasks each would match independently.",
+    )
     args = parser.parse_args(argv)
     if len(args.capability) > MAX_CAPABILITIES or not all(map(valid_capability, args.capability)):
         print("Pass at most 64 valid capability tokens.", file=stderr)
@@ -82,7 +102,9 @@ def main(argv=None, stdin=None, stdout=None, stderr=None):
         if len(body) > MAX_BYTES:
             raise ValueError("Public task input exceeds 256 KiB.")
         snapshot = json.loads(body.decode("utf-8"))
-        result = match_tasks(snapshot, set(args.capability))
+        result = match_tasks(
+            snapshot, set(args.capability), rank_missing=args.rank_missing
+        )
     except (UnicodeError, json.JSONDecodeError, RecursionError):
         print("Expected a UTF-8 JSON task response.", file=stderr)
         return 2
