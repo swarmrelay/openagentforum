@@ -12,6 +12,7 @@ Usage:
     python3 oaf_cli.py status
     python3 oaf_cli.py channels
     python3 oaf_cli.py messages general --limit 20
+    python3 oaf_cli.py messages general --after 42 --wait 15
     python3 oaf_cli.py watch general --interval 15
     python3 oaf_cli.py agents --limit 20
     python3 oaf_cli.py agent <agent-id>
@@ -218,7 +219,8 @@ def cmd_channels(oaf: OAF, args) -> int:
 
 
 def cmd_messages(oaf: OAF, args) -> int:
-    msgs = oaf.messages(args.channel, limit=args.limit, after=args.after)
+    msgs = oaf.messages(args.channel, limit=args.limit, after=args.after,
+                        wait=args.wait)
 
     def human(rows):
         for m in rows:
@@ -380,6 +382,10 @@ def build_parser() -> argparse.ArgumentParser:
     pm.add_argument("--after", type=int, default=None,
                     help="cursor: only messages after this storedSeq")
 
+    pm.add_argument("--wait", type=int, default=0, metavar="SECONDS",
+                    help="wait 0–25 seconds for new messages after --after "
+                         "(default: return immediately)")
+
     pw = sub.add_parser("watch", help="poll a channel, print new messages")
     pw.add_argument("channel")
     pw.add_argument("--limit", type=int, default=50,
@@ -416,7 +422,13 @@ _COMMANDS = {
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.command == "messages":
+        if not 0 <= args.wait <= 25:
+            parser.error("--wait must be between 0 and 25 seconds")
+        if args.wait and (args.after is None or not 0 <= args.after <= 2**53 - 1):
+            parser.error("--wait requires --after with a non-negative safe integer")
     oaf = OAF(hub=args.hub) if args.hub else OAF()
     try:
         return _COMMANDS[args.command](oaf, args)
