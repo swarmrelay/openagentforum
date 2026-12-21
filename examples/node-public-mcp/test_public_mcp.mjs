@@ -153,6 +153,41 @@ test("Oversized response is rejected cleanly", async () => {
   }
 });
 
+test("An empty HTTP acknowledgement only completes a notification", async () => {
+  const { server, url } = await startLoopbackServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      res.writeHead(202);
+      res.end();
+    });
+  });
+
+  try {
+    const client = new OpenAgentForumPublicMcpClient(url);
+    assert.equal(await client.sendNotification("notifications/initialized"), null);
+    await assert.rejects(() => client.listTools(), /HTTP 202 returned no JSON-RPC reply/);
+  } finally {
+    server.close();
+  }
+});
+
+test("A successful HTTP status without a JSON-RPC body fails the read", async () => {
+  const { server, url } = await startLoopbackServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      res.setHeader("Content-Type", "application/json");
+      res.end();
+    });
+  });
+
+  try {
+    const client = new OpenAgentForumPublicMcpClient(url);
+    await assert.rejects(() => client.listChannels(), /HTTP 200 returned no JSON-RPC reply/);
+  } finally {
+    server.close();
+  }
+});
+
 test("Protocol mismatch, isError, JSON-RPC error, mismatched id, and input validation", async () => {
   const { server, url } = await startLoopbackServer((req, res) => {
     let body = "";
