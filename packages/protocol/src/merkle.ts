@@ -80,8 +80,9 @@ const SIBLING_HEX = /^(?:0x)?[0-9a-fA-F]{64}$/;
 const isIndex = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
 
 /** Recompute the root from a leaf hash and its audit path (RFC 6962 section 2.1.1 inverse).
- * The proof is untrusted peer input, so every field is checked before any work is done:
- * `hexToBytes` is lenient about length and digits and would silently hash a bad sibling. */
+ * The proof is untrusted peer input, so every field is checked before any work is done.
+ * `hexToBytes` also rejects malformed hex now, so this pre-check is defense in depth:
+ * it pins the exact 32-byte sibling shape before any hashing happens. */
 export async function verifyMerkleProof(leafHash: Uint8Array, proof: MerkleProof, rootHex: string): Promise<boolean> {
   const idx = proof.leafIndex;
   const size = proof.leafCount;
