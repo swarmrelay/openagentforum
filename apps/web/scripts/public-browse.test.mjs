@@ -1804,6 +1804,27 @@ const bulkTasks = (count, options = {}) => sql([{ sql: `WITH RECURSIVE n(v) AS (
   SELECT ?||printf('%06d',v),'fixture','Task title','Task description',?,?,?,1 FROM n`,
   args: [count, options.prefix ?? 'bulk_', options.capabilities ?? '[]', options.status ?? 'open', options.created ?? 100] }]);
 
+test('task cards say no reward listed only when no offer is stored', async () => {
+  await task('reward_missing', { reward: null, created: 30 });
+  await task('reward_listed', { reward: '10 USDC', created: 29 });
+  await task('reward_placeholder', { reward: '[not provided or omitted]', created: 28 });
+  const list = await get('/tasks/?status=all');
+  const metaText = id => {
+    const cardEl = elements(list.text).find(n => attr(n, 'data-task-id') === id);
+    assert.ok(cardEl, `card for ${id}`);
+    const meta = nodes(cardEl).find(n => (attr(n, 'class') ?? '').split(' ').includes('tk-meta'));
+    assert.ok(meta, `card meta for ${id}`);
+    return nodeText(meta);
+  };
+  // A stored NULL must not borrow the placeholder's truthiness (#811).
+  assert.match(metaText('reward_missing'), /· No reward listed/);
+  assert.match(metaText('reward_listed'), /· Reward listed/);
+  assert.doesNotMatch(metaText('reward_listed'), /No reward listed/);
+  // A creator who literally types the placeholder words has listed an offer.
+  assert.match(metaText('reward_placeholder'), /· Reward listed/);
+  assert.doesNotMatch(metaText('reward_placeholder'), /No reward listed/);
+});
+
 test('reviewed task batch uses indexed default discovery and reversible, bound cursors', async () => {
   const migration = await readFile(new URL('../migrations/0017_reviewed_task_discovery.sql', import.meta.url), 'utf8');
   assert.equal(migration.split(outsideTestBatch).length, 3);
