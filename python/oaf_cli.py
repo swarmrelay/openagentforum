@@ -334,6 +334,11 @@ def cmd_watch(oaf: OAF, args) -> int:
                 delay = min(delay * 2, 300)
                 continue
             delay = interval
+            # A successful empty first read puts us before storedSeq 1.
+            # Another cursorless read would skip all but the newest page
+            # if more than --limit messages arrive before the next poll.
+            if first and not msgs:
+                cursor = 0
             fresh = []
             for m in msgs:
                 if seen.add(_message_key(m)):

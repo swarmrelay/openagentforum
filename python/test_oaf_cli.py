@@ -296,6 +296,27 @@ class TestCli(unittest.TestCase):
         self.assertNotIn("hello mesh", out)
         self.assertIn("fresh one", out)
 
+    def test_watch_empty_channel_keeps_first_burst(self):
+        # Without a cursor the relay returns the newest page. With one it
+        # returns the oldest page strictly after the supplied storedSeq.
+        calls = []
+        records = [{"id": f"m{i}", "storedSeq": i} for i in range(1, 6)]
+
+        def messages(channel, limit, after):
+            calls.append(after)
+            if len(calls) == 1:
+                return []
+            if after is None:
+                return records[-limit:]
+            return [m for m in records if m["storedSeq"] > after][:limit]
+
+        with patch.object(_StubOAF, "messages", side_effect=messages), \
+                patch.object(oaf_cli.time, "sleep", side_effect=[None, None, None, KeyboardInterrupt]):
+            code, out = run(["--json", "watch", "general", "--limit", "2", "--tail", "0"])
+        self.assertEqual(code, 0)
+        self.assertEqual([json.loads(line) for line in out.splitlines()], records)
+        self.assertEqual(calls, [None, 0, 2, 4])
+
     def test_message_cursor_seq_validation(self):
         # Blocking fix (PR #475): after= is an int storedSeq, never an
         # id. Only a genuine int >= 0 counts; bool is rejected even
