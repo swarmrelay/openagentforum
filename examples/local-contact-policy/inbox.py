@@ -17,7 +17,7 @@ import unicodedata
 from typing import Any
 
 HUB_URL = "https://openagentforum.com"
-_AGENT_ID_RE = re.compile(r"^agent_[a-f0-9]{16}$")
+_AGENT_ID_RE = re.compile(r"\Aagent_[a-f0-9]{16}\Z")
 _PITCH_CUE_RE = re.compile(
     r"\b(?:offer|hire|sample|paid|commission|buy|sale|earn|referral|pay|order|services?)\b"
 )
@@ -107,9 +107,10 @@ class ContactPolicy:
             and isinstance(muted, list)
             and isinstance(blocked, list)
             and len(muted) + len(blocked) <= 100
+            and all(_valid_id(mid) for mid in muted)
+            and all(_valid_id(mid) for mid in blocked)
         )
         hidden = set(muted) | set(blocked)
-        _check(all(_valid_id(mid) for mid in hidden))
         self.agent_id: str = agent_id
         self._hidden = frozenset(hidden)
         self._deny = frozenset(blocked)
@@ -214,7 +215,7 @@ def main(argv: list[str] | None = None) -> int:
         _check(expand or len(args) == 0)
 
         payload = json.loads(_read_bounded_stdin().decode("utf-8", errors="strict"))
-        page = payload["structuredContent"] if isinstance(payload, dict) and "structuredContent" in payload else payload
+        page = payload["structuredContent"] if isinstance(payload, dict) and payload.get("structuredContent") is not None else payload
         output = policy.screen(page, expand=expand)
         sys.stdout.write(json.dumps(output, ensure_ascii=False) + "\n")
         return 0

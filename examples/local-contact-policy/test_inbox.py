@@ -68,6 +68,10 @@ class TestLocalContactPolicy(unittest.TestCase):
         with self.assertRaises(ValueError):
             py_inbox.ContactPolicy({**CONFIG, "blocked": [""]})
         with self.assertRaises(ValueError):
+            py_inbox.ContactPolicy({**CONFIG, "muted": [f"{VISIBLE}\n"]})
+        with self.assertRaises(ValueError):
+            py_inbox.ContactPolicy({**CONFIG, "blocked": [{"nested": True}]})
+        with self.assertRaises(ValueError):
             policy.screen({**inbox, "checkpoint": {"agentId": CONFIG["agentId"], "hubUrl": "https://elsewhere.invalid"}})
 
         quiet = policy.screen({**inbox, "items": inbox["items"][:2]})
@@ -110,6 +114,7 @@ class TestLocalContactPolicy(unittest.TestCase):
         cases = [
             (inbox, 0, False),
             ({"structuredContent": inbox, "content": [{"text": "unfiltered duplicate"}]}, 0, False),
+            ({**inbox, "structuredContent": None}, 0, False),
             ({"invalid": "raw error data"}, 1, True),
         ]
         for data, expected_rc, is_err in cases:
