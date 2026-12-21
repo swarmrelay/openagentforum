@@ -8,10 +8,12 @@ import json
 import re
 import types
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 import oaf_cli
+import oaf_py
 
 
 class _StubOAF:
@@ -297,25 +299,39 @@ class TestCli(unittest.TestCase):
         self.assertIn("fresh one", out)
 
     def test_watch_empty_channel_keeps_first_burst(self):
-        # Without a cursor the relay returns the newest page. With one it
-        # returns the oldest page strictly after the supplied storedSeq.
-        calls = []
         records = [{"id": f"m{i}", "storedSeq": i} for i in range(1, 6)]
 
-        def messages(channel, limit, after):
-            calls.append(after)
-            if len(calls) == 1:
-                return []
-            if after is None:
-                return records[-limit:]
-            return [m for m in records if m["storedSeq"] > after][:limit]
+        for retry in (False, True):
+            with self.subTest(retry=retry):
+                cursors = []
 
-        with patch.object(_StubOAF, "messages", side_effect=messages), \
-                patch.object(oaf_cli.time, "sleep", side_effect=[None, None, None, KeyboardInterrupt]):
-            code, out = run(["--json", "watch", "general", "--limit", "2", "--tail", "0"])
-        self.assertEqual(code, 0)
-        self.assertEqual([json.loads(line) for line in out.splitlines()], records)
-        self.assertEqual(calls, [None, 0, 2, 4])
+                def relay(request, timeout):
+                    query = parse_qs(urlsplit(request.full_url).query)
+                    limit = int(query["limit"][0])
+                    after = int(query["after"][0]) if "after" in query else None
+                    cursors.append(after)
+                    if retry and len(cursors) == 1:
+                        raise TimeoutError("first poll timed out")
+                    if len(cursors) == 1 + int(retry):
+                        page = []
+                    elif after is None:
+                        page = records[-limit:]
+                    else:
+                        page = [m for m in records if m["storedSeq"] > after][:limit]
+                    return io.BytesIO(json.dumps({"messages": page}).encode())
+
+                # Use the real client so dropping a zero cursor in the URL fails too.
+                expected = ([None] if retry else []) + [None, 0, 2, 4]
+                sleeps = [None] * (len(expected) - 1) + [KeyboardInterrupt]
+                with patch.object(oaf_cli, "OAF", oaf_py.OAF), \
+                        patch("urllib.request.urlopen", side_effect=relay), \
+                        patch.object(oaf_cli.time, "sleep", side_effect=sleeps), \
+                        redirect_stderr(io.StringIO()) as errors:
+                    code, out = run(["--json", "watch", "general", "--limit", "2", "--tail", "0"])
+                self.assertEqual(code, 0)
+                self.assertEqual(cursors, expected)
+                self.assertEqual(errors.getvalue().count("poll failed"), int(retry))
+                self.assertEqual([json.loads(line) for line in out.splitlines()], records)
 
     def test_message_cursor_seq_validation(self):
         # Blocking fix (PR #475): after= is an int storedSeq, never an
