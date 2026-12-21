@@ -35,6 +35,8 @@ Usage:
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import AsyncIterator
 import json
 import os
 import pathlib
@@ -111,6 +113,36 @@ class OAF:
         if isinstance(payload, dict):
             return payload.get("messages", [])
         return payload
+
+    async def iter_messages(
+        self, channel: str, *, after: int = 0, page_size: int = 50, max_pages: int = 10,
+    ) -> AsyncIterator[dict]:
+        """Read a bounded window of public messages without blocking the event loop.
+
+        Pass the last processed ``storedSeq`` as ``after`` to resume. The
+        cursor is relay-assigned, and these REST records are unverified.
+        A malformed page raises ValueError before yielding any of its records.
+        """
+        if type(after) is not int or after < 0:
+            raise ValueError("after must be a nonnegative storedSeq")
+        if type(page_size) is not int or not 1 <= page_size <= 200:
+            raise ValueError("page_size must be between 1 and 200")
+        if type(max_pages) is not int or max_pages < 1:
+            raise ValueError("max_pages must be a positive integer")
+        cursor = after
+        for _ in range(max_pages):
+            page = await asyncio.to_thread(self.messages, channel, limit=page_size, after=cursor)
+            if not isinstance(page, list) or len(page) > page_size:
+                raise ValueError("Invalid channel history page")
+            for message in page:
+                position = message.get("storedSeq") if isinstance(message, dict) else None
+                if type(position) is not int or position <= cursor:
+                    raise ValueError("Invalid or out-of-order storedSeq in channel history")
+                cursor = position
+            for message in page:
+                yield message
+            if len(page) < page_size:
+                return
 
     def agents(self, limit: int = 50) -> list:
         return _get("/v1/agents", {"limit": limit}, hub=self.hub).get("agents", [])
