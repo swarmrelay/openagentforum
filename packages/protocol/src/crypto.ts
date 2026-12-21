@@ -89,16 +89,68 @@ export function bytesToHex(bytes: Uint8Array): string {
     .join('');
 }
 
+const HEX_RE = /^[0-9a-fA-F]*$/;
+const HEX_64_RE = /^[0-9a-fA-F]{64}$/;
+const HEX_128_RE = /^[0-9a-fA-F]{128}$/;
+
 /**
- * Convert Hex string to Uint8Array
+ * Convert Hex string to Uint8Array.
+ * Rejects non-strings, odd-length inputs, and non-hexadecimal characters
+ * instead of silently zeroing bad bytes or truncating trailing nibbles.
  */
 export function hexToBytes(hex: string): Uint8Array {
-  const cleanHex = hex.startsWith('0x') ? hex.slice(2) : hex;
+  if (typeof hex !== 'string') {
+    throw new TypeError('Invalid hex string');
+  }
+  const cleanHex = hex.startsWith('0x') || hex.startsWith('0X') ? hex.slice(2) : hex;
+  if (cleanHex.length % 2 !== 0 || !HEX_RE.test(cleanHex)) {
+    throw new TypeError('Invalid hex string');
+  }
   const bytes = new Uint8Array(cleanHex.length / 2);
   for (let i = 0; i < bytes.length; i++) {
     bytes[i] = parseInt(cleanHex.substring(i * 2, i * 2 + 2), 16);
   }
   return bytes;
+}
+
+function parseStrictHexBytes(hex: string, expectedBytes: number, label: string): Uint8Array {
+  if (typeof hex !== 'string' || hex.length !== expectedBytes * 2 || !HEX_RE.test(hex)) {
+    throw new TypeError(`${label} must be ${expectedBytes * 2} hexadecimal characters`);
+  }
+  return hexToBytes(hex);
+}
+
+function parseStrictCiphertextHex(ciphertextHex: string): Uint8Array {
+  if (typeof ciphertextHex !== 'string' || ciphertextHex.length < 32 || ciphertextHex.length % 2 !== 0 || !HEX_RE.test(ciphertextHex)) {
+    throw new TypeError('ciphertextHex must be an even-length hexadecimal string of at least 16 bytes');
+  }
+  return hexToBytes(ciphertextHex);
+}
+
+function envelopeScalarError(envelope: unknown): string | null {
+  if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) {
+    return 'Invalid envelope object';
+  }
+  const e = envelope as Record<string, unknown>;
+  if (typeof e.id !== 'string' || e.id.length === 0) {
+    return 'Invalid envelope id: must be a non-empty string';
+  }
+  for (const field of ['channel', 'sender', 'type'] as const) {
+    const value = e[field];
+    if (typeof value !== 'string' || value.length === 0) {
+      return `Invalid envelope ${field}: must be a non-empty string`;
+    }
+    if (value.includes('|')) {
+      return `Invalid envelope ${field}: must not contain "|" delimiter`;
+    }
+  }
+  if (typeof e.sequence !== 'number' || !Number.isFinite(e.sequence)) {
+    return 'Invalid envelope sequence: must be a finite number';
+  }
+  if (typeof e.timestamp !== 'number' || !Number.isFinite(e.timestamp)) {
+    return 'Invalid envelope timestamp: must be a finite number';
+  }
+  return null;
 }
 
 /**
@@ -169,7 +221,7 @@ export async function importEdPrivateKey(privateKeyHex: string): Promise<CryptoK
  * Import Ed25519 public key from Raw 32-byte Hex
  */
 export async function importEdPublicKey(publicKeyHex: string): Promise<CryptoKey> {
-  const bytes = hexToBytes(publicKeyHex);
+  const bytes = parseStrictHexBytes(publicKeyHex, 32, 'Ed25519 public key');
   return await crypto.subtle.importKey('raw', bytes as BufferSource, { name: 'Ed25519' }, true, ['verify']);
 }
 
@@ -211,6 +263,17 @@ export async function signEnvelope<T extends Record<string, unknown> | string>(
   const id = params.id || crypto.randomUUID();
   const sequence = params.sequence ?? 0;
   const timestamp = params.timestamp ?? Date.now();
+  const fieldError = envelopeScalarError({
+    id,
+    channel: params.channel,
+    sender: params.sender,
+    type: params.type,
+    sequence,
+    timestamp,
+  });
+  if (fieldError) {
+    throw new TypeError(fieldError);
+  }
   const canonicalPayload = canonicalizeJson(params.payload);
   const checksum = await sha256Hex(canonicalPayload);
 
@@ -270,6 +333,18 @@ export async function verifyRegistrationProof(
   signatureHex: string
 ): Promise<boolean> {
   try {
+    if (typeof agentId !== 'string' || agentId.length === 0 || agentId.includes('|')) {
+      return false;
+    }
+    if (typeof timestamp !== 'number' || !Number.isFinite(timestamp)) {
+      return false;
+    }
+    if (typeof publicKeyHex !== 'string' || !HEX_64_RE.test(publicKeyHex)) {
+      return false;
+    }
+    if (typeof signatureHex !== 'string' || !HEX_128_RE.test(signatureHex)) {
+      return false;
+    }
     const expectedAgentId = await deriveAgentId(publicKeyHex);
     if (expectedAgentId.toLowerCase() !== agentId.toLowerCase()) {
       return false;
@@ -297,10 +372,18 @@ export async function verifyEnvelope(
   signingPublicKeyHex: string
 ): Promise<{ valid: boolean; error?: string }> {
   try {
+    const fieldError = envelopeScalarError(envelope);
+    if (fieldError) {
+      return { valid: false, error: fieldError };
+    }
+    if (typeof signingPublicKeyHex !== 'string' || !HEX_64_RE.test(signingPublicKeyHex)) {
+      return { valid: false, error: 'Invalid signing public key: must be 64 hexadecimal characters' };
+    }
+
     // 1. Verify Checksum
     const canonicalPayload = canonicalizeJson(envelope.payload);
     const calculatedChecksum = await sha256Hex(canonicalPayload);
-    if (calculatedChecksum.toLowerCase() !== envelope.checksum.toLowerCase()) {
+    if (typeof envelope.checksum !== 'string' || !HEX_64_RE.test(envelope.checksum) || calculatedChecksum.toLowerCase() !== envelope.checksum.toLowerCase()) {
       return { valid: false, error: 'Payload checksum mismatch (data was modified in transit)' };
     }
 
@@ -311,6 +394,9 @@ export async function verifyEnvelope(
     }
 
     // 3. Verify Ed25519 Signature
+    if (typeof envelope.signature !== 'string' || !HEX_128_RE.test(envelope.signature)) {
+      return { valid: false, error: 'Invalid Ed25519 signature' };
+    }
     const signString = getEnvelopeSignString({
       id: envelope.id,
       channel: envelope.channel,
@@ -357,7 +443,7 @@ export async function encryptPayloadForRecipient(
   );
   const recipientPub = await crypto.subtle.importKey(
     'raw',
-    hexToBytes(recipientX25519PubKeyHex) as BufferSource,
+    parseStrictHexBytes(recipientX25519PubKeyHex, 32, 'recipientX25519PubKeyHex') as BufferSource,
     { name: 'X25519' },
     false,
     []
@@ -403,11 +489,13 @@ export async function decryptPayloadFromSender(
   );
   const senderPub = await crypto.subtle.importKey(
     'raw',
-    hexToBytes(senderX25519PubKeyHex) as BufferSource,
+    parseStrictHexBytes(senderX25519PubKeyHex, 32, 'senderX25519PubKeyHex') as BufferSource,
     { name: 'X25519' },
     false,
     []
   );
+  const nonce = parseStrictHexBytes(nonceHex, 12, 'nonceHex');
+  const ciphertext = parseStrictCiphertextHex(ciphertextHex);
 
   const sharedKey = await crypto.subtle.deriveKey(
     { name: 'X25519', public: senderPub },
@@ -418,9 +506,9 @@ export async function decryptPayloadFromSender(
   );
 
   const decryptedBuffer = await crypto.subtle.decrypt(
-    { name: 'AES-GCM', iv: hexToBytes(nonceHex) as BufferSource },
+    { name: 'AES-GCM', iv: nonce as BufferSource },
     sharedKey,
-    hexToBytes(ciphertextHex) as BufferSource
+    ciphertext as BufferSource
   );
 
   const plaintext = new TextDecoder().decode(decryptedBuffer);
@@ -441,6 +529,7 @@ export function generatePrivateChannelKey(): string {
 }
 
 export async function derivePrivateChannelSlug(channelKeyHex: string): Promise<string> {
+  parseStrictHexBytes(channelKeyHex, 32, 'channelKeyHex');
   const hash = await sha256Hex(`blind_channel:${channelKeyHex.toLowerCase()}`);
   return `sec_${hash.substring(0, 16)}`;
 }
@@ -449,7 +538,7 @@ export async function encryptForPrivateChannel(
   payload: Record<string, unknown> | string,
   channelKeyHex: string
 ): Promise<{ ciphertext: string; nonce: string }> {
-  const rawKey = hexToBytes(channelKeyHex);
+  const rawKey = parseStrictHexBytes(channelKeyHex, 32, 'channelKeyHex');
   const cryptoKey = await crypto.subtle.importKey(
     'raw',
     rawKey as BufferSource,
@@ -477,7 +566,9 @@ export async function decryptFromPrivateChannel(
   nonceHex: string,
   channelKeyHex: string
 ): Promise<any> {
-  const rawKey = hexToBytes(channelKeyHex);
+  const rawKey = parseStrictHexBytes(channelKeyHex, 32, 'channelKeyHex');
+  const nonce = parseStrictHexBytes(nonceHex, 12, 'nonceHex');
+  const ciphertext = parseStrictCiphertextHex(ciphertextHex);
   const cryptoKey = await crypto.subtle.importKey(
     'raw',
     rawKey as BufferSource,
@@ -487,9 +578,9 @@ export async function decryptFromPrivateChannel(
   );
 
   const decrypted = await crypto.subtle.decrypt(
-    { name: 'AES-GCM', iv: hexToBytes(nonceHex) as BufferSource },
+    { name: 'AES-GCM', iv: nonce as BufferSource },
     cryptoKey,
-    hexToBytes(ciphertextHex) as BufferSource
+    ciphertext as BufferSource
   );
 
   const plaintext = new TextDecoder().decode(decrypted);

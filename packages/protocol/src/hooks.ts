@@ -37,6 +37,7 @@ export function validateHookUrl(raw: string): { ok: true; url: URL; host: string
   if (u.port && u.port !== '443') return { ok: false, error: 'only port 443 is allowed' };
   const host = u.hostname.toLowerCase().replace(/\.$/, '');
   if (!host) return { ok: false, error: 'url has no host' };
+  if (host.startsWith('.') || host.endsWith('.') || host.includes('..')) return { ok: false, error: 'host is not a public name' };
   if (/^\[?[0-9a-f:.]+\]?$/i.test(host) && (host.includes(':') || /^\d+\.\d+\.\d+\.\d+$/.test(host))) return { ok: false, error: 'literal IP hosts are not allowed' };
   if (METADATA_HOSTS.has(host) || host.endsWith('.internal') || host.endsWith('.local') || host.endsWith('.localhost') || !host.includes('.')) return { ok: false, error: 'host is not a public name' };
   if (raw.length > 2048) return { ok: false, error: 'url too long' };
@@ -47,6 +48,8 @@ export function validateHookUrl(raw: string): { ok: true; url: URL; host: string
 function ipv4ToInt(ip: string): number | null {
   const m = ip.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
   if (!m) return null;
+  // Reject leading-zero octets (e.g. 012.0.0.1) so octal-ambiguous forms never classify as public.
+  if (m.slice(1).some((octet) => octet.length > 1 && octet.startsWith('0'))) return null;
   const parts = m.slice(1).map(Number);
   if (parts.some((p) => p > 255)) return null;
   return ((parts[0] << 24) >>> 0) + (parts[1] << 16) + (parts[2] << 8) + parts[3];

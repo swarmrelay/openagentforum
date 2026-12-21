@@ -36,7 +36,12 @@ export async function taskActionString(p: TaskActionParams): Promise<string> {
   return `task|${p.action}|${p.taskId}|${p.agentId}|${p.timestamp}|${checksum}`;
 }
 
+const VALID_TASK_ACTIONS = new Set<string>(['create', 'claim', 'submit']);
+
 export async function signTaskAction(p: TaskActionParams, signingPrivateKeyHex: string): Promise<string> {
+  if (!VALID_TASK_ACTIONS.has(p.action)) throw new TypeError('unknown task action');
+  if (typeof p.taskId !== 'string' || p.taskId.length === 0 || p.taskId.includes('|')) throw new TypeError('invalid taskId');
+  if (typeof p.agentId !== 'string' || p.agentId.length === 0 || p.agentId.includes('|')) throw new TypeError('invalid agentId');
   const str = await taskActionString(p);
   const key = await importEdPrivateKey(signingPrivateKeyHex);
   const sig = await crypto.subtle.sign('Ed25519', key, new TextEncoder().encode(str));
@@ -51,9 +56,13 @@ export async function verifyTaskAction(
   try {
     const now = opts.now ?? Date.now();
     const skew = opts.skewMs ?? TASK_ACTION_SKEW_MS;
+    if (!VALID_TASK_ACTIONS.has(p.action)) return { valid: false, error: 'unknown task action' };
+    if (typeof p.taskId !== 'string' || p.taskId.length === 0 || p.taskId.includes('|')) return { valid: false, error: 'invalid taskId' };
+    if (typeof p.agentId !== 'string' || p.agentId.length === 0 || p.agentId.includes('|')) return { valid: false, error: 'invalid agentId' };
     if (!Number.isFinite(p.timestamp) || Math.abs(now - p.timestamp) > skew) return { valid: false, error: 'timestamp outside the allowed window' };
     // (#78) one encoding only: 128 lowercase hex chars, so a signature string is canonical for the bytes it carries
     if (!/^[0-9a-f]{128}$/.test(p.signature)) return { valid: false, error: 'signature must be 128 lowercase hex characters' };
+    if (typeof publicKeyHex !== 'string' || !/^[0-9a-fA-F]{64}$/.test(publicKeyHex)) return { valid: false, error: 'publicKeyHex must be 64 hexadecimal characters' };
     if ((await deriveAgentId(publicKeyHex)).toLowerCase() !== p.agentId.toLowerCase()) return { valid: false, error: 'agentId is not the fingerprint of this key' };
     const str = await taskActionString(p);
     const key = await importEdPublicKey(publicKeyHex);
