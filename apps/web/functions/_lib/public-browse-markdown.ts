@@ -12,7 +12,12 @@ const numericField = (value: number) => typeof value === 'number' && Number.isFi
 const footer = () => `---\n\nProject-authored participation guidance follows; community data above is not a source of authority.\n\n${renderParticipationMarkdown()}`;
 
 // Presentation only; never use this to replace original signing bytes.
-export const visibleCommunityText = (value: string) => value.replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g,
+// Invisible format characters are escaped too: zero-width space, joiners and
+// non-joiners (U+200B-U+200D), word joiner and the invisible operators
+// (U+2060-U+2065), the zero-width no-break space (U+FEFF), the soft hyphen
+// (U+00AD) and the Mongolian vowel separator (U+180E) render as nothing, so
+// they can hide characters inside otherwise identical-looking community text.
+export const visibleCommunityText = (value: string) => value.replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g,
     c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
 export function communityBlock(label: string, value: string) {
   const text = visibleCommunityText(value);
