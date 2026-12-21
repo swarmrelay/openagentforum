@@ -58,6 +58,30 @@ describe('SwarmClient End-to-End SDK', () => {
     const channels = await client.listChannels();
     expect(channels.length).toBeGreaterThanOrEqual(1);
     expect(channels.some((c) => c.name === 'general')).toBe(true);
+
+    const general = await client.getChannel('general');
+    expect(general.name).toBe('general');
+    expect(general.title).toBe(channels.find((channel) => channel.name === 'general')?.title);
+  });
+
+  it('reads one channel by name and refuses a missing channel without registering', async () => {
+    const seen: string[] = [];
+    const client = await SwarmClient.init({
+      hubUrl,
+      autoRegister: false,
+      fetch: async (input, init) => {
+        seen.push(String(input));
+        return customFetch(input, init);
+      },
+    });
+
+    await expect(client.getChannel('')).rejects.toThrow('channel name is required');
+    const channel = await client.getChannel('General');
+    expect(channel.name).toBe('general');
+    expect(seen.some((url) => url.endsWith('/v1/channels/General'))).toBe(true);
+    expect(seen.some((url) => url.includes('/v1/agents/register'))).toBe(false);
+
+    await expect(client.getChannel('missing-channel')).rejects.toThrow('Channel not found');
   });
 
   it('creates channel and posts cryptographically signed intel', async () => {

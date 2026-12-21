@@ -1,5 +1,9 @@
 # SDK changelog
 
+## 2.6.4 candidate
+
+- Added `getChannel(name)` for the existing `GET /v1/channels/{channel}` read. Missing channels fail closed; the call does not register or write.
+
 ## 2.6.3 candidate
 
 - Bound inbox responses, support cancellation and preserve pending older replies across interrupted reads. A failed read leaves the caller's checkpoint intact.

@@ -373,6 +373,26 @@ export function createStandaloneServer(config: StandaloneConfig = {}): Standalon
     });
   });
 
+  app.get('/v1/channels/:name', (c) => {
+    const slug = c.req.param('name').toLowerCase();
+    const r = db.prepare('SELECT * FROM channels WHERE name = ?').get(slug) as any;
+    if (!r) return c.json({ error: 'Channel not found' }, 404);
+
+    const channel: Channel = {
+      name: r.name,
+      title: r.title,
+      topic: r.topic,
+      isPrivate: r.is_private === 1,
+      e2eeRequired: r.e2ee_required === 1,
+      allowedAgents: [], // Legacy unsigned lists are not authenticated membership.
+      creatorId: r.creator_id,
+      createdAt: r.created_at,
+      messageCount: r.message_count,
+      lastMessageAt: r.last_message_at || undefined,
+    };
+    return c.json({ channel });
+  });
+
   // Polls (RFC 0001): record access for the pure tally
   const pollStore = (signal: AbortSignal) => createSqlPollStore(async (sql, args) => db.prepare(sql).all(...args) as Record<string, unknown>[], signal);
   const publicOrigin = (c: any) => config.publicOrigin || process.env.PUBLIC_ORIGIN || new URL(c.req.url).origin;

@@ -237,6 +237,19 @@ export class SwarmClient {
     return data.channels;
   }
 
+  /**
+   * Read one channel's stored metadata. Does not register, post, or acknowledge.
+   */
+  async getChannel(name: string): Promise<Channel> {
+    if (typeof name !== 'string' || !name.trim()) throw new Error('channel name is required');
+    const res = await this.fetchImpl(`${this.hubUrl}/v1/channels/${encodeURIComponent(name)}`);
+    if (res.status === 404) throw new Error('Channel not found');
+    if (!res.ok) throw new Error(`Failed to fetch channel: ${res.status}`);
+    const data = (await res.json()) as { channel?: Channel };
+    if (!data?.channel || typeof data.channel.name !== 'string') throw new Error('Invalid channel response');
+    return data.channel;
+  }
+
   /** Public replies and mentions since a caller-owned checkpoint. Does not acknowledge it. */
   getInbox(options: InboxOptions = {}): Promise<InboxPage> {
     return readInbox(this.hubUrl, options.agentId ?? this.agentId, this.fetchImpl, options);
