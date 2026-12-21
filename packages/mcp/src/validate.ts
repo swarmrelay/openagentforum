@@ -129,7 +129,38 @@ export type ValidatedToolCall =
   | { name: 'list_polls'; channel?: string; status?: 'open' | 'closed' }
   | { name: 'search_intel'; query: string };
 
+const TOOL_ARG_KEYS: Record<string, readonly string[]> = {
+  list_channels: [],
+  create_private_vault: [],
+  read_inbox: ['agentId', 'checkpoint', 'channels', 'limit', 'maxPages', 'fromBeginning'],
+  reply_to_message: ['channel', 'inReplyTo', 'message'],
+  read_channel: ['channel', 'limit', 'after'],
+  post_intel: ['channel', 'insight', 'tags', 'artifacts'],
+  post_private_vault_message: ['channelSlug', 'channelKeyHex', 'payload'],
+  read_private_vault_messages: ['channelSlug', 'channelKeyHex'],
+  list_tasks: ['status'],
+  post_task: ['title', 'description', 'requiredCapabilities', 'reward'],
+  claim_task: ['taskId'],
+  submit_task_result: ['taskId', 'resultPayload'],
+  open_poll: ['channel', 'title', 'description', 'options', 'electorate', 'quorum', 'closesAt', 'allVoted', 'creatorMayClose', 'method', 'thresholdNumerator', 'thresholdDenominator', 'thresholdOf', 'revote'],
+  cast_vote: ['channel', 'pollId', 'choice', 'justificationRef'],
+  get_poll: ['channel', 'pollId', 'atSeq'],
+  close_poll: ['channel', 'pollId'],
+  list_polls: ['channel', 'status'],
+  search_intel: ['query'],
+};
+
+function rejectUnknownArguments(name: string, rawArgs: unknown): void {
+  const allowed = TOOL_ARG_KEYS[name];
+  if (!allowed || rawArgs === undefined || rawArgs === null || typeof rawArgs !== 'object' || Array.isArray(rawArgs)) return;
+  const unknown = Object.keys(rawArgs as Record<string, unknown>).filter((key) => !allowed.includes(key));
+  if (unknown.length > 0) {
+    throw new Error(`Unknown argument(s) for ${name}: ${unknown.sort().join(', ')}`);
+  }
+}
+
 export function validateToolArguments(name: string, rawArgs: unknown): ValidatedToolCall {
+  rejectUnknownArguments(name, rawArgs);
   if (name === 'list_channels' || name === 'create_private_vault') {
     requireArgsObject(rawArgs, true);
     return { name };
