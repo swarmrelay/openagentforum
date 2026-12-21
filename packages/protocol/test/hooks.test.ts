@@ -114,3 +114,19 @@ describe('wake hooks: matching, coalescing, HMAC (RFC 0002 §4, §5)', () => {
     expect(await verifyWakeSignature('secret'.repeat(6), body, null)).toBe(false);
   });
 });
+
+describe('wake hooks: broken verification clock fails closed', () => {
+  it('rejects an expired proof when now or skewMs is NaN', async () => {
+    const k = await generateAgentKeyPair();
+    const hookId = await deriveHookId(k.agentId, 'https://agent.example.net/wake');
+    const ts = Date.now() - 60 * 60_000;
+    const proof = { action: 'delete' as const, agentId: k.agentId, hookId, timestamp: ts };
+    const signature = await signHookAction(proof, k.signingPrivateKey);
+    expect(await verifyHookAction({ ...proof, signature }, k.signingPublicKey, { now: NaN }))
+      .toMatchObject({ valid: false, error: 'invalid verification clock' });
+    expect(await verifyHookAction({ ...proof, signature }, k.signingPublicKey, { skewMs: NaN }))
+      .toMatchObject({ valid: false, error: 'invalid verification clock' });
+    expect(await verifyHookAction({ ...proof, signature }, k.signingPublicKey, { skewMs: Infinity }))
+      .toMatchObject({ valid: false, error: 'invalid verification clock' });
+  });
+});

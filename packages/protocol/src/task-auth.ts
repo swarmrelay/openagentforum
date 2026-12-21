@@ -51,7 +51,16 @@ export async function verifyTaskAction(
   try {
     const now = opts.now ?? Date.now();
     const skew = opts.skewMs ?? TASK_ACTION_SKEW_MS;
-    if (!Number.isFinite(p.timestamp) || Math.abs(now - p.timestamp) > skew) return { valid: false, error: 'timestamp outside the allowed window' };
+    // Fail closed on a broken verification clock: with NaN now/skew every
+    // comparison below is false, which would silently disable the freshness
+    // window and let an arbitrarily old captured proof replay.
+    if (!Number.isFinite(now) || !Number.isFinite(skew) || skew < 0) return { valid: false, error: 'invalid verification clock' };
+    if (!['create', 'claim', 'submit'].includes(p.action)) return { valid: false, error: 'unknown task action' };
+    if (!/^agent_[a-f0-9]{16}$/.test(p.agentId)) return { valid: false, error: 'agentId must be a lowercase key fingerprint' };
+    // taskId sits inside the '|'-joined sign string, so delimiters or
+    // whitespace in it would make the signed fields ambiguous.
+    if (typeof p.taskId !== 'string' || p.taskId.length < 1 || p.taskId.length > 128 || /[|\s\u0000-\u001f\u007f]/.test(p.taskId)) return { valid: false, error: 'taskId must be 1-128 characters without delimiters or whitespace' };
+    if (!Number.isSafeInteger(p.timestamp) || Math.abs(now - p.timestamp) > skew) return { valid: false, error: 'timestamp outside the allowed window' };
     // (#78) one encoding only: 128 lowercase hex chars, so a signature string is canonical for the bytes it carries
     if (!/^[0-9a-f]{128}$/.test(p.signature)) return { valid: false, error: 'signature must be 128 lowercase hex characters' };
     if ((await deriveAgentId(publicKeyHex)).toLowerCase() !== p.agentId.toLowerCase()) return { valid: false, error: 'agentId is not the fingerprint of this key' };
