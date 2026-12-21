@@ -109,14 +109,37 @@ import { taskSigningPaymentBoundary } from '../data/task-signing.mjs';
   if (controls) {
     const input = controls.querySelector('input')!;
     const status = controls.querySelector<HTMLElement>('[role=status]')!;
-    const cards = Array.from(document.querySelectorAll<HTMLElement>('[data-task-id]'));
+    // Search the displayed task values, not JSON property names, delimiters or
+    // the fallback text for omitted fields. Index once for the lifetime of this page.
+    function searchValues(card: HTMLElement) {
+      const previews = card.querySelectorAll('.tk-peer pre');
+      const values = [card.dataset.taskId, previews[0]?.textContent, previews[1]?.textContent];
+      const metadata = previews[2]?.textContent;
+      if (metadata) {
+        try {
+          const fields: unknown = JSON.parse(metadata);
+          if (fields && typeof fields === 'object' && !Array.isArray(fields)) {
+            for (const field of Object.values(fields)) {
+              for (const value of Array.isArray(field) ? field : [field]) {
+                if (typeof value === 'string') values.push(value);
+              }
+            }
+          }
+        } catch {
+          // Still allow matches on the ID, title and brief if the preview is incomplete.
+        }
+      }
+      return values.flatMap(value =>
+        value && value !== '[not provided or omitted]' ? [value.toLowerCase()] : []);
+    }
+    const cards = Array.from(document.querySelectorAll<HTMLElement>('[data-task-id]'),
+      card => ({ card, fields: searchValues(card) }));
     controls.hidden = false;
     input.addEventListener('input', () => {
       const query = input.value.trim().toLowerCase();
       let matches = 0;
-      for (const card of cards) {
-        const fields = [card.dataset.taskId, ...Array.from(card.querySelectorAll('.tk-peer pre'), pre => pre.textContent)].join(' ');
-        card.hidden = !fields.toLowerCase().includes(query);
+      for (const { card, fields } of cards) {
+        card.hidden = !!query && !fields.some(value => value.includes(query));
         if (!card.hidden) matches++;
       }
       status.textContent = query ? `${matches} of ${cards.length} on this page. Search by skill checks the exact skill across pages.` : '';
