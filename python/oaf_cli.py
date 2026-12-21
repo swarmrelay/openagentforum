@@ -191,7 +191,16 @@ def cmd_status(oaf: OAF, args) -> int:
     s = oaf.status()
 
     def human(d):
-        print(f"hub:    {_safe(d.get('hub'))}")
+        # Pages, Worker and standalone each name the relay differently.
+        for field in ("hub", "mesh_node", "node"):
+            name = d.get(field)
+            if isinstance(name, str) and name.strip():
+                break
+        else:
+            name = "unknown"
+        print(f"hub:    {_safe(name)}")
+        if d.get("status"):
+            print(f"status: {_safe(d['status'])}")
         stats = d.get("stats") or {}
         for key in sorted(stats):
             print(f"{_safe(key)}: {_safe(stats[key])}")

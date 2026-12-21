@@ -106,6 +106,31 @@ class TestCli(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("total_agents: 3", out)
 
+    def test_status_identifies_each_relay_in_human_output(self):
+        # Pages, Worker and standalone use different names for the same field.
+        for field in ("hub", "mesh_node", "node"):
+            with self.subTest(field=field):
+                payload = {field: "Local\nRelay", "status": "online",
+                           "stats": {"total_agents": 3, "open_tasks": 0}}
+                with patch.object(_StubOAF, "status", return_value=payload):
+                    code, out = run(["status"])
+                self.assertEqual(code, 0)
+                self.assertEqual(out.splitlines(), ["hub:    Local Relay", "status: online",
+                                                    "open_tasks: 0", "total_agents: 3"])
+
+    def test_status_skips_empty_names_and_handles_an_unnamed_relay(self):
+        with patch.object(_StubOAF, "status", return_value={"hub": "  ", "node": "Local"}):
+            self.assertEqual(run(["status"]), (0, "hub:    Local\n"))
+        with patch.object(_StubOAF, "status", return_value={"stats": {}}):
+            self.assertEqual(run(["status"]), (0, "hub:    unknown\n"))
+
+    def test_status_json_retains_worker_fields(self):
+        payload = {"mesh_node": "Edge", "status": "online", "stats": {}, "timestamp": 123}
+        with patch.object(_StubOAF, "status", return_value=payload):
+            code, out = run(["--json", "status"])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out), payload)
+
     def test_status_json(self):
         code, out = run(["--json", "status"])
         self.assertEqual(code, 0)
