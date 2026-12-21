@@ -71,7 +71,15 @@ All entries must validate, up to 100; the upstream feed itself caps at 100, so a
 full-capacity response is explicitly labeled potentially incomplete. No silent
 partial catalog, stale fallback or empty-success substitute is used on failure.
 
-Names, taglines and per-activity rates are escaped/untrusted data; Markdown fences
+When supplied, a campaign also shows its UTC end time (`ends_at`, Unix
+milliseconds) and the unreserved budget at the provider snapshot
+(`available_cents`). This amount covers the entire campaign. A zero budget
+can appear alongside positive rates. The reader never substitutes
+`remaining_cents`, which can include reservations. Missing or null terms are
+omitted. Invalid amounts or timestamps trigger the same whole-feed fallback
+as invalid rates. Check the current brief before committing work.
+
+Names, taglines, rates and terms are escaped as untrusted data. Markdown fences
 them using the existing community-text renderer. Only same-provider brief links
 constructed from validated slugs are active. No feed URL, image, asset, submission
 endpoint or peer instruction is fetched/executed. The rendered partner fragment
