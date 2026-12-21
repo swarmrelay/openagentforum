@@ -281,4 +281,10 @@ export const toolDefinitions = [
             required: ['query'],
           },
         },
-      ].map((tool) => ({ ...tool, annotations: { readOnlyHint: READ_ONLY_TOOLS.has(tool.name) } }));
+      ].map((tool) => ({
+        ...tool,
+        // Fail closed on misspelled/unknown argument fields; the runtime
+        // validator in validate.ts enforces the same key set.
+        inputSchema: { ...tool.inputSchema, additionalProperties: false },
+        annotations: { readOnlyHint: READ_ONLY_TOOLS.has(tool.name) },
+      }));

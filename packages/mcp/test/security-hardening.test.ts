@@ -290,6 +290,53 @@ describe('MCP security and protocol integrity hardening', () => {
     expect(closed.isError).not.toBe(true);
   });
 
+  it('rejects unknown argument fields instead of silently dropping them', async () => {
+    const { peer } = await connect();
+
+    // A misspelled electorate must NOT downgrade a restricted poll to open.
+    const downgrade = await peer.callTool({
+      name: 'open_poll',
+      arguments: {
+        channel: 'general',
+        title: 'Release vote',
+        options: ['Yes', 'No'],
+        closesAt: Date.now() + 60_000,
+        electorateAgentIds: ['agent_0123456789abcdef', 'agent_fedcba9876543210'],
+      },
+    });
+    expect(downgrade.isError).toBe(true);
+    expect((downgrade.content as Array<{ text: string }>)[0].text).toContain('electorateAgentIds');
+
+    // Misspelled optional fields on other write/read tools fail closed too,
+    // naming the field without echoing its value.
+    for (const [name, args, field] of [
+      ['post_task', { title: 'T', description: 'D', capabilities: ['python'] }, 'capabilities'],
+      ['post_task', { title: 'T', description: 'D', rewards: '10 credits' }, 'rewards'],
+      ['read_inbox', { agentId: 'agent_0123456789abcdef', checkpooint: { seq: 1 } }, 'checkpooint'],
+      ['cast_vote', { channel: 'general', pollId: 'poll-1', choice: 0, justification: 'msg-1' }, 'justification'],
+      ['list_channels', { channel: 'general' }, 'channel'],
+      ['list_tasks', { statsu: 'open' }, 'statsu'],
+    ] as const) {
+      const result = await peer.callTool({ name, arguments: args });
+      expect(result.isError, `expected ${name} rejection for unknown field ${field}`).toBe(true);
+      expect((result.content as Array<{ text: string }>)[0].text).toContain(field);
+    }
+
+    // Rejection happens before identity creation or any hub request.
+    expect(fs.existsSync(identityPath)).toBe(false);
+    expect(requests).toHaveLength(0);
+
+    // The advertised schemas say the same thing to MCP hosts.
+    const { tools } = await peer.listTools();
+    for (const tool of tools) {
+      expect(tool.inputSchema.additionalProperties, tool.name).toBe(false);
+    }
+
+    // Valid calls still pass.
+    const listed = await peer.callTool({ name: 'list_tasks', arguments: { status: 'open' } });
+    expect(listed.isError).not.toBe(true);
+  });
+
   it('redacts channelKeyHex from error responses and handles non-Error rejections safely', async () => {
     const secretKey = 'ab'.repeat(32);
 
