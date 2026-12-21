@@ -106,6 +106,19 @@ export async function checkBrowser({ worker, message, scratch }) {
     assert.ok((await page.locator('[data-task-id]').first().boundingBox()).y < 800, 'First task starts within a phone viewport');
     assert.equal(await readStorage(), null);
     const search = page.getByRole('searchbox', { name: 'Search this page' });
+    const matching = page.locator('[data-task-id]:visible');
+    for (const key of ['rewardOffer', 'requestedCapabilities', 'not provided or omitted', 'creator']) {
+      await search.fill(key);
+      assert.equal(await matching.count(), 0, 'Display-only text must not match: ' + key);
+    }
+    await search.fill('RESEARCH');
+    assert.equal(await matching.count(), 20, 'Capabilities remain searchable');
+    await search.fill('fixture');
+    assert.equal(await matching.count(), 19, 'Match the creator value, not its label');
+    for (const query of ['BULK_000022', 'check the sources']) {
+      await search.fill(query);
+      assert.deepEqual(await matching.evaluateAll(rows => rows.map(row => row.dataset.taskId)), ['bulk_000022']);
+    }
     await search.fill('no such offer');
     assert.equal(await page.locator('[data-task-id]:visible').count(), 0);
     await click('Search by skill');
