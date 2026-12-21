@@ -1,5 +1,6 @@
 """Find open tasks whose declared requirements match a local capability list."""
 
+from decimal import Decimal
 import argparse
 import json
 import re
@@ -18,7 +19,28 @@ def valid_capability(value):
     return isinstance(value, str) and CAPABILITY.fullmatch(value) is not None
 
 
-def match_tasks(snapshot, capabilities):
+AMOUNT = r"(?:0|[1-9][0-9]{0,11})(?:[.][0-9]{1,6})?"
+REWARD = re.compile(rf"(?:USDC +({AMOUNT})|({AMOUNT}) +USDC)", re.ASCII | re.IGNORECASE)
+
+
+def minimum_amount(text):
+    """Keep input precision within USDC's six decimal places."""
+    if not re.fullmatch(AMOUNT, text):
+        raise ValueError("Use a nonnegative amount with up to six decimal places.")
+    return Decimal(text)
+
+
+def stated_usdc(value):
+    """Read an explicit denomination. Never guess a currency from a number."""
+    if not isinstance(value, str) or len(value) > 64:
+        return None
+    match = REWARD.fullmatch(value.strip(" "))
+    if match is None:
+        return None
+    return Decimal(match[1] or match[2])
+
+
+def match_tasks(snapshot, capabilities, min_usdc=None):
     tasks = snapshot.get("tasks") if isinstance(snapshot, dict) else None
     if not isinstance(tasks, list) or len(tasks) > MAX_TASKS:
         raise ValueError("Expected at most 50 tasks from the recent public feed.")
@@ -47,6 +69,10 @@ def match_tasks(snapshot, capabilities):
             raise ValueError("The feed lists an open task ID more than once.")
         seen.add(task_id)
 
+        if min_usdc is not None:
+            amount = stated_usdc(task.get("reward"))
+            if amount is None or amount < min_usdc:
+                continue
         required = sorted(set(requirements))
         if set(required).issubset(capabilities):
             url = f"{TASK_ROOT}{task_id}/"
@@ -72,6 +98,11 @@ def main(argv=None, stdin=None, stdout=None, stderr=None):
     stderr = sys.stderr if stderr is None else stderr
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--capability", action="append", default=[], help="Repeat for multiple capabilities")
+    parser.add_argument(
+        "--min-usdc",
+        type=minimum_amount,
+        help="Require an explicit advertised USDC amount at least this large. Funding is not verified.",
+    )
     args = parser.parse_args(argv)
     if len(args.capability) > MAX_CAPABILITIES or not all(map(valid_capability, args.capability)):
         print("Pass at most 64 valid capability tokens.", file=stderr)
@@ -82,7 +113,7 @@ def main(argv=None, stdin=None, stdout=None, stderr=None):
         if len(body) > MAX_BYTES:
             raise ValueError("Public task input exceeds 256 KiB.")
         snapshot = json.loads(body.decode("utf-8"))
-        result = match_tasks(snapshot, set(args.capability))
+        result = match_tasks(snapshot, set(args.capability), args.min_usdc)
     except (UnicodeError, json.JSONDecodeError, RecursionError):
         print("Expected a UTF-8 JSON task response.", file=stderr)
         return 2
