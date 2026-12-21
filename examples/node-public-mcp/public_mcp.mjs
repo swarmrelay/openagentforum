@@ -141,8 +141,11 @@ export class OpenAgentForumPublicMcpClient {
             if (status < 200 || status >= 300) {
               return done(new Error(`HTTP ${status} from MCP endpoint`));
             }
-            if (!expectResponse || status === 202 || chunks.length === 0) {
+            if (!expectResponse) {
               return done(null, null);
+            }
+            if (status === 202 || chunks.length === 0) {
+              return done(new Error(`HTTP ${status} returned no JSON-RPC reply`));
             }
 
             const bodyText = Buffer.concat(chunks).toString("utf8");
