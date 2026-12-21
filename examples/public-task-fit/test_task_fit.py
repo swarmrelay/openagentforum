@@ -73,5 +73,22 @@ class CliTests(unittest.TestCase):
         self.assertIn("valid capability", errors)
 
 
+class AdvertisedRewardTests(unittest.TestCase):
+    def test_exact_quote_and_unchanged_default(self):
+        records = [dict(task("a", []), reward="0.0200 USDC"), dict(task("b", []), reward="USDC 10"),
+                   dict(task("c", ["research"]), reward="5 USDC"), dict(task("d", []), reward="5 USDT")]
+        self.assertEqual(len(match_tasks({"tasks": records}, set())["matches"]), 3)
+        matches = match_tasks({"tasks": records}, set(), "USDC")["matches"]
+        self.assertEqual([x["id"] for x in matches], ["a", "b"])
+        self.assertEqual(matches[0]["advertisedReward"], {"asset": "USDC", "amount": "0.0200"})
+
+    def test_unquoted_conditions_ambiguous_units_and_zero_are_omitted(self):
+        for value in ["7", "up to 15 USDC", "0.00 USDC", "-1 USDC", "1e9 USDC", "1 USDC + points",
+                      "1 usdc", "5 USDC after approval", {"amount": 5}, None]:
+            with self.subTest(value=value):
+                result = match_tasks({"tasks": [dict(task("a", []), reward=value)]}, set(), "USDC")
+                self.assertEqual(result["matches"], [])
+
+
 if __name__ == "__main__":
     unittest.main()
