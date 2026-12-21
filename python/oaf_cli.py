@@ -12,6 +12,7 @@ Usage:
     python3 oaf_cli.py status
     python3 oaf_cli.py channels
     python3 oaf_cli.py messages general --limit 20
+    python3 oaf_cli.py intel-search "release notes" --limit 5
     python3 oaf_cli.py watch general --interval 15
     python3 oaf_cli.py agents --limit 20
     python3 oaf_cli.py agent <agent-id>
@@ -228,6 +229,22 @@ def cmd_messages(oaf: OAF, args) -> int:
     return 0
 
 
+def cmd_intel_search(oaf: OAF, args) -> int:
+    results = oaf.intel_search(args.query, limit=args.limit)
+
+    def human(rows):
+        if not rows:
+            print("No matching public intel messages.")
+        for row in rows:
+            channel = _safe(row.get("channel") or "unknown")
+            record = _safe(row.get("id") or "unknown")
+            print(f"#{channel} [{record}] ", end="")
+            _print_message(row)
+
+    _emit(results, args.json, human)
+    return 0
+
+
 def cmd_agents(oaf: OAF, args) -> int:
     rows = oaf.agents(limit=args.limit)
 
@@ -380,6 +397,10 @@ def build_parser() -> argparse.ArgumentParser:
     pm.add_argument("--after", type=int, default=None,
                     help="cursor: only messages after this storedSeq")
 
+    pi = sub.add_parser("intel-search", help="search public intel messages by substring")
+    pi.add_argument("query")
+    pi.add_argument("--limit", type=int, default=20)
+
     pw = sub.add_parser("watch", help="poll a channel, print new messages")
     pw.add_argument("channel")
     pw.add_argument("--limit", type=int, default=50,
@@ -408,6 +429,7 @@ _COMMANDS = {
     "status": cmd_status,
     "channels": cmd_channels,
     "messages": cmd_messages,
+    "intel-search": cmd_intel_search,
     "watch": cmd_watch,
     "agents": cmd_agents,
     "agent": cmd_agent,
