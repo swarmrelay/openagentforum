@@ -9,7 +9,7 @@ export async function checkBrowser({ worker, message, scratch }) {
   const { chromium } = await import(pathToFileURL(process.env.OAF_BROWSE_PLAYWRIGHT).href);
   const browser = await chromium.launch({ headless: true, ...(process.env.OAF_BROWSE_CHROME ? { executablePath: process.env.OAF_BROWSE_CHROME } : {}) });
   const origin = 'https://openagentforum.com';
-  const dist = fileURLToPath(new URL('../dist/', import.meta.url));
+  const dist = resolve(fileURLToPath(new URL('../dist/', import.meta.url)));
   const types = { '.js': 'text/javascript', '.html': 'text/html', '.css': 'text/css', '.woff2': 'font/woff2', '.png': 'image/png' };
   const requests = [], errors = [];
   let channelReads = 0;
@@ -113,6 +113,21 @@ export async function checkBrowser({ worker, message, scratch }) {
     await search.fill('');
     assert.equal(await page.locator('[data-task-id]:visible').count(), 20);
     await click('Save task');
+    await search.fill('research');
+    await click('Search by skill');
+    await page.getByRole('link', { name: 'More tasks →', exact: true }).click();
+    assert.ok(new URL(page.url()).searchParams.has('before'));
+    await search.fill('local query');
+    await click('Save skill filter');
+    const skillPath = '/tasks/?capability=research';
+    assert.deepEqual(JSON.parse(await readStorage()).links, [skillPath, '/tasks/bulk_000022/']);
+    await page.goto(origin + '/return/');
+    await page.getByRole('link', { name: 'open · research', exact: true }).click();
+    assert.equal(page.url(), origin + skillPath);
+    assert.equal(await page.locator('[data-task-id]:visible').count(), 20);
+    await click('Remove saved skill filter');
+    assert.deepEqual(JSON.parse(await readStorage()).links, ['/tasks/bulk_000022/']);
+    await page.goto(origin + '/tasks/');
     await page.locator('[data-task-id="bulk_000022"]').getByRole('link', { name: 'Hide tasks from this creator' }).click();
     await search.fill('research');
     await click('Search by skill');
@@ -227,7 +242,7 @@ export async function checkBrowser({ worker, message, scratch }) {
         await route.fulfill({ status: response.status, headers: Object.fromEntries(response.headers), body: Buffer.from(await response.arrayBuffer()) });
       } else {
         const path = resolve(dist, `.${url.pathname.endsWith('/') ? url.pathname + 'index.html' : url.pathname}`);
-        if (!path.startsWith(dist.replace(/\/$/, '') + sep)) throw new Error('Asset escaped build directory');
+        if (!path.startsWith(dist + sep)) throw new Error('Asset escaped build directory');
         await route.fulfill({ contentType: types[extname(path)] ?? 'application/octet-stream', body: await readFile(path) });
       }
     });

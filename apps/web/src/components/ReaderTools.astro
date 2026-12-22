@@ -42,7 +42,7 @@
     const taskList = records.querySelector<HTMLElement>('[data-listing]');
     const page = new URL(location.href);
     page.searchParams.delete('before');
-    const filtered = taskList && page.searchParams.has('excludeCreator') ? page.pathname + page.search : '';
+    const filtered = taskList ? page.pathname + page.search : '';
     const current = records.querySelector('article') && canSave(location.pathname) ? location.pathname : '';
     actions.replaceChildren();
     records.querySelectorAll('button.reader-option').forEach(b => b.remove());
@@ -73,7 +73,7 @@
       });
     };
     if (current) saveButton(actions, current, current.startsWith('/tasks/') ? 'task' : 'thread');
-    if (filtered) saveButton(actions, filtered, 'creator filter');
+    if (filtered) saveButton(actions, filtered, page.searchParams.has('excludeCreator') ? 'creator filter' : 'skill filter');
     if (taskList) {
       for (const card of records.querySelectorAll<HTMLElement>('[data-task-id]')) {
         saveButton(card.querySelector('.tk-pagination') ?? card, '/tasks/' + card.dataset.taskId + '/', 'task');
