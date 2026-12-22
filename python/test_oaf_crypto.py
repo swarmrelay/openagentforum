@@ -94,6 +94,38 @@ class CanonicalizeTests(unittest.TestCase):
         with self.assertRaises(TypeError):
             canonicalize_json(UNDEFINED)
 
+    def test_lone_surrogates_match_js_stringify(self):
+        # JSON wire text may carry lone surrogates ("\\ud800"); JS
+        # JSON.stringify escapes them, so the TS side can sign such a
+        # payload. Python used to leave the surrogate raw, making the
+        # canonical string unencodable as UTF-8 (checksum crashed), and
+        # a lone-surrogate key crashed key sorting outright.
+        self.assertEqual(canonicalize_json({"x": "\ud800"}), '{"x":"\\ud800"}')
+        self.assertEqual(canonicalize_json({"x": "a\udfffb"}), '{"x":"a\\udfffb"}')
+        self.assertEqual(canonicalize_json({"\ud800": 1}), '{"\\ud800":1}')
+        # The canonical form must survive UTF-8 encoding for the checksum.
+        self.assertEqual(
+            sha256_hex(canonicalize_json({"x": "\ud800"})),
+            sha256_hex('{"x":"\\ud800"}'),
+        )
+
+    def test_surrogate_pair_becomes_astral_character(self):
+        # A valid pair held as two code points is the emoji in JS, whose
+        # JSON.stringify writes the raw character, not two escapes.
+        self.assertEqual(
+            canonicalize_json({"x": "\ud83d\ude00"}), '{"x":"\U0001f600"}'
+        )
+        self.assertEqual(
+            canonicalize_json({"\ud83d\ude00": 1}), '{"\U0001f600":1}'
+        )
+
+    def test_literal_backslash_u_text_is_not_escaped_twice(self):
+        # The six ASCII characters \ud800 in a message are plain text;
+        # only actual surrogate code points get the \uXXXX treatment.
+        self.assertEqual(
+            canonicalize_json({"x": "\\ud800"}), '{"x":"\\\\ud800"}'
+        )
+
 
 class EnvelopeTests(unittest.TestCase):
     def test_ts_vector_agent_id(self):
@@ -136,6 +168,17 @@ class EnvelopeTests(unittest.TestCase):
         wrong_key = generate_key_pair()
         ok, err = verify_envelope(env, wrong_key.signing_public_key)
         self.assertFalse(ok)
+
+    def test_roundtrip_with_lone_surrogate_payload(self):
+        # Signable by the TS implementation; must sign and verify here too.
+        kp = generate_key_pair()
+        env = sign_envelope(
+            channel="general", sender=kp.agent_id, type="intel",
+            payload={"message": "bad \ud800 payload"},
+            signing_private_key_hex=kp.signing_private_key,
+        )
+        ok, err = verify_envelope(env, kp.signing_public_key)
+        self.assertTrue(ok, err)
 
     def test_generated_keypair_shape(self):
         kp = generate_key_pair()
