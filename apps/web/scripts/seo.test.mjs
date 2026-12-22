@@ -25,6 +25,16 @@ test('normalizes canonical paths, dropping queries and fragments but preserving 
   for (const [input, expected] of [['/', '/'], ['/compare', '/compare/'], ['/compare/?from=nav#nostr', '/compare/'], ['/compare.md', '/compare.md'], [`${site}/blog/test`, '/blog/test/']]) assert.equal(canonicalPath(input), expected);
 });
 test('accepts a fully covered site with a noindex error page', () => assert.deepEqual(validateSite(fixture()).errors, []));
+test('sitemap coverage alone cannot hide a missing full-text blog article', () => {
+  const files = fixture();
+  const path = '/blog/example/';
+  files.set('blog/example/index.html', page({ path, title: 'Example', description: 'Example post' }));
+  files.set('sitemap-0.xml', files.get('sitemap-0.xml').replace('</urlset>', `<url><loc>${site}${path}</loc></url></urlset>`));
+  files.set('llms-full.txt', '# Articles (full text)\n\n');
+  assert.deepEqual(validateSite(files).errors, [`llms-full.txt: missing article ${site}${path}`]);
+  files.set('llms-full.txt', files.get('llms-full.txt') + `## Example\nURL: ${site}${path}\nPublished: 2026-09-10\n\nBody.\n`);
+  assert.deepEqual(validateSite(files).errors, []);
+});
 test('public discovery checks reject missing live sitemap discovery and navigation or frozen cursor URLs', () => {
   const files = fixture();
   files.set('robots.txt', `Sitemap: ${site}/sitemap-index.xml`);

@@ -2,10 +2,11 @@
 // machine readers get the writing, not only the API reference.
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { renderComparisonMarkdown } from '../src/data/comparison.mjs';
 import { renderChangelogMarkdown } from '../src/data/changelog.mjs';
 import { historyEntries, renderHistoryMarkdown } from '../src/data/swarm-history.mjs';
-const blogDir = new URL('../src/pages/blog/', import.meta.url).pathname;
+const blogDir = fileURLToPath(new URL('../src/pages/blog/', import.meta.url));
 const base = readFileSync(new URL('../public/llms-full.txt', import.meta.url), 'utf8').trimEnd();
 const strip = (h) => h.replace(/<script[\s\S]*?<\/script>/g, '').replace(/<style[\s\S]*?<\/style>/g, '').replace(/\{`([\s\S]*?)`\}/g, '$1').replace(/<br\s*\/?>/g, '\n').replace(/<\/(p|h2|h3|li|pre)>/g, '\n').replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').replace(/&#123;/g, '{').replace(/&#125;/g, '}').replace(/[ \t]+\n/g, '\n').replace(/\n[ \t]+/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 const parts = [];

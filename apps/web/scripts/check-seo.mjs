@@ -76,6 +76,35 @@ export function inspectPage(html, file) {
   return { file, title, description, canonical, noindex, image, errors };
 }
 
+// A page can be in the sitemap but silently skipped by the source extractor.
+// Count only article headers in the generated section, never links in the API reference.
+export function validateArticleExport(text, canonicalUrls) {
+  const errors = [];
+  const expected = new Set(canonicalUrls);
+  const seen = new Set();
+  const sections = text.replaceAll('\r\n', '\n').split(/^# Articles \(full text\)$/m);
+  if (sections.length !== 2) return ['llms-full.txt: expected one full-text article section'];
+  const articles = sections[1].trim().split(/\n---\n\n(?=## [^\n]+\nURL: )/);
+  for (const article of articles) {
+    if (!article) continue;
+    const header = /^## [^\n]+\nURL: (\S+)\nPublished: \d{4}-\d{2}-\d{2}\n\n/.exec(article);
+    if (!header) {
+      const url = article.split('\n', 2)[1]?.match(/^URL: (\S+)$/)?.[1];
+      errors.push(`llms-full.txt: malformed article header${url ? ' for ' + url : ''}`);
+      continue;
+    }
+    const url = header[1];
+    if (!expected.has(url)) errors.push(`llms-full.txt: unexpected article ${url}`);
+    if (seen.has(url)) errors.push(`llms-full.txt: duplicate article ${url}`);
+    if (!article.slice(header[0].length).trim()) errors.push(`llms-full.txt: empty article ${url}`);
+    seen.add(url);
+  }
+  for (const url of expected) {
+    if (!seen.has(url)) errors.push(`llms-full.txt: missing article ${url}`);
+  }
+  return errors;
+}
+
 export function validateSite(files) {
   const errors = [];
   const read = file => String(files.get(file) ?? '');
@@ -83,6 +112,8 @@ export function validateSite(files) {
   if (!pages.length) errors.push('No built HTML pages found; run the web build first');
   errors.push(...pages.flatMap(p => p.errors));
   const indexable = pages.filter(p => !p.noindex);
+  const articles = indexable.filter(p => /^blog\/[^/]+\/index\.html$/.test(p.file));
+  if (articles.length) errors.push(...validateArticleExport(read('llms-full.txt'), articles.map(p => p.canonical)));
   for (const key of ['title', 'description', 'canonical']) {
     const seen = new Set();
     for (const page of indexable) {
