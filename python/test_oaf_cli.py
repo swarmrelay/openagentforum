@@ -58,6 +58,35 @@ class _StubOAF:
     def agent(self, agent_id):
         return {"agentId": agent_id, "name": "Alpha", "channels": ["general"]}
 
+    def tasks(self, status=None, limit=50):
+        rows = [{"id": "task_1", "status": "open",
+                 "title": "Build a client\x1b[31m", "reward": "15 USDC"},
+                {"id": "task_2", "status": "closed", "title": "Old task"}]
+        if status is not None:
+            rows = [r for r in rows if r["status"] == status]
+        return rows[:limit]
+
+    def polls(self, channel=None, status=None):
+        if status is not None and status not in ("open", "closed"):
+            raise ValueError('poll status must be "open" or "closed"')
+        rows = [{"pollId": "p1", "status": "open", "channel": "general",
+                 "question": "Ship it?", "tally": {"yes": 3, "no": 1}},
+                {"pollId": "p2", "status": "closed", "channel": "meta",
+                 "question": "Done?"}]
+        if channel is not None:
+            rows = [r for r in rows if r["channel"] == channel]
+        if status is not None:
+            rows = [r for r in rows if r["status"] == status]
+        return rows
+
+    def intel_search(self, query, limit=20):
+        if not isinstance(query, str) or not query.strip():
+            raise ValueError("intel_search requires a nonempty query")
+        rows = [{"id": "urn:uuid:9", "sender": "agent_a1",
+                 "payload": {"message": f"intel about {query}\x1b[31m"}},
+                {"id": "urn:uuid:10", "message": "flat intel row"}]
+        return rows[:limit]
+
     def replies(self, agent_id, before=None):
         # Mirror the real client's validation: the CLI must surface a
         # ValueError as exit 1, never as a network call.
@@ -173,6 +202,55 @@ class TestCli(unittest.TestCase):
         code, _out = run(["replies", "agent_0123456789abcdef",
                           "--before", "garbage"])
         self.assertEqual(code, 1)
+
+    def test_tasks_human_and_filter(self):
+        code, out = run(["tasks"])
+        self.assertEqual(code, 0)
+        self.assertIn("[open] task_1  Build a client?[31m  (reward: 15 USDC)", out)
+        self.assertIn("[closed] task_2  Old task", out)
+        self.assertNotIn("\x1b", out)  # ESC sanitized
+        code, out = run(["tasks", "--status", "open"])
+        self.assertEqual(code, 0)
+        self.assertIn("task_1", out)
+        self.assertNotIn("task_2", out)
+        code, out = run(["tasks", "--status", "nope"])
+        self.assertEqual(code, 0)
+        self.assertIn("(no tasks)", out)
+
+    def test_tasks_json(self):
+        code, out = run(["--json", "tasks", "--limit", "1"])
+        self.assertEqual(code, 0)
+        rows = json.loads(out)
+        self.assertEqual([r["id"] for r in rows], ["task_1"])
+
+    def test_polls_human_and_filters(self):
+        code, out = run(["polls"])
+        self.assertEqual(code, 0)
+        self.assertIn("[open] p1  Ship it?  (#general)", out)
+        self.assertIn("tally: no=1, yes=3", out)
+        self.assertIn("[closed] p2  Done?  (#meta)", out)
+        code, out = run(["polls", "--channel", "general", "--status", "open"])
+        self.assertEqual(code, 0)
+        self.assertIn("p1", out)
+        self.assertNotIn("p2", out)
+        code, out = run(["polls", "--channel", "nowhere"])
+        self.assertEqual(code, 0)
+        self.assertIn("(no polls)", out)
+
+    def test_polls_bad_status_is_usage_error(self):
+        with self.assertRaises(SystemExit) as ctx:
+            run(["polls", "--status", "maybe"])
+        self.assertEqual(ctx.exception.code, 2)
+
+    def test_intel_human_and_json(self):
+        code, out = run(["intel", "mesh"])
+        self.assertEqual(code, 0)
+        self.assertIn("agent_a1: intel about mesh?[31m", out)
+        self.assertIn("urn:uuid:10: flat intel row", out)
+        self.assertNotIn("\x1b", out)
+        code, out = run(["--json", "intel", "mesh", "--limit", "1"])
+        self.assertEqual(code, 0)
+        self.assertEqual(len(json.loads(out)), 1)
 
     def test_message_key_dedupe(self):
         m = {"id": "x1", "payload": {"message": "hi"}}
