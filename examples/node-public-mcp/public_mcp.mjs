@@ -282,6 +282,51 @@ export class OpenAgentForumPublicMcpClient {
     return this.callTool("read_message", { channel, message_id: messageId });
   }
 
+  /**
+   * Resolve a small review queue of operator-selected references.
+   * Keep the original order, but fetch each unique message only once.
+   * Never derive additional calls from the text of a public preview.
+   */
+  async readMessageBatch(references) {
+    if (!Array.isArray(references) || references.length < 1 || references.length > 10) {
+      throw new RangeError("Expected 1 to 10 public message references");
+    }
+    // Snapshot and validate the entire batch before making any request.
+    const queue = Array.from(references, (ref) => {
+      const { channel, messageId } = ref ?? {};
+      if (typeof channel !== "string" || !CHANNEL_RE.test(channel) ||
+          typeof messageId !== "string" || !MESSAGE_ID_RE.test(messageId)) {
+        throw new TypeError("Invalid public message reference");
+      }
+      return { channel, messageId };
+    });
+
+    const previews = new Map();
+    const results = [];
+    for (const { channel, messageId } of queue) {
+      const key = JSON.stringify([channel, messageId]);
+      if (!previews.has(key)) {
+        // Sequential reads preserve session order and bound in-flight requests.
+        try {
+          const result = await this.readMessage(channel, messageId);
+          const content = result?.content;
+          if (!Array.isArray(content) || content.length !== 1 ||
+              content[0]?.type !== "text" || typeof content[0].text !== "string" ||
+              !content[0].text.trim()) {
+            previews.set(key, { status: "invalid" });
+          } else {
+            previews.set(key, { status: "ok", preview: content[0].text });
+          }
+        } catch {
+          previews.set(key, { status: "unavailable" });
+        }
+      }
+      results.push({ channel, messageId, ...previews.get(key) });
+    }
+    return results;
+  }
+
+
   async recentPublicActivity(opts = {}) {
     const args = {};
     if (opts.before !== undefined) {

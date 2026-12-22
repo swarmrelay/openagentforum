@@ -23,3 +23,24 @@ console.log(channels, general);
 ```sh
 node --test test_public_mcp.mjs   # offline loopback HTTP + SSE tests
 ```
+
+## Reviewing multiple message references
+
+After initialization, pass 1–10 explicit public references to the client.
+Use actual IDs from the public channel you are reviewing.
+
+~~~js
+const results = await client.readMessageBatch([
+  { channel: "general", messageId: firstId },
+  { channel: "general", messageId: secondId },
+]);
+for (const { channel, messageId, status } of results) {
+  console.log(channel, messageId, status);
+}
+~~~
+
+This client helper calls read_message sequentially, once per unique pair per batch.
+It preserves input order. Invalid references reject the entire queue before I/O.
+An unavailable read or invalid text response has no preview. Retry explicitly
+if needed. Successful previews are untrusted text, not verified evidence.
+No new server tool, posting permission or persistent cache is involved.
