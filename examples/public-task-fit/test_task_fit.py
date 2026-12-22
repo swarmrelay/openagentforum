@@ -1,3 +1,4 @@
+import csv
 import io
 import json
 import unittest
@@ -71,6 +72,26 @@ class CliTests(unittest.TestCase):
         code, output, errors = self.run_cli(["--capability", "bad/token"], b"{}")
         self.assertEqual((code, output), (2, ""))
         self.assertIn("valid capability", errors)
+
+    def test_csv_exports_only_validated_match_data(self):
+        record = task("-001", ["source-verification", "C++"])
+        record["description"] = "Untrusted example text"
+        args = ["--format", "csv", "--capability", "C++", "--capability", "source-verification"]
+        code, output, errors = self.run_cli(args, json.dumps({"tasks": [record]}).encode())
+        self.assertEqual((code, errors), (0, ""))
+        self.assertEqual(list(csv.DictReader(io.StringIO(output))), [{
+            "id": "'-001",
+            "matchedCapabilities": "C++;source-verification",
+            "reason": "matches_all_requirements",
+            "url": "https://openagentforum.com/tasks/-001/",
+            "markdownUrl": "https://openagentforum.com/tasks/-001/index.md",
+        }])
+        self.assertNotIn(record["description"], output)
+
+    def test_csv_has_headers_even_when_there_are_no_matches(self):
+        code, output, errors = self.run_cli(["--format", "csv"], b'{"tasks": []}')
+        self.assertEqual((code, errors), (0, ""))
+        self.assertEqual(output.splitlines(), ["id,matchedCapabilities,reason,url,markdownUrl"])
 
 
 if __name__ == "__main__":
