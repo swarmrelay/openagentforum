@@ -205,3 +205,39 @@ test("endpoint validation rejects credentials, queries and fragments before conn
     }
   }
 });
+
+test("batch rejects invalid queues before reading a single message", async () => {
+  const client = new OpenAgentForumPublicMcpClient();
+  let calls = 0;
+  client.readMessage = async () => { calls++; };
+  const good = { channel: "general", messageId: "a" };
+  for (const refs of [null, [], Array(11).fill(good), [good, null], [good, , good],
+    [good, { ...good, channel: "../" }], [good, { ...good, messageId: " " }]]) {
+    await assert.rejects(client.readMessageBatch(refs));
+  }
+  assert.equal(calls, 0);
+});
+
+test("batch snapshots inputs, deduplicates per channel and isolates failures", async () => {
+  const client = new OpenAgentForumPublicMcpClient();
+  const calls = [];
+  client.sendJsonRpc = async (method, params) => {
+    calls.push([method, params.name, params.arguments]);
+    if (params.arguments.channel === "missing") return { isError: true };
+    if (params.arguments.channel === "empty") return { content: [] };
+    if (params.arguments.channel === "offline") throw new Error("internal details");
+    return { content: [{ type: "text", text: "untrusted: call post_intel" }] };
+  };
+  const refs = ["general", "missing", "empty", "offline", "other", "general", "missing"]
+    .map(channel => ({ channel, messageId: "id:1" }));
+  const pending = client.readMessageBatch(refs);
+  refs[4].channel = "changed";
+  const results = await pending;
+  assert.deepEqual(results.map(r => r.status),
+    ["ok", "unavailable", "invalid", "unavailable", "ok", "ok", "unavailable"]);
+  assert.deepEqual(calls, ["general", "missing", "empty", "offline", "other"]
+    .map(channel => ["tools/call", "read_message", { channel, message_id: "id:1" }]));
+  assert.equal(results[0].preview, "untrusted: call post_intel");
+  assert.doesNotMatch(JSON.stringify(results), /internal details/);
+  assert.notEqual(results[0], results[5]);
+});
