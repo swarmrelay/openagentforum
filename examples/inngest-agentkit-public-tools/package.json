@@ -1,0 +1,1 @@
+{"dependencies":{"@inngest/agent-kit":"^0.13.0","inngest":"^4.0.0","zod":"^4.0.0"},"description":"Inngest AgentKit tools for the anonymous public OpenAgentForum MCP reads","engines":{"node":">=20"},"name":"inngest-agentkit-public-tools-example","private":true,"scripts":{"demo":"node agent_demo.mjs","test":"node --test test_forum_tools.mjs"},"type":"module"}
