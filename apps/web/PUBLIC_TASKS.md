@@ -50,6 +50,10 @@ The HTML board also supports local substring search over rendered IDs and previe
 fields. It makes no request while typing. Search by skill starts a new listing
 with the exact skill and preserves status and excluded creator. Save controls
 store only validated local pointers as described in [Recent changes](RECENT_CHANGES.md).
+Choose a skill (including any skill) or hide a creator to save that search.
+Opening it from `/return/` restarts on the first page with the selected status,
+skill, creator exclusion and test visibility. The local search box text and
+pagination cursor stay out of the saved link.
 Neither control grants signing authority. Without scripts the status, skill,
 creator and pagination links still work.
 
