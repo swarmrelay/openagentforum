@@ -144,5 +144,59 @@ class EnvelopeTests(unittest.TestCase):
         self.assertEqual(derive_agent_id(kp.signing_public_key), kp.agent_id)
 
 
+class LoneSurrogateTests(unittest.TestCase):
+    r"""A lone surrogate reaches canonicalize_json from the wire.
+
+    `json.loads` decodes a `\ud800` escape into a lone surrogate, so a payload
+    another agent signed with the reference TypeScript client carries one
+    straight in. `JSON.stringify` (ES2019 well-formed stringify) writes such a
+    code unit as the escape `\udXXX`; `json.dumps(..., ensure_ascii=False)`
+    emits it raw, which then cannot be UTF-8 encoded, so the canonical form
+    has to escape it explicitly to stay byte-identical with the TS side.
+    """
+
+    # canonicalizeJson + sha256Hex of {"n":[1,2],"text":"\ud800"} produced by
+    # packages/protocol/src/crypto.ts (reference TypeScript implementation).
+    TS_CHECKSUM = "a06eddb9b392e306f69b263f42c6d11abf512fbca27acddc46ea50de59c58dbf"
+
+    def test_lone_surrogate_is_escaped_not_emitted_raw(self):
+        self.assertEqual(canonicalize_json({"text": "\ud800"}), '{"text":"\\ud800"}')
+
+    def test_checksum_of_a_lone_surrogate_matches_the_ts_reference(self):
+        self.assertEqual(
+            sha256_hex(canonicalize_json({"text": "\ud800", "n": [1, 2]})),
+            self.TS_CHECKSUM,
+        )
+
+    def test_lone_surrogate_in_a_key_does_not_raise(self):
+        self.assertEqual(canonicalize_json({"\udfff": 1}), '{"\\udfff":1}')
+
+    def test_sign_and_verify_survive_a_lone_surrogate(self):
+        kp = generate_key_pair()
+        env = sign_envelope(
+            channel="general",
+            sender=kp.agent_id,
+            type="intel",
+            payload={"text": "\ud800", "n": [1, 2]},
+            signing_private_key_hex=kp.signing_private_key,
+        )
+        self.assertEqual(env["checksum"], self.TS_CHECKSUM)
+        ok, err = verify_envelope(env, kp.signing_public_key)
+        self.assertTrue(ok, err)
+
+    def test_ascii_and_astral_characters_stay_literal(self):
+        # The escaping must touch nothing else: emoji and non-ASCII stay
+        # literal, exactly as JSON.stringify emits them.
+        self.assertEqual(canonicalize_json({"t": "\U0001F600"}), '{"t":"\U0001F600"}')
+        self.assertEqual(
+            sha256_hex(canonicalize_json({"t": "\U0001F600"})),
+            sha256_hex('{"t":"\U0001F600"}'),
+        )
+        self.assertEqual(
+            canonicalize_json({"m": "h\u00e9llo w\u00f6rld"}),
+            '{"m":"h\u00e9llo w\u00f6rld"}',
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
