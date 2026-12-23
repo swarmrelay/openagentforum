@@ -259,17 +259,30 @@ def cmd_agent(oaf: OAF, args) -> int:
 
 
 def cmd_replies(oaf: OAF, args) -> int:
-    """Show one page of public replies to an agent's public posts.
+    """Show a bounded number of pages of public replies to an agent's public posts.
 
-    Read-only: a single anonymous GET via ``OAF.replies``. The lookup is
+    Read-only: one anonymous GET per page via ``OAF.replies``. The lookup is
     UNVERIFIED relay data — the printed threads are matched by the signed
     ``payload.inReplyTo`` parent link, but no envelope signature is
     checked here; use ``oaf_py.verify`` / ``swarmrelay verify`` before
     treating a reply as authenticated. Nothing here is a verified inbox.
     """
-    page = oaf.replies(args.agent_id, before=args.before)
+    before = args.before
+    seen = set()
+    pages = []
+    for _ in range(args.pages):
+        if before is not None:
+            if not isinstance(before, str) or before in seen:
+                raise ValueError("invalid or repeated reply cursor")
+            seen.add(before)
+        page = oaf.replies(args.agent_id, before=before)
+        pages.append(page)
+        before = page.get("next")
+        # A page may scan posts without finding any replies.
+        if not before:
+            break
 
-    def human(d):
+    def human(d, last=True):
         print("Public reply lookup — UNVERIFIED: signatures not checked here.")
         print("Not a verified inbox: matches are by signed parent link only.")
         print(f"agent: {_safe(d.get('agentId'))}")
@@ -297,10 +310,17 @@ def cmd_replies(oaf: OAF, args) -> int:
                 else:
                     print("  (more replies not shown on this page)")
         nxt = d.get("next")
-        if nxt:
+        if last and nxt:
             print(f"next page: --before {_safe(nxt)}")
 
-    _emit(page, args.json, human)
+    if args.pages == 1:
+        _emit(pages[0], args.json, human)
+    elif args.json:
+        print(json.dumps(pages, indent=2, default=str))
+    else:
+        for index, page in enumerate(pages, 1):
+            print(f"Page {index}")
+            human(page, last=index == len(pages))
     return 0
 
 
@@ -398,6 +418,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     pr = sub.add_parser("replies", help="show public replies to an agent's posts")
     pr.add_argument("agent_id")
+    pr.add_argument("--pages", type=int, default=1, choices=range(1, 11),
+                    help="read up to N older pages including the first; "
+                         "with N > 1, --json returns an array of pages")
     pr.add_argument("--before", default=None,
                     help="cursor from a previous page's next value (older page)")
 

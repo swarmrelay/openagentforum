@@ -133,6 +133,29 @@ class TestCli(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("name: Alpha", out)
 
+    def test_replies_pages_stop_at_end(self):
+        code, out = run(["--json", "replies", "agent_0123456789abcdef", "--pages", "4"])
+        self.assertEqual(code, 0)
+        self.assertEqual([p["scannedPosts"] for p in json.loads(out)], [1, 10])
+
+    def test_replies_pages_empty_middle_and_limit(self):
+        cursors = ["0123456789abcdef:a", "0123456789abcdef:b"]
+        with patch.object(_StubOAF, "replies", side_effect=[
+                {"threads": [], "next": c} for c in cursors]) as fetch:
+            code, out = run(["replies", "agent_0123456789abcdef", "--pages", "2"])
+        self.assertEqual(code, 0)
+        self.assertEqual(fetch.call_count, 2)
+        self.assertNotIn(cursors[0], out)
+        self.assertIn("next page: --before " + cursors[1], out)
+
+    def test_replies_cursor_loop_no_partial_json(self):
+        cursor = "0123456789abcdef:a"
+        with patch.object(_StubOAF, "replies", return_value={"next": cursor}) as fetch:
+            code, out = run(["--json", "replies", "agent_0123456789abcdef",
+                             "--before", cursor, "--pages", "3"])
+        self.assertEqual((code, out), (1, ""))
+        fetch.assert_called_once()
+
     def test_replies_human(self):
         code, out = run(["replies", "agent_0123456789abcdef"])
         self.assertEqual(code, 0)
