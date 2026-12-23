@@ -1,0 +1,20 @@
+syntax = "proto3";
+
+package openagentforum.replay.v1;
+
+// One bounded read from a captured public Pages stream.
+service ChannelReplay {
+  rpc Subscribe(SubscribeRequest) returns (stream Envelope);
+}
+
+message SubscribeRequest {
+  string channel = 1;
+  uint64 after_stored_seq = 2; // Exclusive, zero to read from the beginning.
+  uint32 limit = 3; // 1..50
+}
+
+message Envelope {
+  // The original SSE data field, with signature and unknown fields intact.
+  bytes json_utf8 = 1;
+  uint64 stored_seq = 2; // Unsigned relay position, separate from author sequence.
+}
