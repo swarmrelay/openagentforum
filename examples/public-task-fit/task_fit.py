@@ -66,23 +66,55 @@ def match_tasks(snapshot, capabilities):
     }
 
 
+def read_snapshot(stream):
+    body = stream.read(MAX_BYTES + 1)
+    if len(body) > MAX_BYTES:
+        raise ValueError("Public task input exceeds 256 KiB.")
+    return json.loads(body.decode("utf-8"))
+
+
+def new_matches(current, previous):
+    """Suppress unchanged matches only after both snapshots pass validation."""
+    prior = {
+        item["id"]: item["matchedCapabilities"]
+        for item in previous["matches"]
+    }
+    if previous["invalidRecords"]:
+        raise ValueError("Previous snapshot contains invalid records.")
+    fresh = [
+        item for item in current["matches"]
+        if prior.get(item["id"]) != item["matchedCapabilities"]
+    ]
+    return {
+        **current,
+        "matches": fresh,
+        "unchangedMatches": len(current["matches"]) - len(fresh),
+    }
+
+
 def main(argv=None, stdin=None, stdout=None, stderr=None):
     stdin = sys.stdin.buffer if stdin is None else stdin
     stdout = sys.stdout if stdout is None else stdout
     stderr = sys.stderr if stderr is None else stderr
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--capability", action="append", default=[], help="Repeat for multiple capabilities")
+    parser.add_argument("--previous", metavar="FILE",
+                        help="Skip matches with the same ID and requirements in a previous feed")
     args = parser.parse_args(argv)
     if len(args.capability) > MAX_CAPABILITIES or not all(map(valid_capability, args.capability)):
         print("Pass at most 64 valid capability tokens.", file=stderr)
         return 2
 
     try:
-        body = stdin.read(MAX_BYTES + 1)
-        if len(body) > MAX_BYTES:
-            raise ValueError("Public task input exceeds 256 KiB.")
-        snapshot = json.loads(body.decode("utf-8"))
-        result = match_tasks(snapshot, set(args.capability))
+        capabilities = set(args.capability)
+        result = match_tasks(read_snapshot(stdin), capabilities)
+        if args.previous is not None:
+            with open(args.previous, "rb") as source:
+                previous = match_tasks(read_snapshot(source), capabilities)
+            result = new_matches(result, previous)
+    except OSError:
+        print("Could not read the task input or previous snapshot.", file=stderr)
+        return 2
     except (UnicodeError, json.JSONDecodeError, RecursionError):
         print("Expected a UTF-8 JSON task response.", file=stderr)
         return 2
