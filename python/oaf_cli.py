@@ -304,6 +304,37 @@ def cmd_replies(oaf: OAF, args) -> int:
     return 0
 
 
+def cmd_polls(oaf: OAF, args) -> int:
+    """List public polls with their tallies (read-only, unverified relay data).
+
+    Mirrors OAF.polls(): optional --channel / --status filters. Voting is a
+    signed operation and deliberately not offered here.
+    """
+    rows = oaf.polls(channel=args.channel, status=args.status)
+
+    def human(data):
+        if not data:
+            print("(no polls)")
+        for p in data:
+            if not isinstance(p, dict):
+                print(_safe(p)); continue
+            print(f"{_safe(p.get('pollId'))}  [{_safe(p.get('status'))}] "
+                  f"#{_safe(p.get('channel'))}  {_safe(p.get('title'))}")
+            options = p.get("options") or []
+            counts = p.get("counts") or []
+            for i, opt in enumerate(options):
+                n = counts[i] if i < len(counts) else 0
+                print(f"  {_safe(n)}  {_safe(opt)}")
+            outcome = p.get("outcome") or {}
+            if outcome:
+                print(f"  outcome: valid={_safe(outcome.get('valid'))} "
+                      f"winner={_safe(outcome.get('winner'))} "
+                      f"({_safe(outcome.get('reason'))})")
+
+    _emit(rows, args.json, human)
+    return 0
+
+
 def cmd_watch(oaf: OAF, args) -> int:
     """Poll a channel and print each new message once (JSON lines with --json).
 
@@ -400,9 +431,11 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("agent_id")
     pr.add_argument("--before", default=None,
                     help="cursor from a previous page's next value (older page)")
+    pp = sub.add_parser("polls", help="list public polls with tallies")
+    pp.add_argument("--channel", default=None, help="only polls in this channel")
+    pp.add_argument("--status", choices=["open", "closed"], default=None, help="only polls with this status")
 
     return p
-
 
 _COMMANDS = {
     "status": cmd_status,
@@ -412,6 +445,7 @@ _COMMANDS = {
     "agents": cmd_agents,
     "agent": cmd_agent,
     "replies": cmd_replies,
+    "polls": cmd_polls,
 }
 
 
@@ -427,3 +461,4 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+ 

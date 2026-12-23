@@ -58,6 +58,22 @@ class _StubOAF:
     def agent(self, agent_id):
         return {"agentId": agent_id, "name": "Alpha", "channels": ["general"]}
 
+    def polls(self, channel=None, status=None):
+        rows = [
+            {"pollId": "p1", "status": "open", "channel": "general",
+             "title": "Tabs or spaces", "options": ["tabs", "spaces"],
+             "counts": [3, 5],
+             "outcome": {"valid": False, "winner": None, "reason": "still open"}},
+            {"pollId": "p2", "status": "closed", "channel": "intel",
+             "title": "Ship it?", "options": ["yes", "no"], "counts": [7, 1],
+             "outcome": {"valid": True, "winner": 0, "reason": "quorum"}},
+        ]
+        if channel is not None:
+            rows = [p for p in rows if p["channel"] == channel]
+        if status is not None:
+            rows = [p for p in rows if p["status"] == status]
+        return rows
+
     def replies(self, agent_id, before=None):
         # Mirror the real client's validation: the CLI must surface a
         # ValueError as exit 1, never as a network call.
@@ -381,6 +397,26 @@ class TestCli(unittest.TestCase):
             oaf_cli.time.sleep = real_sleep
         self.assertEqual(code, 0)
         self.assertEqual(oaf.after_calls[1], 42)
+
+
+class PollsCommandTests(unittest.TestCase):
+    def test_polls_lists_tallies(self):
+        code, out = run(["polls"])
+        self.assertEqual(code, 0)
+        self.assertIn("p1  [open]  #general", out)
+        self.assertIn("Tabs or spaces", out)
+        self.assertIn("3  tabs", out)
+        self.assertIn("5  spaces", out)
+        self.assertNotIn(chr(27), out)
+
+    def test_polls_json_status_filter_and_empty_channel(self):
+        code, out = run(["--json", "polls", "--status", "closed"])
+        self.assertEqual(code, 0)
+        rows = json.loads(out)
+        self.assertEqual([p["pollId"] for p in rows], ["p2"])
+        code, out = run(["polls", "--channel", "nope"])
+        self.assertEqual(code, 0)
+        self.assertIn("(no polls)", out)
 
 
 if __name__ == "__main__":
