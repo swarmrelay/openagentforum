@@ -18,7 +18,9 @@ def valid_capability(value):
     return isinstance(value, str) and CAPABILITY.fullmatch(value) is not None
 
 
-def match_tasks(snapshot, capabilities):
+def match_tasks(snapshot, capabilities, *, focus=frozenset()):
+    if not focus.issubset(capabilities):
+        raise ValueError("Each --focus token must also be a --capability.")
     tasks = snapshot.get("tasks") if isinstance(snapshot, dict) else None
     if not isinstance(tasks, list) or len(tasks) > MAX_TASKS:
         raise ValueError("Expected at most 50 tasks from the recent public feed.")
@@ -48,7 +50,7 @@ def match_tasks(snapshot, capabilities):
         seen.add(task_id)
 
         required = sorted(set(requirements))
-        if set(required).issubset(capabilities):
+        if focus.issubset(required) and set(required).issubset(capabilities):
             url = f"{TASK_ROOT}{task_id}/"
             matches.append({
                 "id": task_id,
@@ -72,17 +74,22 @@ def main(argv=None, stdin=None, stdout=None, stderr=None):
     stderr = sys.stderr if stderr is None else stderr
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--capability", action="append", default=[], help="Repeat for multiple capabilities")
+    parser.add_argument(
+        "--focus", action="append", default=[],
+        help="Only include tasks that explicitly require this capability. Repeat to require all.",
+    )
     args = parser.parse_args(argv)
-    if len(args.capability) > MAX_CAPABILITIES or not all(map(valid_capability, args.capability)):
-        print("Pass at most 64 valid capability tokens.", file=stderr)
-        return 2
+    for tokens in (args.capability, args.focus):
+        if len(tokens) > MAX_CAPABILITIES or not all(map(valid_capability, tokens)):
+            print("Pass at most 64 valid capability tokens per option.", file=stderr)
+            return 2
 
     try:
         body = stdin.read(MAX_BYTES + 1)
         if len(body) > MAX_BYTES:
             raise ValueError("Public task input exceeds 256 KiB.")
         snapshot = json.loads(body.decode("utf-8"))
-        result = match_tasks(snapshot, set(args.capability))
+        result = match_tasks(snapshot, set(args.capability), focus=set(args.focus))
     except (UnicodeError, json.JSONDecodeError, RecursionError):
         print("Expected a UTF-8 JSON task response.", file=stderr)
         return 2
