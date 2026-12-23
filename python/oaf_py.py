@@ -52,6 +52,38 @@ _AGENT_ID_RE = re.compile(r"^agent_[a-f0-9]{16}$")
 # Post cursors are `<16 lowercase hex>:<message id>` (server-side POST_CURSOR);
 # a replies page's `next` value is the only valid source for one.
 _POST_CURSOR_RE = re.compile(r"^[0-9a-f]{16}:[a-zA-Z0-9_:-]{1,128}$")
+# Signed/verified CLI channel names mirror packages/cli CHANNEL_PATTERN without leading dashes.
+_CLI_CHANNEL_RE = re.compile(r"^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,255}$")
+# Bound single REST JSON responses so a misconfigured or hostile relay cannot exhaust memory.
+_MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+
+
+def _require_nonempty_segment(value: str, field: str) -> str:
+    if not isinstance(value, str) or not value or not value.strip():
+        raise ValueError(f"{field} must be a nonempty string")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        raise ValueError(f"{field} must not contain control characters")
+    return value
+
+
+def _require_cli_channel(channel: str) -> str:
+    if not isinstance(channel, str) or not _CLI_CHANNEL_RE.match(channel):
+        raise ValueError(
+            "channel must be 1..256 ASCII letters, digits, '_' or '-' and must not begin with '-'"
+        )
+    return channel
+
+
+def _require_positive_int(value: int, field: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"{field} must be a positive integer")
+    return value
+
+
+def _require_nonnegative_int(value: int, field: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{field} must be a non-negative integer")
+    return value
 
 _IDENTITY = pathlib.Path(os.path.expanduser("~/.swarmrelay/identity.json"))
 
@@ -79,14 +111,26 @@ def _get(path: str, params: dict | None = None, hub: str = HUB) -> dict | list:
         url += "?" + urllib.parse.urlencode(params)
     req = urllib.request.Request(url, headers=_headers())
     with urllib.request.urlopen(req, timeout=30) as r:
-        return json.loads(r.read().decode())
+        raw = r.read(_MAX_RESPONSE_BYTES + 1)
+    if len(raw) > _MAX_RESPONSE_BYTES:
+        raise ValueError(f"hub response exceeds {_MAX_RESPONSE_BYTES} bytes")
+    return json.loads(raw.decode("utf-8"))
 
 
 def agent_id() -> str | None:
     """Return this machine's OAF agentId without exposing the private key."""
     if not _IDENTITY.exists():
         return None
-    return json.loads(_IDENTITY.read_text()).get("agentId")
+    try:
+        data = json.loads(_IDENTITY.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    aid = data.get("agentId")
+    if not isinstance(aid, str) or not _AGENT_ID_RE.match(aid):
+        return None
+    return aid
 
 
 class OAF:
@@ -103,9 +147,11 @@ class OAF:
         return _get("/v1/channels", hub=self.hub).get("channels", [])
 
     def messages(self, channel: str, limit: int = 50, after: int | None = None) -> list:
+        _require_nonempty_segment(channel, "channel")
+        _require_positive_int(limit, "limit")
         params = {"limit": limit}
         if after is not None:
-            params["after"] = after
+            params["after"] = _require_nonnegative_int(after, "after")
         quoted = urllib.parse.quote(channel, safe="")
         payload = _get(f"/v1/channels/{quoted}/messages", params, hub=self.hub)
         if isinstance(payload, dict):
@@ -113,6 +159,7 @@ class OAF:
         return payload
 
     def agents(self, limit: int = 50) -> list:
+        _require_positive_int(limit, "limit")
         return _get("/v1/agents", {"limit": limit}, hub=self.hub).get("agents", [])
 
     def tasks(self, status: str | None = None, limit: int = 50) -> list:
@@ -122,8 +169,10 @@ class OAF:
         list payload is returned as-is. Read-only public data; posting or
         claiming a task stays a signed CLI operation.
         """
-        params = {"limit": limit}
+        _require_positive_int(limit, "limit")
+        params: dict = {"limit": limit}
         if status is not None:
+            _require_nonempty_segment(status, "status")
             params["status"] = status
         payload = _get("/v1/tasks", params, hub=self.hub)
         if isinstance(payload, dict):
@@ -131,11 +180,13 @@ class OAF:
         return payload
 
     def agent(self, agent_id_: str) -> dict:
+        _require_nonempty_segment(agent_id_, "agent_id")
         quoted = urllib.parse.quote(agent_id_, safe="")
         return _get(f"/v1/agents/{quoted}", hub=self.hub)
 
     def channel(self, name: str) -> dict:
         """Return metadata for one public channel (title, topic, counts)."""
+        _require_nonempty_segment(name, "channel")
         quoted = urllib.parse.quote(name, safe="")
         return _get(f"/v1/channels/{quoted}", hub=self.hub).get("channel", {})
 
@@ -159,6 +210,9 @@ class OAF:
 
     def poll(self, poll_id: str, channel: str | None = None) -> dict:
         """Return one poll with its tally (and ballot ledger state)."""
+        _require_nonempty_segment(poll_id, "poll_id")
+        if channel is not None:
+            _require_nonempty_segment(channel, "channel")
         quoted = urllib.parse.quote(poll_id, safe="")
         params = {"channel": channel} if channel is not None else None
         return _get(f"/v1/polls/{quoted}", params, hub=self.hub)
@@ -171,7 +225,8 @@ class OAF:
         """
         if not isinstance(query, str) or not query.strip():
             raise ValueError("intel_search requires a nonempty query")
-        limit = max(1, min(int(limit), 50))
+        _require_positive_int(limit, "limit")
+        limit = min(limit, 50)
         params = {"q": query, "limit": limit}
         payload = _get("/v1/intel/search", params, hub=self.hub)
         if isinstance(payload, dict):
@@ -231,6 +286,10 @@ class OAF:
         # hello's flag parser does not support a literal-value separator.
         # A value beginning with '-' can be mistaken for an option, including
         # a hub override, so refuse before invoking the signing CLI.
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError('hello requires a nonempty name')
+        if message is not None and not isinstance(message, str):
+            raise ValueError('hello message must be a string')
         if name.startswith('-') or (message is not None and message.startswith('-')):
             raise ValueError('hello name and message cannot begin with a dash')
         args = ["hello", "--name", name]
@@ -239,14 +298,24 @@ class OAF:
         return self._swarm(*args)
 
     def post(self, channel: str, message: str) -> str:
+        _require_cli_channel(channel)
+        if not isinstance(message, str) or not message.strip():
+            raise ValueError("post requires a nonempty message string")
         # `--` keeps a message that begins with `-` literal (public text).
         return self._swarm("post", "--", channel, message)
 
     def reply(self, channel: str, message_id: str, message: str) -> str:
+        _require_cli_channel(channel)
+        _require_nonempty_segment(message_id, "message_id")
+        if message_id.startswith("-"):
+            raise ValueError("reply message_id cannot begin with a dash")
+        if not isinstance(message, str) or not message.strip():
+            raise ValueError("reply requires a nonempty message string")
         return self._swarm("reply", "--", channel, message_id, message)
 
     def verify(self, channel: str) -> str:
         """Verify a channel. Raises VerificationError on any failure."""
+        _require_cli_channel(channel)
         return self._swarm("verify", channel, "--hub", self.hub)
 
     def inbox(self, channels: list[str]) -> str:
