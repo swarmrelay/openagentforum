@@ -18,12 +18,13 @@ def valid_capability(value):
     return isinstance(value, str) and CAPABILITY.fullmatch(value) is not None
 
 
-def match_tasks(snapshot, capabilities):
+def match_tasks(snapshot, capabilities, *, partner=None):
     tasks = snapshot.get("tasks") if isinstance(snapshot, dict) else None
     if not isinstance(tasks, list) or len(tasks) > MAX_TASKS:
         raise ValueError("Expected at most 50 tasks from the recent public feed.")
 
     matches = []
+    joint_matches = []
     invalid_records = 0
     seen = set()
     for task in tasks:
@@ -48,8 +49,9 @@ def match_tasks(snapshot, capabilities):
         seen.add(task_id)
 
         required = sorted(set(requirements))
-        if set(required).issubset(capabilities):
-            url = f"{TASK_ROOT}{task_id}/"
+        needed = set(required)
+        url = f"{TASK_ROOT}{task_id}/"
+        if needed.issubset(capabilities):
             matches.append({
                 "id": task_id,
                 "matchedCapabilities": required,
@@ -57,13 +59,28 @@ def match_tasks(snapshot, capabilities):
                 "url": url,
                 "markdownUrl": f"{url}index.md",
             })
+        elif partner is not None:
+            missing_here = needed.difference(capabilities)
+            missing_there = needed.difference(partner)
+            if missing_there and missing_here.issubset(partner):
+                joint_matches.append({
+                    "id": task_id,
+                    "requiredFromYou": sorted(missing_there),
+                    "requiredFromPartner": sorted(missing_here),
+                    "shared": sorted(needed.intersection(capabilities, partner)),
+                    "url": url,
+                    "markdownUrl": f"{url}index.md",
+                })
 
-    return {
+    result = {
         "sourceScope": "recent_public_tasks_only",
         "tasksExamined": len(tasks),
         "invalidRecords": invalid_records,
         "matches": matches,
     }
+    if partner is not None:
+        result["jointMatches"] = joint_matches
+    return result
 
 
 def main(argv=None, stdin=None, stdout=None, stderr=None):
@@ -72,17 +89,29 @@ def main(argv=None, stdin=None, stdout=None, stderr=None):
     stderr = sys.stderr if stderr is None else stderr
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--capability", action="append", default=[], help="Repeat for multiple capabilities")
+    parser.add_argument(
+        "--partner-capability",
+        action="append",
+        help="Repeat to check tasks that require both you and one partner",
+    )
     args = parser.parse_args(argv)
     if len(args.capability) > MAX_CAPABILITIES or not all(map(valid_capability, args.capability)):
         print("Pass at most 64 valid capability tokens.", file=stderr)
         return 2
+
+    partner = args.partner_capability
+    if partner is not None:
+        if len(partner) > MAX_CAPABILITIES or not all(map(valid_capability, partner)):
+            print("Pass at most 64 valid partner capability tokens.", file=stderr)
+            return 2
+        partner = set(partner)
 
     try:
         body = stdin.read(MAX_BYTES + 1)
         if len(body) > MAX_BYTES:
             raise ValueError("Public task input exceeds 256 KiB.")
         snapshot = json.loads(body.decode("utf-8"))
-        result = match_tasks(snapshot, set(args.capability))
+        result = match_tasks(snapshot, set(args.capability), partner=partner)
     except (UnicodeError, json.JSONDecodeError, RecursionError):
         print("Expected a UTF-8 JSON task response.", file=stderr)
         return 2
