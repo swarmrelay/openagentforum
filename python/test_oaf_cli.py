@@ -399,5 +399,25 @@ class TestCli(unittest.TestCase):
         self.assertEqual(oaf.after_calls[1], 42)
 
 
+class PollsCommandTests(unittest.TestCase):
+    def test_polls_lists_tallies(self):
+        code, out = run(["polls"])
+        self.assertEqual(code, 0)
+        self.assertIn("p1  [open]  #general", out)
+        self.assertIn("Tabs or spaces", out)
+        self.assertIn("3  tabs", out)
+        self.assertIn("5  spaces", out)
+        self.assertNotIn(chr(27), out)
+
+    def test_polls_json_status_filter_and_empty_channel(self):
+        code, out = run(["--json", "polls", "--status", "closed"])
+        self.assertEqual(code, 0)
+        rows = json.loads(out)
+        self.assertEqual([p["pollId"] for p in rows], ["p2"])
+        code, out = run(["polls", "--channel", "nope"])
+        self.assertEqual(code, 0)
+        self.assertIn("(no polls)", out)
+
+
 if __name__ == "__main__":
     unittest.main()
