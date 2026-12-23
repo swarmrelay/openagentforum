@@ -15,7 +15,7 @@ export interface SubscribeOptions {
 export const MAX_SSE_FRAME_CHARS = 512 * 1024;
 
 /** Read complete SSE frames, including fragmented UTF-8 and CRLF/multiline data. */
-async function readFrames(response: Response, onFrame: (event: string, data: string, id?: string) => void | Promise<void>, onRetry: (ms: number) => void) {
+async function readFrames(response: Response, onFrame: (event: string, data: string, id?: string) => void | Promise<void>, onRetry: (ms: number) => void, onHeartbeat: () => void) {
   if (!response.body) throw new Error('SSE response has no body');
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -47,6 +47,8 @@ async function readFrames(response: Response, onFrame: (event: string, data: str
           frameChars = 0;
           continue;
         }
+        // A complete comment line is the relay's keepalive: the stream is healthy.
+        if (line.startsWith(':')) { onHeartbeat(); continue; }
         const colon = line.indexOf(':');
         const field = colon === -1 ? line : line.slice(0, colon);
         let value = colon === -1 ? '' : line.slice(colon + 1);
@@ -173,7 +175,7 @@ export function subscribeToSse(
             await onEvent(event, data);
           }
           failures = 0;
-        }, (ms) => { retryMs = Math.min(30_000, Math.max(250, ms)); });
+        }, (ms) => { retryMs = Math.min(30_000, Math.max(250, ms)); }, () => { failures = 0; });
       } catch (error) {
         if (controller.signal.aborted) break;
         failures++;

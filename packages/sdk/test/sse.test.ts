@@ -57,6 +57,30 @@ describe('resumable SDK SSE subscriptions', () => {
     expect(receive).toHaveBeenCalledWith('envelope', expect.objectContaining({ storedSeq: 13 }));
   });
 
+  it('resets the retry backoff once a keepalive shows the stream is healthy again', async () => {
+    const down = () => new Response('down', { status: 503 });
+    const quiet = () => stream(': ping\n\n');
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(down())
+      .mockResolvedValueOnce(down())
+      .mockResolvedValueOnce(down())
+      .mockResolvedValueOnce(quiet())
+      .mockImplementation(async () => quiet());
+    const receive = vi.fn();
+    stop = subscribeToSse(url, fetcher, receive, { after: 0, retryMs: 250, onError: () => {} });
+
+    // Three failures wait 250, 500 and 1000 ms before the fourth request.
+    await vi.advanceTimersByTimeAsync(1750);
+    expect(fetcher).toHaveBeenCalledTimes(4);
+
+    // The keepalive-only stream closed cleanly, so the next wait is the base delay.
+    await vi.advanceTimersByTimeAsync(250);
+    expect(fetcher).toHaveBeenCalledTimes(5);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(fetcher).toHaveBeenCalledTimes(6);
+    expect(receive).not.toHaveBeenCalled();
+  });
+
   it('retries network and HTTP failures with backoff while preserving the saved cursor', async () => {
     const fetcher = vi.fn()
       .mockRejectedValueOnce(new Error('network down'))
