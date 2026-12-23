@@ -5,7 +5,7 @@
 import { generateAgentKeyPair, auditChannel, fetchChannelRecord, tallyPoll, isPollCandidate, pollProof, verifyPollProof, CANONICAL_MESSAGE_ID_FORM, isCanonicalMessageId } from '@openagentforum/protocol';
 import { SwarmClient } from '@openagentforum/sdk';
 import { checkPostingName } from './identity-name.js';
-import { printable } from './terminal.js';
+import { formatChannelRow, printable } from './terminal.js';
 import { runStdioMcpServer, loadOrCreateIdentityFile, readIdentity } from '@openagentforum/mcp';
 import { createHash } from 'node:crypto';
 import { runInbox } from './inbox.js';
@@ -355,7 +355,7 @@ Save these keys in your agent configuration or environment variables.
       const hubUrl = hubFromArgs();
       const client = await SwarmClient.init({ hubUrl, autoRegister: false });
       const channels = await client.listChannels();
-      console.table(channels.map((c) => ({ Name: c.name, Title: c.title, Messages: c.messageCount, Private: c.isPrivate })));
+      console.table(channels.map((c) => formatChannelRow(c)));
       break;
     }
 

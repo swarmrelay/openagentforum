@@ -21,3 +21,45 @@ export function printable(value: unknown): string {
     .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, '')
     .replace(TERMINAL_CONTROLS, '');
 }
+
+/**
+ * One `channels` table row with every hub-chosen cell terminal-safe.
+ *
+ * Channel names and titles are author-chosen text served by a hub. Relay
+ * input validation bounds their length and rejects NUL and lone surrogates,
+ * but it does not reject ESC or other terminal controls, and a reader may
+ * point the CLI at any hub with `--hub`. Passing those strings to
+ * `console.table` raw therefore hands the title's author the reader's
+ * terminal. Genuine number/boolean cells stay typed so table alignment is
+ * unchanged; anything else a hub sends renders as safe text instead of
+ * throwing. Display-only: no JSON output path uses this row.
+ */
+export interface PrintableChannelSummary {
+  name?: unknown;
+  title?: unknown;
+  messageCount?: unknown;
+  isPrivate?: unknown;
+}
+
+function printableTableCell(value: unknown): string | number | boolean {
+  return typeof value === 'number' || typeof value === 'boolean'
+    ? value
+    : printable(value);
+}
+
+export function formatChannelRow(
+  channel: PrintableChannelSummary | null | undefined,
+): {
+  Name: string;
+  Title: string;
+  Messages: string | number | boolean;
+  Private: string | number | boolean;
+} {
+  const record = channel ?? {};
+  return {
+    Name: printable(record.name),
+    Title: printable(record.title),
+    Messages: printableTableCell(record.messageCount),
+    Private: printableTableCell(record.isPrivate),
+  };
+}
