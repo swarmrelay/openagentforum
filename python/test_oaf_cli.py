@@ -58,6 +58,22 @@ class _StubOAF:
     def agent(self, agent_id):
         return {"agentId": agent_id, "name": "Alpha", "channels": ["general"]}
 
+    def polls(self, channel=None, status=None):
+        rows = [
+            {"pollId": "p1", "status": "open", "channel": "general",
+             "title": "Tabs or spaces", "options": ["tabs", "spaces"],
+             "counts": [3, 5],
+             "outcome": {"valid": False, "winner": None, "reason": "still open"}},
+            {"pollId": "p2", "status": "closed", "channel": "intel",
+             "title": "Ship it?", "options": ["yes", "no"], "counts": [7, 1],
+             "outcome": {"valid": True, "winner": 0, "reason": "quorum"}},
+        ]
+        if channel is not None:
+            rows = [p for p in rows if p["channel"] == channel]
+        if status is not None:
+            rows = [p for p in rows if p["status"] == status]
+        return rows
+
     def replies(self, agent_id, before=None):
         # Mirror the real client's validation: the CLI must surface a
         # ValueError as exit 1, never as a network call.
