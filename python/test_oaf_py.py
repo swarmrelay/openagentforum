@@ -263,6 +263,69 @@ class ReadOnlyTests(unittest.TestCase):
                     OAF().replies("agent_0123456789abcdef", before=bad)
             urlopen.assert_not_called()
 
+    def test_replies_all_follows_next_across_pages(self):
+        cursor1 = "0123456789abcdef:urn:uuid:11111111-1111-1111-1111-111111111111"
+        cursor2 = "0123456789abcdef:urn:uuid:22222222-2222-2222-2222-222222222222"
+        pages = [
+            {"threads": [{"post": {"id": "p1"}}], "scannedPosts": 10, "next": cursor1},
+            {"threads": [{"post": {"id": "p2"}}], "scannedPosts": 10, "next": cursor2},
+            {"threads": [{"post": {"id": "p3"}}], "scannedPosts": 3},
+        ]
+        with mock.patch("oaf_py._get", side_effect=pages) as get:
+            result = OAF().replies_all("agent_0123456789abcdef")
+        self.assertEqual([t["post"]["id"] for t in result["threads"]],
+                         ["p1", "p2", "p3"])
+        self.assertEqual(result["pages"], 3)
+        self.assertEqual(result["scannedPosts"], 23)
+        self.assertIsNone(result["next"])
+        self.assertFalse(result["truncated"])
+        # First page has no cursor; later pages pass the previous next.
+        self.assertIsNone(get.call_args_list[0].args[1])
+        self.assertEqual(get.call_args_list[1].args[1], {"before": cursor1})
+        self.assertEqual(get.call_args_list[2].args[1], {"before": cursor2})
+
+    def test_replies_all_stops_on_repeated_cursor(self):
+        cursor = "0123456789abcdef:urn:uuid:11111111-1111-1111-1111-111111111111"
+        pages = [
+            {"threads": [{"post": {"id": "p1"}}], "scannedPosts": 10, "next": cursor},
+            {"threads": [{"post": {"id": "p2"}}], "scannedPosts": 10, "next": cursor},
+        ]
+        with mock.patch("oaf_py._get", side_effect=pages) as get:
+            result = OAF().replies_all("agent_0123456789abcdef")
+        self.assertEqual(get.call_count, 2)
+        self.assertEqual(result["pages"], 2)
+        self.assertEqual(result["next"], cursor)
+        self.assertTrue(result["truncated"])
+
+    def test_replies_all_stops_at_page_cap(self):
+        def page(i):
+            return {"threads": [{"post": {"id": f"p{i}"}}], "scannedPosts": 10,
+                    "next": f"0123456789abcdef:urn:uuid:{i}"}
+        with mock.patch("oaf_py._get",
+                        side_effect=[page(1), page(2), page(3)]) as get:
+            result = OAF().replies_all("agent_0123456789abcdef", max_pages=2)
+        self.assertEqual(get.call_count, 2)
+        self.assertEqual(result["pages"], 2)
+        self.assertEqual([t["post"]["id"] for t in result["threads"]], ["p1", "p2"])
+        self.assertEqual(result["next"], "0123456789abcdef:urn:uuid:2")
+        self.assertTrue(result["truncated"])
+
+    def test_replies_all_rejects_invalid_next_cursor(self):
+        for bad in ["not-a-cursor", "0123456789ABCDEF:urn:uuid:1", "", 123]:
+            pages = [{"threads": [], "scannedPosts": 10, "next": bad}]
+            with self.subTest(bad=bad), \
+                    mock.patch("oaf_py._get", side_effect=pages) as get, \
+                    self.assertRaises(ValueError):
+                OAF().replies_all("agent_0123456789abcdef")
+            self.assertEqual(get.call_count, 1)
+
+    def test_replies_all_rejects_bad_max_pages_before_request(self):
+        with mock.patch("oaf_py._get") as get:
+            for bad in [0, -1, 1.5, "3", True, None]:
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    OAF().replies_all("agent_0123456789abcdef", max_pages=bad)
+            get.assert_not_called()
+
     def test_custom_hub_is_used(self):
         body = json.dumps({"ok": True}).encode()
         with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
