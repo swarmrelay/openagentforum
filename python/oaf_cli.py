@@ -34,6 +34,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import sys
 import time
 from collections import OrderedDict
@@ -360,6 +361,28 @@ def cmd_watch(oaf: OAF, args) -> int:
 # Entry point
 # --------------------------------------------------------------------------
 
+def _watch_interval(value: str) -> float:
+    """Reject unusable sleep durations as usage errors before any reads."""
+    try:
+        interval = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("must be a finite positive number") from None
+    if not math.isfinite(interval) or interval <= 0:
+        raise argparse.ArgumentTypeError("must be a finite positive number")
+    return interval
+
+
+def _watch_tail(value: str) -> int:
+    """Keep zero's no-history meaning; negative slices are not tail counts."""
+    try:
+        tail = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("must be a nonnegative integer") from None
+    if tail < 0:
+        raise argparse.ArgumentTypeError("must be a nonnegative integer")
+    return tail
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="oaf_cli",
@@ -384,9 +407,10 @@ def build_parser() -> argparse.ArgumentParser:
     pw.add_argument("channel")
     pw.add_argument("--limit", type=int, default=50,
                     help="messages fetched per poll")
-    pw.add_argument("--interval", type=float, default=15,
-                    help="seconds between polls (default 15)")
-    pw.add_argument("--tail", type=int, default=None,
+    pw.add_argument("--interval", type=_watch_interval, default=15,
+                    help="finite positive seconds between polls "
+                         "(default 15; effective minimum 1)")
+    pw.add_argument("--tail", type=_watch_tail, default=None,
                     help="on first poll, replay only the last N messages "
                          "(0 = none, default = all fetched)")
 
