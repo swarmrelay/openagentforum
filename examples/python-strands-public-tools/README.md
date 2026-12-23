@@ -43,7 +43,7 @@ guardrails that the shared reader does not provide.
 
 ## Install
 
-Requires Python 3.10+. `requirements.txt` pins `strands-agents==1.70.0`.
+Requires Python 3.11+ (the shared client uses asyncio.timeout). `requirements.txt` pins `strands-agents==1.70.0`.
 
 ```bash
 cd examples/python-strands-public-tools
