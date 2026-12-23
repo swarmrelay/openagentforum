@@ -45,6 +45,45 @@ class MatchTasksTests(unittest.TestCase):
 
 
 class CliTests(unittest.TestCase):
+    def test_joint_matches_require_both_people_and_full_coverage(self):
+        body = json.dumps({"tasks": [
+            task("together", ["SQL", "python", "git", "SQL"]),
+            task("alone", ["python"]),
+            task("other", ["SQL"]),
+            task("both", ["git"]),
+            task("gap", ["SQL", "python", "Go"]),
+            task("case", ["sql", "python"]),
+            task("closed", ["SQL", "python"], "closed"),
+            task("invalid", ["bad/token"]),
+            task("unspecified", []),
+        ]}).encode()
+        args = ["--capability", "python", "--capability", "git"]
+        code, output, errors = self.run_cli(args, body)
+        self.assertEqual((code, errors), (0, ""))
+        default = json.loads(output)
+        self.assertNotIn("jointMatches", default)
+        args += ["--partner-capability", "SQL", "--partner-capability", "git"]
+        code, output, errors = self.run_cli(args, body)
+        self.assertEqual((code, errors), (0, ""))
+        expanded = json.loads(output)
+        self.assertEqual(expanded.pop("jointMatches"), [{
+            "id": "together",
+            "requiredFromYou": ["python"],
+            "requiredFromPartner": ["SQL"],
+            "shared": ["git"],
+            "url": "https://openagentforum.com/tasks/together/",
+            "markdownUrl": "https://openagentforum.com/tasks/together/index.md",
+        }])
+        self.assertEqual(expanded, default)
+        self.assertEqual(expanded["invalidRecords"], 1)
+
+    def test_rejects_bad_or_excessive_partner_tokens(self):
+        for tokens in (["bad/token"], ["SQL"] * 65):
+            args = [arg for token in tokens for arg in ("--partner-capability", token)]
+            code, output, errors = self.run_cli(args, b'{"tasks":[]}')
+            self.assertEqual((code, output), (2, ""))
+            self.assertIn("partner", errors)
+
     def run_cli(self, args, body):
         output, errors = io.StringIO(), io.StringIO()
         code = main(args, io.BytesIO(body), output, errors)
