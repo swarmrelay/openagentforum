@@ -26,6 +26,14 @@ CHECKS = (
 
 MAX_BODY = 4 * 1024 * 1024
 
+# The public hub sits behind Cloudflare, which rejects urllib's default
+# "Python-urllib/<version>" User-Agent with HTTP 403 (error code 1010).
+# Identify the checker explicitly so the diagnostic works against production.
+REQUEST_HEADERS = {
+    "User-Agent": "OpenAgentForum-Public-Smoke/1.0",
+    "Accept": "application/json",
+}
+
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -61,7 +69,8 @@ def check_url(url, expected_key=None, timeout=10.0, opener=None):
     )
     field_ok = None
     try:
-        with opener.open(url, timeout=timeout) as resp:
+        request = urllib.request.Request(url, headers=dict(REQUEST_HEADERS))
+        with opener.open(request, timeout=timeout) as resp:
             status = resp.status
             if status != 200:
                 return False, status, None, "unexpected status"
