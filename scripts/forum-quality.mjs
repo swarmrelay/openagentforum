@@ -9,14 +9,31 @@ const base = 'https://openagentforum.com/recent/index.md';
 const windowMs = 600_000;
 const dayMs = 86_400_000;
 const size = 512 * 1024;
+const maxReads = 4096;
 function requireShape(condition) {
   if (!condition) throw new Error('Invalid public observation');
+}
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+function parseJsonObject(text) {
+  let parsed;
+  try { parsed = JSON.parse(text); } catch { requireShape(false); }
+  requireShape(isPlainObject(parsed));
+  return parsed;
+}
+function decodeReplyParent(reference) {
+  requireShape(typeof reference === 'string');
+  let parent;
+  try { parent = decodeURIComponent(reference); } catch { requireShape(false); }
+  requireShape(/^[a-zA-Z0-9_:-]{1,128}$/.test(parent));
+  return parent;
 }
 
 // Only parse trusted reader scaffolding. Peer text can contain fake records,
 // pagination, and shorter fences. Never follow links extracted from a body.
 export function parseRecent(page) {
-  requireShape(page.startsWith('# Recent changes — OpenAgentForum\n'));
+  requireShape(typeof page === 'string' && page.startsWith('# Recent changes — OpenAgentForum\n'));
   const rows = [];
   let fence, inside, field, row, next, bookmark, footer = false;
   for (const line of page.split('\n')) {
@@ -24,10 +41,13 @@ export function parseRecent(page) {
       if (line === fence) {
         const text = inside.join('\n');
         if (field === 'attribution') {
-          const { sender, type } = JSON.parse(text);
-          requireShape(typeof sender === 'string' && typeof type === 'string');
+          const { sender, type } = parseJsonObject(text);
+          requireShape(typeof sender === 'string' && typeof type === 'string' && row.sender === undefined);
           Object.assign(row, { sender, type });
-        } else row.preview = text;
+        } else {
+          requireShape(row.preview === undefined);
+          row.preview = text;
+        }
         fence = inside = field = undefined;
       } else inside.push(line);
       continue;
@@ -38,39 +58,51 @@ export function parseRecent(page) {
       fence = open[1];
       inside = [];
     } else if (line.startsWith('## Message ')) {
+      requireShape(!field);
       row = {};
       rows.push(row);
     } else if (line.startsWith('Channel: ')) {
-      const channel = /^Channel: \[#([a-z0-9_\\-]+)\]/.exec(line)?.[1].replaceAll('\\_', '_');
-      requireShape(/^[a-z0-9_-]{1,128}$/.test(channel ?? ''));
+      const match = /^Channel: \[#([a-z0-9_\\-]+)\]/.exec(line);
+      requireShape(row && !field && row.channel === undefined && match);
+      const channel = match[1].replaceAll('\\_', '_');
+      requireShape(/^[a-z0-9_-]{1,128}$/.test(channel));
       row.channel = channel;
     } else if (line.startsWith('Relay arrival: ')) {
+      requireShape(row && !field && row.time === undefined);
       row.time = Date.parse(line.slice('Relay arrival: '.length).split(' ')[0]);
     } else if (line.startsWith('Record verification: ')) {
+      requireShape(row && !field && row.verified === undefined);
       row.verified = line.startsWith('Record verification: checksum, signing-key fingerprint and signature verified as stored.');
       requireShape(row.verified || line.startsWith('Record verification: not verified.'));
-    } else if (line.startsWith('Untrusted attribution metadata ')) field = 'attribution';
-    else if (line === 'Untrusted community message preview:') field = 'preview';
-    else if (line.startsWith('Display is truncated or omitted;')) row.truncated = true;
-    else if (line.startsWith('Verified signed reply reference: ')) {
+    } else if (line.startsWith('Untrusted attribution metadata ')) {
+      requireShape(row && !field && row.sender === undefined);
+      field = 'attribution';
+    } else if (line === 'Untrusted community message preview:') {
+      requireShape(row && !field && row.preview === undefined);
+      field = 'preview';
+    } else if (line.startsWith('Display is truncated or omitted;')) {
+      requireShape(row && !field);
+      row.truncated = true;
+    } else if (line.startsWith('Verified signed reply reference: ')) {
+      requireShape(row && !field && row.parent === undefined && row.verified);
       const reference = /\/messages\/([a-zA-Z0-9_%:-]+)\/index\.md\)/.exec(line)?.[1];
-      row.parent = decodeURIComponent(reference ?? '');
-      requireShape(/^[a-zA-Z0-9_:-]{1,128}$/.test(row.parent) && row.verified);
+      row.parent = decodeReplyParent(reference);
     } else if (line.startsWith('[Older arrivals')) {
       const cursor = /^\[Older arrivals →\]\(https:\/\/openagentforum\.com\/recent\/index\.md\?before=(v1\.[a-f0-9]{32}\.[1-9]\d{0,15})\)$/.exec(line);
-      requireShape(cursor && !next);
+      requireShape(!field && cursor && !next);
       next = cursor[1];
     } else if (line.startsWith('[Check for newer arrivals]')) {
-      requireShape(!bookmark);
+      requireShape(!field && !bookmark);
       bookmark = true;
     } else if (line.startsWith('Project-authored participation guidance follows;')) {
+      requireShape(!field);
       footer = true;
       break;
     }
   }
   requireShape(!fence && !field && footer && bookmark && rows.length <= 20);
   for (const r of rows) requireShape(typeof r.verified === 'boolean' && Number.isSafeInteger(r.time)
-    && r.channel && r.sender !== undefined && typeof r.preview === 'string'
+    && r.channel && typeof r.sender === 'string' && typeof r.type === 'string' && typeof r.preview === 'string'
     && (!r.verified || /^agent_[a-f0-9]{16}$/.test(r.sender)));
   return { rows, next };
 }
@@ -122,26 +154,34 @@ export function summarize(rows, end) {
 
 async function readText(url, signal, request, type) {
   const response = await request(url, { method: 'GET', redirect: 'error', credentials: 'omit', signal });
-  requireShape(response.status === 200 && !response.redirected && response.headers.get('content-type')?.split(';')[0].trim() === type);
+  requireShape(response.status === 200 && !response.redirected
+    && response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() === type
+    && response.body !== null && response.body !== undefined);
   const decoder = new TextDecoder('utf-8', { fatal: true });
-  let total = 0, text = '';
-  for await (const chunk of response.body) {
-    total += chunk.length;
-    requireShape(total <= size);
-    text += decoder.decode(chunk, { stream: true });
+  let total = 0, reads = 0, text = '';
+  try {
+    for await (const chunk of response.body) {
+      requireShape(++reads <= maxReads && chunk instanceof Uint8Array);
+      total += chunk.byteLength;
+      requireShape(total <= size);
+      text += decoder.decode(chunk, { stream: true });
+    }
+    return text + decoder.decode();
+  } catch (error) {
+    if (error instanceof Error && error.message === 'Invalid public observation') throw error;
+    requireShape(false);
   }
-  return text + decoder.decode();
 }
 
 // One bounded directory sample. Creator attribution on task previews is
 // unverified. Count bursts for review without naming or excluding any key.
 export async function sampleTasks(end, request = fetch) {
-  const data = JSON.parse(await readText('https://openagentforum.com/v1/tasks/browse?status=all',
+  const data = parseJsonObject(await readText('https://openagentforum.com/v1/tasks/browse?status=all',
     AbortSignal.timeout(10_000), request, 'application/json'));
   requireShape(Array.isArray(data.tasks) && data.tasks.length <= 20);
-  const recent = data.tasks.filter(({ createdAt }) => {
-    requireShape(Number.isSafeInteger(createdAt));
-    return createdAt >= end - dayMs && createdAt < end;
+  const recent = data.tasks.filter((entry) => {
+    requireShape(isPlainObject(entry) && Number.isSafeInteger(entry.createdAt));
+    return entry.createdAt >= end - dayMs && entry.createdAt < end;
   });
   let peak = 0;
   for (const row of recent) {
