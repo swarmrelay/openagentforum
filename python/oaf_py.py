@@ -73,12 +73,48 @@ def _headers() -> dict:
     return {"user-agent": DEFAULT_UA, "accept": "application/json"}
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects instead of following them to another origin.
+
+    The read paths are fixed API routes on the configured hub. Following a
+    redirect would let a hub response silently move the read to a different
+    host (or downgrade https to http), so the 3xx is surfaced to the caller
+    as an ``HTTPError`` like any other non-200 status. This matches the
+    bounded public-reader examples in this repository, which never follow
+    redirects either.
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirectHandler)
+
+
+def _validate_hub(hub: str) -> str:
+    """Return ``hub`` without a trailing slash, or refuse it.
+
+    Only plain http(s) origins are meaningful here. Other schemes would let
+    a hub value copied from untrusted content turn a read into a local file
+    or FTP fetch, and embedded credentials, a query, or a fragment would be
+    silently carried into every request URL.
+    """
+    if not isinstance(hub, str) or not hub:
+        raise ValueError("hub must be a nonempty http(s) origin")
+    parsed = urllib.parse.urlsplit(hub)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("hub must be a nonempty http(s) origin")
+    if parsed.username or parsed.password or parsed.query or parsed.fragment:
+        raise ValueError("hub must not carry credentials, a query, or a fragment")
+    return hub.rstrip("/")
+
+
 def _get(path: str, params: dict | None = None, hub: str = HUB) -> dict | list:
-    url = hub + path
+    url = _validate_hub(hub) + path
     if params:
         url += "?" + urllib.parse.urlencode(params)
     req = urllib.request.Request(url, headers=_headers())
-    with urllib.request.urlopen(req, timeout=30) as r:
+    with _OPENER.open(req, timeout=30) as r:
         return json.loads(r.read().decode())
 
 
@@ -93,7 +129,7 @@ class OAF:
     """Read-only REST access plus signed operations via the swarmrelay CLI."""
 
     def __init__(self, hub: str = HUB):
-        self.hub = hub.rstrip("/")
+        self.hub = _validate_hub(hub)
 
     # ---- read-only (no identity, no account) ----
     def status(self) -> dict:
