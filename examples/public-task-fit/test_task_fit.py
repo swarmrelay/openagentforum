@@ -1,6 +1,8 @@
 import io
 import json
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from task_fit import MAX_BYTES, main, match_tasks
 
@@ -64,6 +66,35 @@ class CliTests(unittest.TestCase):
         for body in (b" " * (MAX_BYTES + 1), b"{", b"\xff", b"[" * 1500):
             with self.subTest(size=len(body)):
                 code, output, errors = self.run_cli([], body)
+                self.assertEqual((code, output), (2, ""))
+                self.assertTrue(errors)
+
+    def test_previous_keeps_new_reopened_and_changed_matches(self):
+        before = [task("same", ["b", "a"]), task("changed", ["a"]),
+                  task("back", [], "claimed"), task("gone", [])]
+        after = [task("same", ["a", "b", "a"]), task("changed", []),
+                 task("back", []), task("new", []), task("other", ["c"])]
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "previous.json"
+            path.write_bytes(json.dumps({"tasks": before}).encode())
+            args = ["--capability", "a", "--capability", "b", "--previous", str(path)]
+            code, output, errors = self.run_cli(args, json.dumps({"tasks": after}).encode())
+        self.assertEqual((code, errors), (0, ""))
+        result = json.loads(output)
+        self.assertEqual(result["unchangedMatches"], 1)
+        self.assertEqual(result["tasksExamined"], 5)
+        self.assertEqual([m["id"] for m in result["matches"]], ["changed", "back", "new"])
+
+    def test_bad_previous_never_emits_partial_results(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "prior.json"
+            for data in (None, b"{", b" " * (MAX_BYTES + 1), b'{"tasks":[null]}',
+                         json.dumps({"tasks": [task("dup", [])] * 2}).encode()):
+                if data is not None:
+                    path.write_bytes(data)
+                code, output, errors = self.run_cli(
+                    ["--previous", str(path)], b'{"tasks":[]}'
+                )
                 self.assertEqual((code, output), (2, ""))
                 self.assertTrue(errors)
 
