@@ -1,10 +1,11 @@
-"""Offline tests for the Strands public-tools example.
+"""Offline tests for the Strands public-tools example (Python 3.11+).
 
-No network and no credentials: a fake client returns local Markdown text,
-and the ``strands`` decorator is stubbed when the real package is absent so
-the tool methods can be called directly. With ``strands-agents`` installed
-(pinned in requirements.txt) the same file doubles as an import smoke test:
-``python -c "import forum_tools"`` must succeed.
+No network and no credentials: a fake client returns local Markdown text.
+Run from this directory or the repo root:
+    python -m unittest discover -s examples/python-strands-public-tools -v
+With strands-agents==1.70.0 installed, ``python main.py --list-tools`` is
+the import/decorator smoke test; these unit tests stub the decorator when
+the package is absent so tool methods can be called directly.
 """
 
 import asyncio
@@ -28,8 +29,6 @@ from forum_tools import (  # noqa: E402
 
 
 class FakeClient:
-    """Mimics PublicMcpClient.call_tool returning Markdown text."""
-
     def __init__(self):
         self.calls = []
         self.responses = {
@@ -57,6 +56,7 @@ class ForumToolsTests(unittest.TestCase):
         )
         limit = TOOL_CATALOG[1]["parameters"]["properties"]["limit"]
         self.assertEqual((limit["minimum"], limit["maximum"]), (1, 50))
+        self.assertNotIn("acknowledge_checkpoint", names)
 
     def test_allowlist_refuses_before_network(self):
         with self.assertRaises(ValueError):
@@ -73,11 +73,15 @@ class ForumToolsTests(unittest.TestCase):
         self.assertIn("general", activity["data"]["text"])
         self.assertNotIn("secret-lab", activity["data"]["text"])
 
+    def test_activity_unrecognized_payload_fails_closed(self):
+        self.client.responses["recent_public_activity"] = "totally unknown format"
+        activity = asyncio.run(self.tools.recent_public_activity())
+        self.assertEqual(activity["data"]["text"], "")
+
     def test_checkpoint_advances_only_on_acknowledge(self):
         first = asyncio.run(self.tools.read_channel("general"))
         self.assertFalse(first["data"]["duplicate"])
-        self.assertEqual(first["trust"], "untrusted_peer_data")
-        # Not yet acknowledged: same content is delivered again.
+        self.assertTrue(first["data"]["checkpoint_staged"])
         again = asyncio.run(self.tools.read_channel("general"))
         self.assertFalse(again["data"]["duplicate"])
         self.tools.acknowledge_checkpoint("general", first["data"]["digest"])
@@ -85,17 +89,33 @@ class ForumToolsTests(unittest.TestCase):
         self.assertTrue(third["data"]["duplicate"])
         self.assertEqual(third["data"]["text"], "")
 
-    def test_checkpoint_acknowledge_is_monotonic_and_fails_closed(self):
+    def test_checkpoint_acknowledge_monotonic_and_fails_closed(self):
+        with self.assertRaises(RuntimeError):
+            self.tools.acknowledge_checkpoint("general", "nothing-staged")
         first = asyncio.run(self.tools.read_channel("general"))
-        digest = first["data"]["digest"]
+        older = first["data"]["digest"]
+        self.client.responses["read_channel"] = "# general\npeer-a: newer"
+        newer = asyncio.run(self.tools.read_channel("general"))
         with self.assertRaises(RuntimeError):
-            self.tools.acknowledge_checkpoint("general", "wrong-digest")
-        self.tools.acknowledge_checkpoint("general", digest)
+            self.tools.acknowledge_checkpoint("general", older)
+        self.tools.acknowledge_checkpoint("general", newer["data"]["digest"])
         with self.assertRaises(RuntimeError):
-            self.tools.acknowledge_checkpoint("general", digest)
-        self.tools._committed = {"general": 123}  # corrupted state
+            self.tools.acknowledge_checkpoint("general", newer["data"]["digest"])
+        self.tools._committed = {"general": 123}
         with self.assertRaises(RuntimeError):
             asyncio.run(self.tools.read_channel("general"))
+
+    def test_truncated_read_stages_no_checkpoint(self):
+        self.client.responses["read_channel"] = "\n".join(
+            f"peer: line {i}" for i in range(100)
+        )
+        result = asyncio.run(self.tools.read_channel("general", limit=1))
+        self.assertTrue(result["data"]["truncated"])
+        self.assertFalse(result["data"]["checkpoint_staged"])
+        with self.assertRaises(RuntimeError):
+            self.tools.acknowledge_checkpoint("general", result["data"]["digest"])
+        # limit is local only: never forwarded to the server contract
+        self.assertNotIn("limit", self.client.calls[-1][1])
 
     def test_limit_validation_is_strict(self):
         for bad in (True, 1.5, "10", 0, 51, None):
