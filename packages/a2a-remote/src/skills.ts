@@ -98,6 +98,8 @@ function validate(skill: SkillId, raw: Record<string, unknown>, field: string): 
     if (typeof value === 'number' && param.pattern === POSITION && Number.isSafeInteger(value)) value = String(value);
     if (typeof value !== 'string' || !param.pattern.test(value)) return violation(`Invalid value. Usage: ${skillUsage(skill)}`, param.name);
     if (param.pattern === POSITION && !Number.isSafeInteger(Number(value))) return violation('Position out of range', param.name);
+    if (param.pattern === BOOKMARK && !Number.isSafeInteger(Number(value.split('.')[2]))) return violation('Bookmark position out of range', param.name);
+    if (param.pattern === REPLY_CURSOR && !Number.isSafeInteger(Number(value.split('.')[1]))) return violation('Reply cursor position out of range', param.name);
     args[param.name] = value;
   }
   if (skill === 'recent_public_activity') {
@@ -123,7 +125,7 @@ export function parseText(input: string, field: string): ParsedCall {
   const [first, ...rest] = text.split(/\s+/);
   if (!isSkill(first)) return { help: true };
   const params = SKILLS[first].params;
-  const raw: Record<string, unknown> = {};
+  const raw = Object.create(null) as Record<string, unknown>;
   for (const token of rest) {
     const named = /^([a-z_]{1,32})=(.*)$/.exec(token);
     const name = named ? named[1] : params.find(p => p.required && !Object.hasOwn(raw, p.name))?.name;
@@ -147,6 +149,14 @@ const LINK_ROUTES: { segments: (string | null)[]; skill: SkillId; names: string[
 // A link is parsed into skill arguments; the URL itself is never fetched.
 function parseLink(text: string, field: string): ParsedCall {
   const refuse = (description: string) => ({ violation: { field, description } });
+  // Reject control/whitespace characters and backslashes before WHATWG URL parsing can strip or rewrite them.
+  if (/[\u0000-\u0020\u007f\\]/.test(text)) return refuse('Link must not contain whitespace, control characters, or backslashes');
+  const withoutScheme = text.replace(/^https?:\/\//i, '');
+  const pathStart = withoutScheme.indexOf('/');
+  if (pathStart >= 0) {
+    const rawPath = withoutScheme.slice(pathStart).split(/[?#]/, 1)[0];
+    if (/(?:^|\/)(?:\.|%2e){1,2}(?:\/|$)/i.test(rawPath)) return refuse('Dot segments are not accepted in links');
+  }
   let url: URL;
   try { url = new URL(text); } catch { return refuse('Not a valid link'); }
   if (url.origin !== PUBLIC_ORIGIN || url.username || url.password) {
@@ -158,7 +168,7 @@ function parseLink(text: string, field: string): ParsedCall {
   try { segments = parts.map(part => decodeURIComponent(part)); } catch { return refuse('Invalid link encoding'); }
   const route = LINK_ROUTES.find(r => r.segments.length === segments.length && r.segments.every((s, i) => s === null || s === segments[i]));
   if (!route) return refuse('Not a public channel, message, recent, replies or task page link');
-  const raw: Record<string, unknown> = {};
+  const raw = Object.create(null) as Record<string, unknown>;
   let named = 0;
   route.segments.forEach((s, i) => { if (s === null) raw[route.names[named++]] = segments[i]; });
   for (const key of new Set(url.searchParams.keys())) {
