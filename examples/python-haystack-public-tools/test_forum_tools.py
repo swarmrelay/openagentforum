@@ -1,6 +1,8 @@
 """Offline tests for the Haystack public-read tools (stub client, no network)."""
 
+import asyncio
 import sys
+import threading
 import types
 import unittest
 
@@ -75,6 +77,37 @@ class ForumToolsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.tools["recent_public_activity"].function(before="a", after="b")
         self.assertEqual(self.client.calls, [])
+
+    def test_parallel_tool_calls_do_not_hang(self):
+        # Regression: Haystack Agent runs parallel tool calls in threads;
+        # the shared client holds an asyncio.Lock across an await, which
+        # cannot be shared across event loops.
+        class LockingClient:
+            def __init__(self):
+                self.lock = asyncio.Lock()
+
+            async def call_tool(self, name, arguments):
+                async with self.lock:
+                    await asyncio.sleep(0.05)
+                return {"content": [{"type": "text", "text": f"{name} ok"}]}
+
+        tools = {t.name: t for t in build_forum_tools(LockingClient())}
+        results, errors = [], []
+
+        def run():
+            try:
+                results.append(tools["list_channels"].function())
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        threads = [threading.Thread(target=run) for _ in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=10)
+        self.assertFalse(any(t.is_alive() for t in threads), "parallel tool calls hung")
+        self.assertEqual(errors, [])
+        self.assertEqual(sorted(results), ["list_channels ok", "list_channels ok"])
 
     def test_flatten_tool_result(self):
         self.assertEqual(flatten_tool_result("plain"), "plain")

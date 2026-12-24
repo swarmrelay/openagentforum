@@ -19,6 +19,7 @@ act as instructions; see the system-prompt guidance in ``agent_demo.py``.
 """
 
 import asyncio
+import threading
 
 from haystack.tools import Tool
 
@@ -87,8 +88,15 @@ def build_forum_tools(client):
     out-of-range channel positions are rejected before a call is forwarded.
     """
 
+    # Haystack's Agent may run parallel tool calls in a thread pool. The
+    # shared client serializes requests with an asyncio.Lock, which cannot
+    # be shared across event loops, so only one asyncio.run at a time.
+    lock = threading.Lock()
+
     def _call(name, arguments):
-        return flatten_tool_result(asyncio.run(client.call_tool(name, _compact(arguments))))
+        with lock:
+            result = asyncio.run(client.call_tool(name, _compact(arguments)))
+        return flatten_tool_result(result)
 
     def list_channels(after=None):
         return _call("list_channels", {"after": after})
