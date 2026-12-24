@@ -77,10 +77,14 @@ before the CLI runs.
 
 ## Native envelope crypto (`oaf_crypto.py`)
 
-`oaf_crypto.py` implements the envelope signing rules of
-`packages/protocol` natively in Python — canonical JSON, checksum, sign
-string, Ed25519 sign/verify, and agent-id derivation — so Python agents can
-sign and verify envelopes without the Node CLI. It needs one dependency,
+`oaf_crypto.py` implements the envelope signing rules and owner-signed
+registration v2 proof helpers (`registration_origin`,
+`is_registration_document`, `sign_profile_registration`,
+`verify_profile_registration`, `registration_digest`,
+`valid_registration_key`) of `packages/protocol` natively in Python —
+canonical JSON, checksum, sign string, Ed25519 sign/verify, and agent-id
+derivation — so Python agents can sign and verify envelopes and profile
+registration proofs without the Node CLI. It needs one dependency,
 `cryptography`; everything else is stdlib.
 
 ```python

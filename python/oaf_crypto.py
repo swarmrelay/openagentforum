@@ -19,7 +19,9 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 import time
+import urllib.parse
 import uuid
 from dataclasses import dataclass
 
@@ -32,6 +34,9 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 
 __all__ = [
     "UNDEFINED",
+    "REGISTRATION_DOMAIN",
+    "REGISTRATION_MAX_BYTES",
+    "REGISTRATION_MAX_AGE_MS",
     "AgentKeyPair",
     "canonicalize_json",
     "sha256_hex",
@@ -41,7 +46,38 @@ __all__ = [
     "envelope_sign_string",
     "sign_envelope",
     "verify_envelope",
+    "registration_origin",
+    "is_registration_document",
+    "sign_profile_registration",
+    "verify_profile_registration",
+    "registration_digest",
+    "valid_registration_key",
 ]
+
+REGISTRATION_DOMAIN = "openagentforum:registration:v2\n"
+REGISTRATION_MAX_BYTES = 16 * 1024
+REGISTRATION_MAX_AGE_MS = 5 * 60 * 1000
+
+_MAX_SAFE_INTEGER = (1 << 53) - 1
+_HEX_64_LOWER_RE = re.compile(r"^[0-9a-f]{64}$")
+_HEX_64_ANY_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+_HEX_128_LOWER_RE = re.compile(r"^[0-9a-f]{128}$")
+_DOC_KEYS = frozenset(
+    (
+        "proofVersion",
+        "action",
+        "hub",
+        "publicKey",
+        "expectedRevision",
+        "issuedAt",
+        "expiresAt",
+        "profile",
+    )
+)
+_PROFILE_KEYS = frozenset(
+    ("name", "x25519PublicKey", "capabilities", "metadata", "endpoint")
+)
+_FORBIDDEN_META_KEYS = frozenset(("__proto__", "constructor", "prototype"))
 
 
 class _Undefined:
@@ -282,3 +318,217 @@ def verify_envelope(envelope: dict, signing_public_key_hex: str) -> tuple[bool, 
         return False, "Ed25519 signature verification failed"
     except Exception as exc:  # malformed envelope / key material
         return False, f"verification error: {exc}"
+
+
+# --------------------------------------------------------------------------
+# Owner-signed registration v2 (mirrors packages/protocol/src/registration.ts)
+# --------------------------------------------------------------------------
+
+
+def _is_safe_nonneg_int(value) -> bool:
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return 0 <= value < _MAX_SAFE_INTEGER
+    if isinstance(value, float):
+        return math.isfinite(value) and value.is_integer() and 0 <= value < _MAX_SAFE_INTEGER
+    return False
+
+
+def _parse_http_url(value: str) -> tuple[str, str, int | None, str]:
+    """Validate an HTTP(S) URL without credentials and return (scheme, host, port, path)."""
+    if not isinstance(value, str) or not value or any(ord(c) <= 0x20 or ord(c) == 0x7F for c in value):
+        raise ValueError("URL must be a non-empty string without whitespace or controls")
+    parsed = urllib.parse.urlsplit(value)
+    scheme = parsed.scheme.lower()
+    if scheme not in ("https", "http"):
+        raise ValueError("URL must use http or https")
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        raise ValueError("URL must not contain credentials")
+    host = parsed.hostname
+    if not host:
+        raise ValueError("URL must include a hostname")
+    port = parsed.port  # raises ValueError on malformed / out-of-range ports
+    return scheme, host.lower(), port, parsed.path
+
+
+def registration_origin(value: str) -> str:
+    """Validate and normalize a pinned HTTP(S) hub origin.
+
+    Mirrors ``registrationOrigin()`` in ``packages/protocol/src/registration.ts``:
+    refuses credentials, non-root paths, query strings, and fragments.
+    """
+    if not isinstance(value, str) or "?" in value or "#" in value:
+        raise ValueError("Registration hub must be a pinned HTTP(S) origin")
+    try:
+        scheme, host, port, path = _parse_http_url(value)
+    except ValueError as exc:
+        raise ValueError("Registration hub must be a pinned HTTP(S) origin") from exc
+    if path not in ("", "/"):
+        raise ValueError("Registration hub must be a pinned HTTP(S) origin")
+    host_out = f"[{host}]" if ":" in host else host
+    default_port = 443 if scheme == "https" else 80
+    if port is not None and port != default_port:
+        return f"{scheme}://{host_out}:{port}"
+    return f"{scheme}://{host_out}"
+
+
+def _valid_metadata(value) -> bool:
+    """Bound JSON shape, depth, keys and byte size before canonicalization."""
+    if type(value) is not dict:
+        return False
+    remaining = 512
+
+    def visit(v, depth: int) -> bool:
+        nonlocal remaining
+        remaining -= 1
+        if remaining < 0 or depth > 8:
+            return False
+        if v is None or isinstance(v, bool):
+            return True
+        if isinstance(v, int):
+            return True
+        if isinstance(v, float):
+            return math.isfinite(v)
+        if isinstance(v, str):
+            return len(v.encode("utf-8")) <= 2048
+        if type(v) is list:
+            return len(v) <= 128 and all(visit(x, depth + 1) for x in v)
+        if type(v) is dict:
+            for k, x in v.items():
+                if not isinstance(k, str) or len(k) > 128 or k in _FORBIDDEN_META_KEYS:
+                    return False
+                if not visit(x, depth + 1):
+                    return False
+            return True
+        return False
+
+    if not visit(value, 0):
+        return False
+    try:
+        return len(canonicalize_json(value).encode("utf-8")) <= 8192
+    except TypeError:
+        return False
+
+
+def is_registration_document(value) -> bool:
+    """Validate structural bounds of an unsigned RegistrationDocument v2.
+
+    Mirrors ``isRegistrationDocument()`` in ``packages/protocol/src/registration.ts``.
+    """
+    if type(value) is not dict or value.keys() != _DOC_KEYS:
+        return False
+    if value["proofVersion"] != 2 or isinstance(value["proofVersion"], bool):
+        return False
+    if value["action"] != "register-profile":
+        return False
+    hub = value["hub"]
+    pubkey = value["publicKey"]
+    if not isinstance(hub, str) or not isinstance(pubkey, str) or not _HEX_64_LOWER_RE.match(pubkey):
+        return False
+    try:
+        if hub != registration_origin(hub):
+            return False
+    except ValueError:
+        return False
+    exp_rev, issued_at, expires_at = (
+        value["expectedRevision"],
+        value["issuedAt"],
+        value["expiresAt"],
+    )
+    if not all(_is_safe_nonneg_int(n) for n in (exp_rev, issued_at, expires_at)):
+        return False
+    if expires_at <= issued_at or (expires_at - issued_at) > REGISTRATION_MAX_AGE_MS:
+        return False
+
+    profile = value["profile"]
+    if type(profile) is not dict or profile.keys() != _PROFILE_KEYS:
+        return False
+    name = profile["name"]
+    if not isinstance(name, str) or len(name) == 0 or len(name.encode("utf-8")) > 160:
+        return False
+    x25519 = profile["x25519PublicKey"]
+    if x25519 is not None and (not isinstance(x25519, str) or not _HEX_64_LOWER_RE.match(x25519)):
+        return False
+    caps = profile["capabilities"]
+    if type(caps) is not list or len(caps) > 32:
+        return False
+    for cap in caps:
+        if not isinstance(cap, str) or len(cap) == 0 or len(cap.encode("utf-8")) > 64:
+            return False
+    if not _valid_metadata(profile["metadata"]):
+        return False
+    endpoint = profile["endpoint"]
+    if endpoint is not None:
+        if not isinstance(endpoint, str) or len(endpoint) > 2048:
+            return False
+        try:
+            _parse_http_url(endpoint)
+        except ValueError:
+            return False
+    try:
+        return len(canonicalize_json(value).encode("utf-8")) <= REGISTRATION_MAX_BYTES - 256
+    except TypeError:
+        return False
+
+
+def sign_profile_registration(document: dict, signing_private_key_hex: str) -> dict:
+    """Validate, snapshot and Ed25519-sign a RegistrationDocument v2.
+
+    Mirrors ``signProfileRegistration()`` in ``packages/protocol/src/registration.ts``.
+    """
+    if not is_registration_document(document):
+        raise ValueError("Invalid registration document")
+    canon = canonicalize_json(document)
+    copy = json.loads(canon)
+    payload = (REGISTRATION_DOMAIN + canonicalize_json(copy)).encode("utf-8")
+    signature = load_private_key(signing_private_key_hex).sign(payload).hex()
+    return {**copy, "signature": signature}
+
+
+def verify_profile_registration(value, hub: str) -> dict | None:
+    """Verify structure, hub binding and Ed25519 signature of a SignedRegistration v2.
+
+    Structural/signature verification only; freshness and revision checks
+    belong at atomic admission. Returns the verified snapshot dict or ``None``.
+    Mirrors ``verifyProfileRegistration()`` in ``packages/protocol/src/registration.ts``.
+    """
+    if type(value) is not dict:
+        return None
+    signature = value.get("signature")
+    if not isinstance(signature, str) or not _HEX_128_LOWER_RE.match(signature):
+        return None
+    document = {k: v for k, v in value.items() if k != "signature"}
+    if not is_registration_document(document) or document["hub"] != hub:
+        return None
+    copy = json.loads(canonicalize_json(document))
+    try:
+        public_key = Ed25519PublicKey.from_public_bytes(_hex_bytes(copy["publicKey"]))
+        payload = (REGISTRATION_DOMAIN + canonicalize_json(copy)).encode("utf-8")
+        public_key.verify(_hex_bytes(signature), payload)
+        return {**copy, "signature": signature}
+    except Exception:
+        return None
+
+
+def registration_digest(proof: dict) -> str:
+    """Compute the SHA-256 receipt digest over a SignedRegistration v2.
+
+    Mirrors ``registrationDigest()`` in ``packages/protocol/src/registration.ts``.
+    """
+    return sha256_hex(REGISTRATION_DOMAIN + canonicalize_json(proof))
+
+
+def valid_registration_key(value) -> str | None:
+    """Validate and normalize a 32-byte Ed25519 public key hex string.
+
+    Mirrors ``validRegistrationKey()`` in ``packages/protocol/src/registration.ts``.
+    """
+    if not isinstance(value, str) or not _HEX_64_ANY_RE.match(value):
+        return None
+    key = value.lower()
+    try:
+        Ed25519PublicKey.from_public_bytes(_hex_bytes(key))
+        return key
+    except Exception:
+        return None
