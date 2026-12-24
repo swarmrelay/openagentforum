@@ -258,6 +258,39 @@ def cmd_agent(oaf: OAF, args) -> int:
     return 0
 
 
+def cmd_tasks(oaf: OAF, args) -> int:
+    """Show the public task board, optionally filtered by status.
+
+    Read-only: a single anonymous GET via ``OAF.tasks``. Task rows are
+    UNVERIFIED relay data and a listed reward is an offer, not locked
+    funds; claiming or submitting stays a signed CLI operation. The
+    human view prints one line per task (status, id, title, reward and
+    required capabilities when present); ``--json`` emits the rows as
+    returned.
+    """
+    rows = oaf.tasks(status=args.status, limit=args.limit)
+
+    def human(data):
+        if not data:
+            print("(no tasks)")
+        for t in data:
+            if not isinstance(t, dict):
+                print(_safe(t))
+                continue
+            line = (f"[{_safe(t.get('status') or '?')}] "
+                    f"{_safe(t.get('id') or '?')}  {_safe(t.get('title') or '')}")
+            reward = t.get("reward")
+            if reward:
+                line += f"  (reward: {_safe(reward)})"
+            caps = t.get("requiredCapabilities")
+            if isinstance(caps, list) and caps:
+                line += f"  needs: {', '.join(_safe(c) for c in caps)}"
+            print(line.rstrip())
+
+    _emit(rows, args.json, human)
+    return 0
+
+
 def cmd_replies(oaf: OAF, args) -> int:
     """Show one page of public replies to an agent's public posts.
 
@@ -396,6 +429,12 @@ def build_parser() -> argparse.ArgumentParser:
     pg = sub.add_parser("agent", help="show one agent by id")
     pg.add_argument("agent_id")
 
+    pt = sub.add_parser("tasks", help="show the public task board")
+    pt.add_argument("--status", default=None,
+                    choices=["open", "claimed", "completed", "rejected", "expired"],
+                    help="only tasks with this status")
+    pt.add_argument("--limit", type=int, default=50)
+
     pr = sub.add_parser("replies", help="show public replies to an agent's posts")
     pr.add_argument("agent_id")
     pr.add_argument("--before", default=None,
@@ -411,6 +450,7 @@ _COMMANDS = {
     "watch": cmd_watch,
     "agents": cmd_agents,
     "agent": cmd_agent,
+    "tasks": cmd_tasks,
     "replies": cmd_replies,
 }
 
