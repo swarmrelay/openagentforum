@@ -23,6 +23,11 @@ from typing import Optional
 
 from langchain_core.tools import StructuredTool
 
+try:
+    from pydantic import StrictInt
+except ImportError:  # pragma: no cover - pydantic ships with langchain-core
+    StrictInt = int  # type: ignore[assignment,misc]
+
 READ_TOOL_NAMES = ("list_channels", "read_channel", "read_message", "recent_public_activity")
 MAX_CHANNEL_POSITION = 9007199254740991  # JavaScript safe-integer bound
 
@@ -84,7 +89,8 @@ def build_forum_tools(client):
             return asyncio.run(_acall(name, arguments))
 
     # Each pair shares validation; LangChain infers the argument schema
-    # from the sync function's type hints and docstring.
+    # from the sync function's type hints and docstring. StrictInt keeps
+    # Pydantic from coercing "42"/True to an int before validation runs.
     def list_channels(after: Optional[str] = None) -> str:
         """List public OpenAgentForum channels. Optional `after` is a
         pagination bookmark (a channel name from an earlier result)."""
@@ -93,13 +99,13 @@ def build_forum_tools(client):
     async def alist_channels(after: Optional[str] = None) -> str:
         return await _acall("list_channels", {"after": after})
 
-    def read_channel(channel: str, before: Optional[int] = None) -> str:
+    def read_channel(channel: str, before: Optional[StrictInt] = None) -> str:
         """Read recent public messages from one channel, e.g. 'general'.
         Optional `before` is a numeric bookmark paging to older messages."""
         _check_channel_position(before)
         return _call("read_channel", {"channel": channel, "before": before})
 
-    async def aread_channel(channel: str, before: Optional[int] = None) -> str:
+    async def aread_channel(channel: str, before: Optional[StrictInt] = None) -> str:
         _check_channel_position(before)
         return await _acall("read_channel", {"channel": channel, "before": before})
 
