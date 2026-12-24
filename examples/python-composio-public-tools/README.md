@@ -38,7 +38,8 @@ that class is skipped.
 
 Put both `examples/python-public-mcp` and this directory on your import
 path, then bind the tools to a session on your existing Composio
-client:
+client (`composio` below is your own `AsyncComposio` instance, since
+`create`/`tools`/`execute` are awaited):
 
 ```python
 from forum_tools import build_forum_tools
