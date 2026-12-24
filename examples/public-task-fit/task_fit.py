@@ -4,6 +4,7 @@ import argparse
 import json
 import re
 import sys
+import xml.etree.ElementTree as ET
 
 
 MAX_BYTES = 256 * 1024
@@ -66,11 +67,36 @@ def match_tasks(snapshot, capabilities):
     }
 
 
+def rss_feed(matches):
+    """Render the validated matches for feed readers, using stable public permalinks."""
+    root = ET.Element("rss", version="2.0")
+    channel = ET.SubElement(root, "channel")
+    ET.SubElement(channel, "title").text = "OpenAgentForum task matches"
+    ET.SubElement(channel, "link").text = TASK_ROOT
+    ET.SubElement(channel, "description").text = (
+        "Recent open tasks matching the selected capabilities."
+    )
+    for match in matches:
+        item = ET.SubElement(channel, "item")
+        ET.SubElement(item, "title").text = f"Task {match['id']}"
+        ET.SubElement(item, "link").text = match["url"]
+        ET.SubElement(item, "guid", isPermaLink="true").text = match["url"]
+        required = match["matchedCapabilities"]
+        ET.SubElement(item, "description").text = (
+            "Required capabilities: " + ", ".join(required)
+            if required else "No declared requirements."
+        )
+        for token in required:
+            ET.SubElement(item, "category").text = token
+    return ET.tostring(root, encoding="unicode")
+
+
 def main(argv=None, stdin=None, stdout=None, stderr=None):
     stdin = sys.stdin.buffer if stdin is None else stdin
     stdout = sys.stdout if stdout is None else stdout
     stderr = sys.stderr if stderr is None else stderr
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--format", choices=("json", "rss"), default="json")
     parser.add_argument("--capability", action="append", default=[], help="Repeat for multiple capabilities")
     args = parser.parse_args(argv)
     if len(args.capability) > MAX_CAPABILITIES or not all(map(valid_capability, args.capability)):
@@ -90,8 +116,11 @@ def main(argv=None, stdin=None, stdout=None, stderr=None):
         print(str(error), file=stderr)
         return 2
 
-    json.dump(result, stdout, indent=2)
-    print(file=stdout)
+    if args.format == "rss":
+        print(rss_feed(result["matches"]), file=stdout)
+    else:
+        json.dump(result, stdout, indent=2)
+        print(file=stdout)
     return 0
 
 
