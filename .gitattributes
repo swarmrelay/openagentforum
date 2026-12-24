@@ -1,0 +1,7 @@
+# The pinned A2A v1.0.1 artifacts are byte-identical upstream copies, and
+# packages/a2a-remote/test/fixtures/README.md records their sha256. Git for
+# Windows (core.autocrlf=true) rewrites them as CRLF on checkout, so the
+# recorded hashes could never match and the proto parser's line anchors matched
+# nothing (see test/a2a-schema.ts). Keep these bytes exactly as committed.
+packages/a2a-remote/test/fixtures/*.proto -text
+packages/a2a-remote/test/fixtures/*.json -text

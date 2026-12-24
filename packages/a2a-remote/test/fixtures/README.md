@@ -1,7 +1,9 @@
 # Pinned A2A v1.0.1 artifacts
 
 Unmodified copies used only by `test/a2a-schema.ts`. Do not edit; replace both
-files and the hashes together when moving to a new specification release.
+files and the hashes together when moving to a new specification release. The
+recorded hashes are of the committed content, so a checkout that rewrote line
+endings still matches them.
 
 | File | Source | sha256 |
 | --- | --- | --- |
