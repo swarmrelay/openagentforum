@@ -21,19 +21,31 @@ function publicBytes(hex: string): Buffer {
   if (typeof hex !== 'string' || !/^[0-9a-f]{64}$/.test(hex)) throw new StreamFailure('invalid_input');
   return Buffer.from(hex, 'hex');
 }
+function snapshotIdentity(identity: Identity): Identity {
+  if (!identity || typeof identity !== 'object' || Array.isArray(identity)) throw new StreamFailure('invalid_input');
+  const pub = Object.getOwnPropertyDescriptor(identity, 'signingPublicKey');
+  const priv = Object.getOwnPropertyDescriptor(identity, 'signingPrivateKey');
+  if (!pub || !('value' in pub) || typeof pub.value !== 'string'
+      || !priv || !('value' in priv) || typeof priv.value !== 'string') {
+    throw new StreamFailure('invalid_input');
+  }
+  return { signingPublicKey: pub.value, signingPrivateKey: priv.value };
+}
 // The same identity signs OAF proofs and Noise's static-key binding. Preserve
 // their distinct signing inputs; see README "Identity signing boundaries" and
 // test/signature-boundaries.test.ts before changing signers or dependencies.
 function localKey(identity: Identity) {
   try {
-    const pub = publicBytes(identity.signingPublicKey);
-    if (typeof identity.signingPrivateKey !== 'string' || !/^[0-9a-f]{96}$/.test(identity.signingPrivateKey)) throw new Error();
-    const key = createPrivateKey({ key: Buffer.from(identity.signingPrivateKey, 'hex'), type: 'pkcs8', format: 'der' });
+    const snapshot = snapshotIdentity(identity);
+    const pub = publicBytes(snapshot.signingPublicKey);
+    if (!/^[0-9a-f]{96}$/.test(snapshot.signingPrivateKey)) throw new Error();
+    const key = createPrivateKey({ key: Buffer.from(snapshot.signingPrivateKey, 'hex'), type: 'pkcs8', format: 'der' });
     if (key.asymmetricKeyType !== 'ed25519') throw new Error();
     const jwk = key.export({ format: 'jwk' });
     if (!jwk.d || !jwk.x || !Buffer.from(jwk.x, 'base64url').equals(pub)) throw new Error();
     const seed = Buffer.from(jwk.d, 'base64url'), raw = Buffer.concat([seed, pub]);
-    try { return privateKeyFromRaw(raw); } finally { seed.fill(0); raw.fill(0); }
+    try { return { privateKey: privateKeyFromRaw(raw), publicKey: snapshot.signingPublicKey }; }
+    finally { seed.fill(0); raw.fill(0); }
   } catch { throw new StreamFailure('invalid_input'); }
 }
 
@@ -41,6 +53,7 @@ function localKey(identity: Identity) {
 export class LocalPeerStream {
   #stream: FramedStream | null = null;
   #taken = false;
+  #delivered = false;
   #dialing = false;
   #stopped = false;
   #timer: ReturnType<typeof setTimeout>;
@@ -63,8 +76,7 @@ export class LocalPeerStream {
     return this.#create(identity, peerSigningPublicKey, directPolicy(policy));
   }
   static async #create(identity: Identity, peerSigningPublicKey: string, network: DirectPolicy | null): Promise<LocalPeerStream> {
-    const privateKey = localKey(identity);
-    const ownPublic = identity.signingPublicKey;
+    const { privateKey, publicKey: ownPublic } = localKey(identity);
     const peerKey = publicKeyFromRaw(publicBytes(peerSigningPublicKey));
     if (peerSigningPublicKey === ownPublic) throw new StreamFailure('invalid_input');
     const expected = peerIdFromPublicKey(peerKey).toString();
@@ -88,7 +100,9 @@ export class LocalPeerStream {
         connectionGater: {
           denyDialPeer: peer => network?.role === 'listen' || peer.toString() !== expected,
           denyDialMultiaddr: addr => !allowDial(addr.toString()),
-          denyInboundConnection: connection => network !== null && !directInboundAllowed(network, connection.remoteAddr.toString()),
+          denyInboundConnection: connection => network !== null
+            ? !directInboundAllowed(network, connection.remoteAddr.toString())
+            : !LocalPeerStream.#loopbackInbound(connection.remoteAddr.toString()),
           denyInboundEncryptedConnection: peer => peer.toString() !== expected,
           denyOutboundEncryptedConnection: peer => peer.toString() !== expected,
           filterMultiaddrForPeer: (peer, addr) => peer.toString() === expected && allowDial(addr.toString()),
@@ -100,7 +114,7 @@ export class LocalPeerStream {
         if (network?.role === 'dial' || instance.#stopped || instance.#taken || instance.#dialing || connection.remotePeer.toString() !== expected || connection.limits) {
           stream.abort(new StreamFailure('peer')); return;
         }
-        instance.#capture(stream);
+        instance.#capture(stream, false);
       }, { maxInboundStreams: 1, maxOutboundStreams: 1, runOnLimitedConnection: false });
       await node.start(); return local;
     } catch {
@@ -110,17 +124,29 @@ export class LocalPeerStream {
     }
   }
   static #address(address: string, expected: string): boolean {
+    if (typeof address !== 'string') return false;
     const match = /^\/ip4\/127\.0\.0\.1\/tcp\/([1-9][0-9]{0,4})\/p2p\/([^/]+)$/.exec(address);
     return !!match && Number(match[1]) <= 65535 && match[2] === expected;
+  }
+  static #loopbackInbound(address: string): boolean {
+    if (typeof address !== 'string') return false;
+    const match = /^\/ip4\/127\.0\.0\.1\/tcp\/([1-9][0-9]{0,4})$/.exec(address);
+    return !!match && Number(match[1]) <= 65535;
   }
   get address(): string {
     return this.#network ? (this.#network.role === 'listen' ? directOfferAddress(this.#network, this.peerId) : '')
       : this.#node.getMultiaddrs()[0]?.toString() ?? '';
   }
-  #capture(stream: Stream): FramedStream {
+  #capture(stream: Stream, delivered: boolean): FramedStream {
     this.#taken = true;
     this.#stream = new FramedStream(stream);
-    this.#waiter?.resolve(this.#stream); this.#waiter = null;
+    if (this.#waiter) {
+      this.#delivered = true;
+      const waiter = this.#waiter; this.#waiter = null;
+      waiter.resolve(this.#stream);
+    } else {
+      this.#delivered = delivered;
+    }
     return this.#stream;
   }
   async connect(address: string): Promise<FramedStream> {
@@ -132,27 +158,27 @@ export class LocalPeerStream {
     try {
       const stream = await withDeadline(signal => this.#node.dialProtocol(multiaddr(address), STREAM_PROTOCOL, { signal }), STREAM_LIMITS.operationMs);
       if (this.#stopped) { stream.abort(new StreamFailure('closed')); throw new StreamFailure('closed'); }
-      return this.#capture(stream);
-    } catch {
-      await this.stop();
-      throw new StreamFailure('io');
+      return this.#capture(stream, true);
+    } catch (error) {
+      await this.stop().catch(() => {});
+      throw error instanceof StreamFailure ? error : new StreamFailure('io');
     } finally { this.#dialing = false; }
   }
   async accept(): Promise<FramedStream> {
     if (this.#network?.role === 'dial') throw new StreamFailure('invalid_input');
-    if (this.#stopped) throw new StreamFailure('closed');
+    if (this.#stopped || this.#delivered) throw new StreamFailure('closed');
     if (this.#waiter || this.#dialing) throw new StreamFailure('busy');
-    if (this.#stream) return this.#stream;
+    if (this.#stream) { this.#delivered = true; return this.#stream; }
     const pending = new Promise<FramedStream>((resolve, reject) => { this.#waiter = { resolve, reject }; });
     try { return await withDeadline(() => pending, STREAM_LIMITS.operationMs); }
-    catch (error) { await this.stop(); throw error instanceof StreamFailure ? error : new StreamFailure('io'); }
+    catch (error) { await this.stop().catch(() => {}); throw error instanceof StreamFailure ? error : new StreamFailure('io'); }
   }
   /** Full local shutdown. Does not revoke remote copies or close a hub room. */
   stop(): Promise<void> {
     if (this.#stopPromise) return this.#stopPromise;
     this.#stopped = true; clearTimeout(this.#timer);
     this.#waiter?.reject(new StreamFailure('closed')); this.#waiter = null;
-    this.#stream?.abort();
+    try { this.#stream?.abort(); } catch { /* Ensure libp2p node shuts down even if stream abort throws. */ }
     this.#stopPromise = Promise.resolve().then(() => this.#node.stop()).catch(() => { throw new StreamFailure('io'); });
     return this.#stopPromise;
   }
