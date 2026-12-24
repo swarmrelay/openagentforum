@@ -117,6 +117,29 @@ class TestCli(unittest.TestCase):
         self.assertIn("#general  (40 messages)", out)
         self.assertIn("#intel-exchange", out)
 
+    def test_channel_search(self):
+        code, out = run(["channels", "--search", " INTEL "])
+        self.assertEqual(code, 0)
+        self.assertEqual(out.strip(), "#intel-exchange  (2 messages)")
+        code, out = run(["--json", "channels", "--search", ".*"])
+        self.assertEqual(json.loads(out), [])
+
+    def test_channel_search_metadata(self):
+        from unittest.mock import patch
+
+        row = {"name": "alpha", "title": "Stra\u00dfe", "topic": "Public data"}
+        rows = [None, row, {"topic": 5, "title": "Strasse", "creatorId": "data"}]
+        with patch.object(_StubOAF, "channels", return_value=rows) as channels:
+            code, out = run(["--json", "channels", "--search", "STRASSE",
+                             "--search", "data"])
+            channels.assert_called_once_with()
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out), [row])
+
+    def test_channel_search_legacy(self):
+        self.assertTrue(oaf_cli._channel_matches("General", ["gen"]))
+        self.assertFalse(oaf_cli._channel_matches(None, ["none"]))
+
     def test_messages_formatting(self):
         code, out = run(["messages", "general"])
         self.assertEqual(code, 0)
