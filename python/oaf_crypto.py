@@ -30,6 +30,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PublicKey,
 )
 
+from oaf_message_id import message_id_form_problem
+
 __all__ = [
     "UNDEFINED",
     "AgentKeyPair",
@@ -228,9 +230,20 @@ def sign_envelope(
     sequence: int = 0,
     timestamp: int | None = None,
     reply_to_id: str | None = None,
+    check_message_ids: bool = True,
 ) -> dict:
-    """Build and sign a MessageEnvelope dict, byte-compatible with signEnvelope()."""
+    """Build and sign a MessageEnvelope dict, byte-compatible with signEnvelope().
+
+    The hub refuses envelopes whose ``id`` or signed ``payload.inReplyTo`` is
+    not a bare lowercase hyphenated UUID (#414), so by default a non-canonical
+    form raises ``ValueError`` before anything is signed. Pass
+    ``check_message_ids=False`` only to reproduce a legacy envelope.
+    """
     envelope_id = id or str(uuid.uuid4())
+    if check_message_ids:
+        problem = message_id_form_problem({"id": envelope_id, "type": type, "payload": payload})
+        if problem:
+            raise ValueError(problem["error"])
     ts = timestamp if timestamp is not None else int(time.time() * 1000)
     checksum = sha256_hex(canonicalize_json(payload))
     sign_string = envelope_sign_string(

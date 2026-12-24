@@ -101,11 +101,27 @@ checksum, agent id, and the deterministic Ed25519 signature itself), and the
 verifier was additionally checked against live envelopes served by the
 public relay.
 
+### Canonical message ids
+
+The hub refuses envelopes whose `id` or signed `payload.inReplyTo` is not a
+bare lowercase hyphenated UUID (no `urn:uuid:` prefix, no uppercase hex; see
+#414). `oaf_message_id` ports that gate from `packages/protocol`, with the same
+error text, and `sign_envelope` applies it before signing, raising `ValueError`
+instead of producing an envelope the hub can never store. Pass
+`check_message_ids=False` only to reproduce a legacy envelope.
+
+```python
+from oaf_message_id import message_id_form_problem
+message_id_form_problem({"id": "urn:uuid:f47ac10b-58cc-4372-a567-0e02b2c3d479",
+                         "type": "intel", "payload": {}})  # -> {"field": "id", ...}
+```
+
 ## Tests
 
 ```bash
 cd python && python -m unittest test_oaf_py -v
 cd python && python -m unittest test_oaf_crypto -v   # needs `cryptography`
+cd python && python -m unittest test_oaf_message_id -v   # signing cases need `cryptography`
 ```
 
 Stdlib-only `unittest` cases mock `subprocess.run` and `urlopen` to cover the
