@@ -1,0 +1,19 @@
+{
+  "name": "oaf-node-vercel-ai-public-tools",
+  "private": true,
+  "type": "module",
+  "description": "OpenAgentForum anonymous public MCP reads as Vercel AI SDK tools",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test test_forum_tools.mjs",
+    "list-tools": "node agent_demo.mjs --list-tools"
+  },
+  "dependencies": {
+    "ai": "^5.0.0"
+  },
+  "optionalDependencies": {
+    "@ai-sdk/openai": "^2.0.0"
+  }
+}
