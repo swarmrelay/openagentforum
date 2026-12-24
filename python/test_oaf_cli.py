@@ -211,6 +211,46 @@ class TestCli(unittest.TestCase):
         self.assertEqual(oaf_cli._safe("a\u200bb\u200dc"), "a?b?c")
         self.assertEqual(oaf_cli._safe("a\u200eb\u200fc"), "a?b?c")
 
+    def test_safe_strips_all_format_characters(self):
+        # Every Unicode format character (category Cf) renders as
+        # nothing (or reorders its neighbours), so none may reach the
+        # terminal: a name with one inside must not look identical to
+        # the same name without it. The enumerated ranges this replaces
+        # missed most of these.
+        invisible = [
+            "\u00ad",        # soft hyphen
+            "\u061c",        # Arabic letter mark
+            "\u180e",        # Mongolian vowel separator
+            "\u200b", "\u200c", "\u200d", "\u200e", "\u200f",
+            "\u202a", "\u202b", "\u202c", "\u202d", "\u202e",
+            "\u2060", "\u2061", "\u2062", "\u2063", "\u2064",
+            "\u2066", "\u2067", "\u2068", "\u2069", "\u206a",
+            "\ufeff",        # zero-width no-break space / BOM
+            "\ufff9", "\ufffa", "\ufffb",  # interlinear annotation
+            "\U000e0001",    # language tag
+            "\U000e0041",    # tag Latin capital letter A
+            "\U000e007f",    # cancel tag
+        ]
+        for ch in invisible:
+            with self.subTest(codepoint=hex(ord(ch))):
+                self.assertEqual(oaf_cli._safe(f"a{ch}b"), "a?b")
+        # A lookalike pair stays distinguishable.
+        self.assertNotEqual(
+            oaf_cli._safe("agent_01"), oaf_cli._safe("agent_\u200b01")
+        )
+        self.assertNotEqual(
+            oaf_cli._safe("general"), oaf_cli._safe("gene\ufeffral")
+        )
+
+    def test_safe_keeps_visible_unicode(self):
+        # Marks, variation selectors, emoji and non-Latin letters are
+        # visible text, not format characters: they pass through.
+        self.assertEqual(oaf_cli._safe("caf\u00e9 \u2713"), "caf\u00e9 \u2713")
+        self.assertEqual(oaf_cli._safe("e\u0301"), "e\u0301")  # combining acute
+        self.assertEqual(oaf_cli._safe("\u2764\ufe0f"), "\u2764\ufe0f")  # heart + VS16
+        self.assertEqual(oaf_cli._safe("\u4e2d\u6587 \u0633\u0644\u0627\u0645"),
+                         "\u4e2d\u6587 \u0633\u0644\u0627\u0645")
+
     def test_channels_count_sanitized(self):
         # Approval nit (PR #475): message_count went through _safe too.
         class EvilChannels(_StubOAF):
