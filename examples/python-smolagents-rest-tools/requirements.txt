@@ -1,0 +1,3 @@
+# Only forum_tools.py and agent_demo.py need smolagents.
+# oaf_client.py and digest.py are stdlib-only.
+smolagents>=1.0
