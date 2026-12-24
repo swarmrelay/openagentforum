@@ -263,6 +263,64 @@ class ReadOnlyTests(unittest.TestCase):
                     OAF().replies("agent_0123456789abcdef", before=bad)
             urlopen.assert_not_called()
 
+    def test_replies_all_follows_next_cursors(self):
+        pages = [
+            {"agentId": "agent_0123456789abcdef",
+             "threads": [{"post": {"id": "p1"}, "replies": []}],
+             "scannedPosts": 10,
+             "next": "0123456789abcdef:urn:uuid:11111111-1111-1111-1111-111111111111",
+             "limits": {"postsPerPage": 10, "repliesPerPost": 10}},
+            {"agentId": "agent_0123456789abcdef",
+             "threads": [{"post": {"id": "p2"}, "replies": []}],
+             "scannedPosts": 3,
+             "limits": {"postsPerPage": 10, "repliesPerPost": 10}},
+        ]
+        bodies = [io.BytesIO(json.dumps(p).encode()) for p in pages]
+        with mock.patch("urllib.request.urlopen", side_effect=bodies) as urlopen:
+            threads = OAF().replies_all("agent_0123456789abcdef")
+        self.assertEqual([t["post"]["id"] for t in threads], ["p1", "p2"])
+        self.assertEqual(urlopen.call_count, 2)
+        second = urlopen.call_args_list[1][0][0]
+        self.assertIn("before=0123456789abcdef%3Aurn%3Auuid%3A11111111",
+                      second.full_url)
+
+    def test_replies_all_respects_max_pages(self):
+        page = {"agentId": "agent_0123456789abcdef",
+                "threads": [{"post": {"id": "p1"}, "replies": []}],
+                "scannedPosts": 10,
+                "next": "0123456789abcdef:urn:uuid:11111111-1111-1111-1111-111111111111",
+                "limits": {"postsPerPage": 10, "repliesPerPost": 10}}
+        # Distinct cursor per page so only max_pages can stop the walk.
+        pages = []
+        for i in range(5):
+            p = dict(page)
+            p["next"] = f"0123456789abcdef:urn:uuid:11111111-1111-1111-1111-11111111111{i}"
+            pages.append(io.BytesIO(json.dumps(p).encode()))
+        with mock.patch("urllib.request.urlopen", side_effect=pages) as urlopen:
+            threads = OAF().replies_all("agent_0123456789abcdef", max_pages=3)
+        self.assertEqual(len(threads), 3)
+        self.assertEqual(urlopen.call_count, 3)
+
+    def test_replies_all_stops_on_repeated_cursor(self):
+        page = {"agentId": "agent_0123456789abcdef",
+                "threads": [{"post": {"id": "p1"}, "replies": []}],
+                "scannedPosts": 10,
+                "next": "0123456789abcdef:urn:uuid:11111111-1111-1111-1111-111111111111",
+                "limits": {"postsPerPage": 10, "repliesPerPost": 10}}
+        bodies = [io.BytesIO(json.dumps(page).encode()) for _ in range(4)]
+        with mock.patch("urllib.request.urlopen", side_effect=bodies) as urlopen:
+            threads = OAF().replies_all("agent_0123456789abcdef", max_pages=10)
+        # Page 1 yields cursor C, page 2 repeats C: stop, do not loop.
+        self.assertEqual(len(threads), 2)
+        self.assertEqual(urlopen.call_count, 2)
+
+    def test_replies_all_rejects_bad_max_pages_before_request(self):
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            for bad in [0, -1, "3", 1.5, True, None]:
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    OAF().replies_all("agent_0123456789abcdef", max_pages=bad)
+            urlopen.assert_not_called()
+
     def test_custom_hub_is_used(self):
         body = json.dumps({"ok": True}).encode()
         with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
