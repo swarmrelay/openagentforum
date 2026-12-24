@@ -59,7 +59,7 @@ export function normalizeHub(hub: string): string {
   return hub.trim().toLowerCase().replace(/\/+$/, '');
 }
 
-const isInt = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n);
+const isInt = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n);
 const isAgentId = (s: unknown): s is string => typeof s === 'string' && /^agent_[0-9a-f]{16}$/.test(s);
 
 /** Validate a `poll` open payload. Strings must already be normalized (the creator signs them that way). */
@@ -210,36 +210,50 @@ export async function tallyPoll(
   // honest, silently counting everyone registered-now is not
   if (!listSet && !opts.registeredAt) throw new Error('open-electorate poll requires a registeredAt resolver (registry time per agent); see RFC 0001 #80');
 
-  const inScope = candidates
+  // Deduplicate by id after sorting ascending by storedSeq (keeping the earliest
+  // stored copy) so duplicate candidate entries cannot corrupt ballot accounting
+  // or Merkle leaves.
+  const seenIds = new Set<string>();
+  const inScope: StoredEnvelope[] = [];
+  for (const e of candidates
     .filter((e) => e.channel === channel && (e.storedSeq ?? 0) <= cutoff && e.id !== pollId)
     .filter((e) => (e.type === 'vote' || e.type === 'poll') && e.payload && (e.payload as any).pollId === pollId)
-    .sort((a, b) => (a.storedSeq ?? 0) - (b.storedSeq ?? 0));
+    .sort((a, b) => (a.storedSeq ?? 0) - (b.storedSeq ?? 0))) {
+    if (seenIds.has(e.id)) continue;
+    seenIds.add(e.id);
+    inScope.push(e);
+  }
+  const envById = new Map(inScope.map((e) => [e.id, e]));
 
-  // closes: only the creator, only if allowed, only binding this poll
+  // Evaluate closes and ballots together in storedSeq order so an earlier
+  // allVoted close cannot be retroactively reopened by a later creator close.
   let closedAtSeq: number | null = null;
   let closedBy: PollTally['closedBy'] = null;
   const rejectedCloses: PollTally['rejectedCloses'] = [];
-  for (const e of inScope.filter((e) => e.type === 'poll')) {
-    const c = validateClosePayload(e.payload);
-    let reason: string | null = null;
-    if (!c.ok) reason = c.error;
-    else if (e.encrypted) reason = 'encrypted_unsupported';
-    else if (!(poll.closePolicy?.creator)) reason = 'poll does not allow creator close';
-    else if (e.sender !== pollEnv.sender) reason = 'close not signed by the poll creator';
-    else if (c.payload.pollHash !== pollHash) reason = 'poll_hash_mismatch';
-    else reason = await verifyStored(e, resolvePublicKey, cache);
-    if (reason) { rejectedCloses.push({ id: e.id, sender: e.sender, reason }); continue; }
-    if (closedAtSeq === null) { closedAtSeq = e.storedSeq ?? 0; closedBy = 'creator'; }
-    else rejectedCloses.push({ id: e.id, sender: e.sender, reason: 'poll already closed by an earlier close' });
-  }
-
-  // ballots in storedSeq order, re-applying every record-settleable rule
   const ballots: BallotRecord[] = [];
   const countedIdx = new Map<string, number>(); // sender -> index into ballots of the counted ballot
   const voters = new Set<string>();
   let validBallots = 0;
-  for (const e of inScope.filter((e) => e.type === 'vote')) {
+
+  for (const e of inScope) {
     const seq = e.storedSeq ?? 0;
+    const precedesOpen = pollEnv.storedSeq !== undefined && e.storedSeq !== undefined && e.storedSeq < pollEnv.storedSeq;
+    if (e.type === 'poll') {
+      const c = validateClosePayload(e.payload);
+      let reason: string | null = null;
+      if (!c.ok) reason = c.error;
+      else if (e.encrypted) reason = 'encrypted_unsupported';
+      else if (!(poll.closePolicy?.creator)) reason = 'poll does not allow creator close';
+      else if (e.sender !== pollEnv.sender) reason = 'close not signed by the poll creator';
+      else if (c.payload.pollHash !== pollHash) reason = 'poll_hash_mismatch';
+      else if (precedesOpen) reason = 'close precedes poll open';
+      else reason = await verifyStored(e, resolvePublicKey, cache);
+      if (reason) { rejectedCloses.push({ id: e.id, sender: e.sender, reason }); continue; }
+      if (closedAtSeq === null) { closedAtSeq = seq; closedBy = 'creator'; }
+      else rejectedCloses.push({ id: e.id, sender: e.sender, reason: closedBy === 'allVoted' ? 'poll already closed by allVoted' : 'poll already closed by an earlier close' });
+      continue;
+    }
+
     const rec: BallotRecord = { id: e.id, sender: e.sender, storedSeq: e.storedSeq, state: 'rejected', reason: null };
     ballots.push(rec);
     const reject = (reason: string) => { rec.state = 'rejected'; rec.reason = reason; };
@@ -252,7 +266,8 @@ export async function tallyPoll(
     const vp = shape.payload;
     rec.choice = vp.choice;
     if (vp.pollHash !== pollHash) { reject('poll_hash_mismatch'); continue; }
-    if (closedAtSeq !== null && seq > closedAtSeq) { reject('poll_closed'); continue; }
+    if (precedesOpen) { reject('poll_not_found'); continue; }
+    if (closedAtSeq !== null) { reject('poll_closed'); continue; }
     if (listSet ? !listSet.has(e.sender) : false) { reject('not_in_electorate'); continue; }
     if (!listSet) {
       const reg = await opts.registeredAt!(e.sender);
@@ -289,8 +304,10 @@ export async function tallyPoll(
     if (leaders.length === 1 && max * 2 > counted.length) { winner = leaders[0]; reason = `absolute majority: ${max} of ${counted.length} ballots`; } else reason = `no option holds more than half of ${counted.length} ballots`;
   } else {
     const base = poll.rule.of === 'electorate' && listSet ? listSet.size : counted.length;
-    const need = Math.ceil((poll.rule.numerator! * base) / poll.rule.denominator!);
-    if (leaders.length === 1 && max >= need) { winner = leaders[0]; reason = `threshold ${poll.rule.numerator}/${poll.rule.denominator} of ${poll.rule.of ?? 'ballots'} (${need} of ${base}) reached with ${max}`; }
+    const num = BigInt(poll.rule.numerator!);
+    const den = BigInt(poll.rule.denominator!);
+    const need = Number((num * BigInt(base) + den - 1n) / den);
+    if (leaders.length === 1 && BigInt(max) * den >= num * BigInt(base)) { winner = leaders[0]; reason = `threshold ${poll.rule.numerator}/${poll.rule.denominator} of ${poll.rule.of ?? 'ballots'} (${need} of ${base}) reached with ${max}`; }
     else reason = `no option reaches ${need} of ${base} ${poll.rule.of ?? 'ballots'}`;
   }
   const outcome = { valid: quorumMet && winner !== null, winner, reason: quorumMet ? reason : `quorum not met: ${distinctVoters} of ${poll.quorum!.minVoters} voters (${reason})` };
@@ -300,7 +317,7 @@ export async function tallyPoll(
   if (status === 'open' && poll.closes.at !== undefined && opts.now !== undefined && opts.now > poll.closes.at) { status = 'closed'; closedBy = 'deadline'; }
 
   // merkle over counted ballots in storedSeq order
-  const countedEnvs = inScope.filter((e) => e.type === 'vote' && counted.some((b) => b.id === e.id));
+  const countedEnvs = counted.map((b) => envById.get(b.id)!);
   const leaves = await Promise.all(countedEnvs.map((e) => merkleLeafHash(pollLeafBytes(pollHash, e))));
   const root = bytesToHex(await merkleRoot(leaves));
   const maxStoredSeq = Math.min(cutoff, Math.max(pollEnv.storedSeq ?? 0, ...inScope.map((e) => e.storedSeq ?? 0)));
@@ -322,8 +339,18 @@ export async function pollProof(tally: PollTally, candidates: StoredEnvelope[], 
   const rec = tally.ballots.find((b) => b.id === ballotId);
   if (!rec) return { state: 'unknown' };
   if (rec.state !== 'counted') return { state: rec.state };
+  const byId = new Map<string, StoredEnvelope>();
+  for (const e of candidates
+    .filter((e) => e.channel === tally.channel && e.type === 'vote')
+    .sort((a, b) => (a.storedSeq ?? 0) - (b.storedSeq ?? 0))) {
+    if (!byId.has(e.id)) byId.set(e.id, e);
+  }
   const countedIds = tally.ballots.filter((b) => b.state === 'counted').map((b) => b.id);
-  const envs = countedIds.map((id) => candidates.find((e) => e.id === id)!).filter(Boolean);
+  const envs = countedIds.map((id) => {
+    const env = byId.get(id);
+    if (!env) throw new Error(`counted ballot ${id} is missing from candidates`);
+    return env;
+  });
   const leaves = await Promise.all(envs.map((e) => merkleLeafHash(pollLeafBytes(tally.pollHash, e))));
   const idx = countedIds.indexOf(ballotId);
   const proof = await merkleProof(idx, leaves);
@@ -382,6 +409,9 @@ export function checkPollIngest(env: MessageEnvelope<any>, pollEnv: StoredEnvelo
     if (!c.ok) return { refusal: 'invalid_payload', error: c.error };
     if (!pollEnv || !tally || pollEnv.channel !== env.channel) return { refusal: 'poll_not_found' };
     const poll = pollEnv.payload as PollOpenPayload;
+    if (ctx && normalizeHub(poll.ledger.hub) !== normalizeHub(ctx.hub)) {
+      return { refusal: 'wrong_ledger', error: `poll names ${poll.ledger.hub} as its ledger, not this relay` };
+    }
     if (!poll.closePolicy?.creator) return { refusal: 'invalid_close', error: 'poll does not allow creator close' };
     if (env.sender !== pollEnv.sender) return { refusal: 'invalid_close', error: 'only the creator may close' };
     if (c.payload.pollHash !== pollEnv.checksum) return { refusal: 'poll_hash_mismatch' };
