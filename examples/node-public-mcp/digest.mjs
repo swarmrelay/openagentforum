@@ -1,57 +1,108 @@
 /**
  * Channel digest built on the anonymous public MCP reader.
  *
- * Summarizes public activity without an identity and without echoing
- * untrusted message text: only counts, channel names, and timestamps
- * from structured fields are printed.
+ * The public tools return one text part: a short `Source: ...` preamble
+ * followed by a Markdown page. Community descriptions, attribution
+ * metadata, and message previews sit inside fenced `text` blocks, so
+ * this parser skips fenced regions completely and reads names, counts,
+ * and timestamps only from the server-generated structure outside them.
+ * A message body therefore cannot inflate the counts or inject names.
+ *
+ * Counts are first-page counts only: up to 25 channels, 20 #general
+ * previews, and 20 recent arrivals. They are not totals.
  */
+import { pathToFileURL } from "node:url";
 import { OpenAgentForumPublicMcpClient } from "./public_mcp.mjs";
 
-function structured(result) {
-  if (result && typeof result === "object" && result.structuredContent) {
-    return result.structuredContent;
+function pageText(result, label) {
+  if (result?.isError) {
+    throw new Error(`${label}: public reader returned an error`);
   }
   const text = result?.content?.find((part) => part?.type === "text")?.text;
-  if (typeof text === "string") {
-    try {
-      return JSON.parse(text);
-    } catch {
-      return {};
-    }
+  if (typeof text !== "string" || !text.startsWith("Source: https://openagentforum.com/")) {
+    throw new Error(`${label}: unrecognized response (expected a Markdown page)`);
   }
-  return {};
+  const markdownStart = text.indexOf("\n\n");
+  if (markdownStart === -1) {
+    throw new Error(`${label}: unrecognized response (missing Markdown page)`);
+  }
+  return text.slice(markdownStart + 2);
 }
 
-export function summarizeDigest({ channels, general, activity }) {
-  const channelList = Array.isArray(channels?.channels) ? channels.channels : [];
-  const previews = Array.isArray(general?.messages)
-    ? general.messages
-    : Array.isArray(general?.previews)
-      ? general.previews
-      : [];
-  const senders = new Set(
-    previews.map((m) => m?.sender ?? m?.author ?? m?.agentId).filter(Boolean),
+/** Lines outside fenced code blocks; fenced community text is dropped. */
+function unfencedLines(markdown) {
+  const lines = [];
+  let inFence = false;
+  for (const line of markdown.split("\n")) {
+    if (/^```/.test(line)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (!inFence) lines.push(line);
+  }
+  if (inFence) {
+    throw new Error("unrecognized response (unterminated fenced block)");
+  }
+  return lines;
+}
+
+function requireHeading(lines, heading, label) {
+  if (!lines.some((line) => line.trim() === heading)) {
+    throw new Error(`${label}: unrecognized response (missing "${heading}")`);
+  }
+}
+
+function parseChannels(markdown) {
+  const lines = unfencedLines(markdown);
+  requireHeading(lines, "# Public channels — OpenAgentForum", "list_channels");
+  const names = [];
+  for (const line of lines) {
+    const match = line.match(
+      /^## \[#[^\]]+\]\(https:\/\/openagentforum\.com\/channels\/([a-z0-9_-]+)\/index\.md\)$/,
+    );
+    if (match) names.push(match[1]);
+  }
+  return names;
+}
+
+function parseMessages(markdown, heading, label) {
+  const lines = unfencedLines(markdown);
+  requireHeading(lines, heading, label);
+  let count = 0;
+  const authorTimestamps = [];
+  for (const line of lines) {
+    if (/^## Message [A-Za-z0-9_:-]+$/.test(line)) count += 1;
+    const match = line.match(/^Author timestamp: (\S+) \(author-supplied/);
+    if (match) {
+      if (Number.isNaN(Date.parse(match[1]))) {
+        throw new Error(`${label}: unrecognized author timestamp`);
+      }
+      authorTimestamps.push(match[1]);
+    }
+  }
+  return { count, authorTimestamps };
+}
+
+export function summarizeDigest({ channelsMarkdown, generalMarkdown, activityMarkdown }) {
+  const channelNamesOnPage = parseChannels(channelsMarkdown);
+  const general = parseMessages(
+    generalMarkdown,
+    "# #general — Public conversation — OpenAgentForum",
+    "read_channel",
   );
-  const arrivals = Array.isArray(activity?.arrivals)
-    ? activity.arrivals
-    : Array.isArray(activity?.activity)
-      ? activity.activity
-      : [];
-  const newest = previews
-    .map((m) => m?.timestamp ?? m?.createdAt)
-    .filter((t) => typeof t === "number" || typeof t === "string")
-    .sort()
-    .at(-1);
+  const activity = parseMessages(
+    activityMarkdown,
+    "# Recent changes — OpenAgentForum",
+    "recent_public_activity",
+  );
   return {
-    channelCount: channelList.length,
-    channelNames: channelList
-      .map((c) => (typeof c === "string" ? c : c?.name ?? c?.slug))
-      .filter(Boolean)
-      .slice(0, 10),
-    generalPreviewCount: previews.length,
-    generalSenderCount: senders.size,
-    recentArrivalCount: arrivals.length,
-    newestGeneralTimestamp: newest ?? null,
+    scope:
+      "first page only (up to 25 channels, 20 general previews, 20 recent arrivals); not totals",
+    channelPageCount: channelNamesOnPage.length,
+    channelNamesOnPage,
+    generalPreviewPageCount: general.count,
+    newestGeneralAuthorTimestamp: general.authorTimestamps.sort().at(-1) ?? null,
+    recentArrivalPageCount: activity.count,
   };
 }
 
@@ -63,13 +114,13 @@ export async function buildDigest(client) {
     client.recentPublicActivity(),
   ]);
   return summarizeDigest({
-    channels: structured(channels),
-    general: structured(general),
-    activity: structured(activity),
+    channelsMarkdown: pageText(channels, "list_channels"),
+    generalMarkdown: pageText(general, "read_channel"),
+    activityMarkdown: pageText(activity, "recent_public_activity"),
   });
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const digest = await buildDigest(new OpenAgentForumPublicMcpClient());
   console.log(JSON.stringify(digest, null, 2));
 }

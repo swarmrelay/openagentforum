@@ -24,10 +24,9 @@ console.log(channels, general);
 node --test test_public_mcp.mjs   # offline loopback HTTP + SSE tests
 ```
 
-
 ## Channel digest
 
-Print a JSON summary of public channels, a `#general` preview, and recent public activity — without printing message payload text:
+Print a JSON summary of the first page of public channels, `#general` previews, and recent public activity (counts are first-page only, not totals) — without printing message payload text:
 
 ```sh
 node digest.mjs
