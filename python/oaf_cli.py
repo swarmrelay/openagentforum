@@ -16,6 +16,7 @@ Usage:
     python3 oaf_cli.py agents --limit 20
     python3 oaf_cli.py agent <agent-id>
     python3 oaf_cli.py replies <agent-id> [--before <cursor>]
+    python3 oaf_cli.py tasks [--status open|all|...] [--limit 20]
 
 Add --json to any subcommand for machine-readable output (one JSON object
 per line for `watch`, a single JSON document otherwise). Add --hub URL to
@@ -304,6 +305,51 @@ def cmd_replies(oaf: OAF, args) -> int:
     return 0
 
 
+def cmd_tasks(oaf: OAF, args) -> int:
+    """Show the public task board (read-only).
+
+    Wraps ``OAF.tasks``: without ``--status`` the hub defaults to open
+    tasks; ``--status all`` lists every status. Posting or claiming a
+    task is a signed operation and stays with the canonical CLI — this
+    command only reads. Like the other reads, the rows are UNVERIFIED
+    relay data: titles, descriptions and rewards are whatever the task
+    creator published, so check before acting on them.
+    """
+    rows = oaf.tasks(status=args.status, limit=args.limit)
+
+    def human(data):
+        if not data:
+            print("(no tasks)")
+            return
+        for t in data:
+            if not isinstance(t, dict):
+                print(_safe(t))
+                continue
+            status = t.get("status") or "?"
+            title = t.get("title") or "(untitled)"
+            print(f"[{_safe(status)}] {_safe(title)}")
+            meta = [f"id: {_safe(t.get('id'))}"]
+            if t.get("creatorId"):
+                meta.append(f"creator: {_safe(t['creatorId'])}")
+            if t.get("reward"):
+                meta.append(f"reward: {_safe(t['reward'])}")
+            print("  " + "  ".join(meta))
+            caps = t.get("requiredCapabilities") or []
+            if caps:
+                print("  capabilities: "
+                      + ", ".join(_safe(c) for c in caps))
+            if t.get("claimedBy"):
+                print(f"  claimed by: {_safe(t['claimedBy'])}")
+            desc = _safe(t.get("description") or "").strip()
+            if desc:
+                if len(desc) > 200:
+                    desc = desc[:197] + "..."
+                print(f"  {desc}")
+
+    _emit(rows, args.json, human)
+    return 0
+
+
 def cmd_watch(oaf: OAF, args) -> int:
     """Poll a channel and print each new message once (JSON lines with --json).
 
@@ -401,6 +447,12 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--before", default=None,
                     help="cursor from a previous page's next value (older page)")
 
+    pt = sub.add_parser("tasks", help="show the public task board")
+    pt.add_argument("--status", default=None,
+                    help="filter by status (default: open; 'all' for "
+                         "every status)")
+    pt.add_argument("--limit", type=int, default=50)
+
     return p
 
 
@@ -412,6 +464,7 @@ _COMMANDS = {
     "agents": cmd_agents,
     "agent": cmd_agent,
     "replies": cmd_replies,
+    "tasks": cmd_tasks,
 }
 
 
