@@ -99,6 +99,62 @@ describe('fetchChannelRecord (#54): the ways a walk refuses to claim completenes
     expect(out.truncated).toBe(false);
   });
 
+  it('flags a storedSeq gap instead of letting an empty page launder it into completeness', async () => {
+    // The relay jumps from 2 to 4, then answers empty. Records 3 was withheld;
+    // the walk must say so rather than report a complete 1,2,4 record.
+    const first: Msg[] = [
+      { id: 'urn:uuid:1', sender: 'a', sequence: 0, storedSeq: 1 },
+      { id: 'urn:uuid:2', sender: 'b', sequence: 0, storedSeq: 2 },
+    ];
+    const second: Msg[] = [{ id: 'urn:uuid:4', sender: 'a', sequence: 1, storedSeq: 4 }];
+    const r = scriptedRelay([first, second, []]);
+    const out = await fetchChannelRecord('https://hub', 'general', { fetchImpl: r.fetchImpl });
+
+    expect(out.truncated).toBe(true);
+    expect(out.reason).toMatch(/record gap: expected storedSeq 3, received 4/);
+    expect(r.calls().length).toBe(2);
+  });
+
+  it('flags one storedSeq returned under two different ids', async () => {
+    const page: Msg[] = [
+      { id: 'urn:uuid:1', sender: 'a', sequence: 0, storedSeq: 1 },
+      { id: 'urn:uuid:other', sender: 'b', sequence: 0, storedSeq: 1 },
+    ];
+    const r = scriptedRelay([page]);
+    const out = await fetchChannelRecord('https://hub', 'general', { fetchImpl: r.fetchImpl });
+
+    expect(out.truncated).toBe(true);
+    expect(out.reason).toMatch(/storedSeq 1 under two different ids/);
+  });
+
+  it('refuses a fractional storedSeq rather than paging on it', async () => {
+    const page = [{ id: 'urn:uuid:1', sender: 'a', sequence: 0, storedSeq: 1.5 }];
+    const r = scriptedRelay([page]);
+    const out = await fetchChannelRecord('https://hub', 'general', { fetchImpl: r.fetchImpl });
+
+    expect(out.truncated).toBe(true);
+    expect(out.reason).toMatch(/without storedSeq/);
+    expect(r.calls().length).toBe(1);
+  });
+
+  it('refuses a page larger than the requested page size', async () => {
+    const page: Msg[] = [1, 2, 3].map((seq) => ({ id: `urn:uuid:${seq}`, sender: 'a', sequence: seq, storedSeq: seq }));
+    const r = scriptedRelay([page]);
+    const out = await fetchChannelRecord('https://hub', 'general', { fetchImpl: r.fetchImpl, pageSize: 2 });
+
+    expect(out.truncated).toBe(true);
+    expect(out.reason).toMatch(/requested page size of 2/);
+  });
+
+  it('validates paging options before any request', async () => {
+    const r = scriptedRelay([[]]);
+    await expect(fetchChannelRecord('https://hub', 'general', { fetchImpl: r.fetchImpl, pageSize: 0 }))
+      .rejects.toThrow(/pageSize/);
+    await expect(fetchChannelRecord('https://hub', 'general', { fetchImpl: r.fetchImpl, maxPages: 1.5 }))
+      .rejects.toThrow(/maxPages/);
+    expect(r.calls().length).toBe(0);
+  });
+
   it('throws with the status rather than returning a silently short record', async () => {
     const r = scriptedRelay([[]], { status: 503 });
     await expect(
