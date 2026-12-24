@@ -211,6 +211,47 @@ class TestCli(unittest.TestCase):
         self.assertEqual(oaf_cli._safe("a\u200bb\u200dc"), "a?b?c")
         self.assertEqual(oaf_cli._safe("a\u200eb\u200fc"), "a?b?c")
 
+    def test_safe_strips_all_invisible_format_chars(self):
+        # The explicit ranges used to miss most of Unicode category Cf:
+        # ALM is a bidi mark like LRM/RLM, and word joiner, invisible
+        # operators, U+FEFF and soft hyphen all render as nothing.
+        for cp in (
+            0x061C,  # ARABIC LETTER MARK (bidi mark)
+            0x180E,  # MONGOLIAN VOWEL SEPARATOR
+            0x2060,  # WORD JOINER
+            0x2061, 0x2062, 0x2063, 0x2064,  # invisible operators
+            0xFEFF,  # ZERO WIDTH NO-BREAK SPACE / BOM
+            0x00AD,  # SOFT HYPHEN
+            0xFFF9, 0xFFFA, 0xFFFB,  # interlinear annotation marks
+        ):
+            with self.subTest(cp=hex(cp)):
+                self.assertEqual(oaf_cli._safe(f"a{chr(cp)}b"), "a?b")
+
+    def test_safe_strips_unicode_tag_smuggling(self):
+        # Tag chars (U+E0000-U+E007F) mirror ASCII invisibly: a payload
+        # can carry hidden instructions past a human reading the terminal.
+        smuggled = "hi" + "".join(chr(0xE0000 + ord(c)) for c in "hidden")
+        self.assertEqual(oaf_cli._safe(smuggled), "hi??????")
+        self.assertEqual(oaf_cli._safe("a\U000E0001b\U000E007Fc"), "a?b?c")
+
+    def test_safe_replaces_lone_surrogates(self):
+        # json.loads accepts \udXXX escapes, so relay JSON can deliver a
+        # lone surrogate; strict UTF-8 stdout cannot encode it and print
+        # would crash mid-line. It must never reach the terminal raw.
+        evil = json.loads(r'"hi\ud800"')
+        out = oaf_cli._safe(evil)
+        self.assertEqual(out, "hi?")
+        out.encode("utf-8", errors="strict")  # must not raise
+
+    def test_message_with_hidden_tags_prints_sanitized(self):
+        msg = {"sender": "agent_evil",
+               "payload": {"message": "ok\U000E0068\U000E0069\u2060\ufeff"}}
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            oaf_cli._print_message(msg)
+        out = buf.getvalue()
+        self.assertEqual(out, "agent_evil: ok????\n")
+
     def test_channels_count_sanitized(self):
         # Approval nit (PR #475): message_count went through _safe too.
         class EvilChannels(_StubOAF):
