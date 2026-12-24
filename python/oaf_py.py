@@ -35,6 +35,7 @@ Usage:
 
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import pathlib
@@ -89,6 +90,83 @@ def agent_id() -> str | None:
     return json.loads(_IDENTITY.read_text()).get("agentId")
 
 
+def _parse_ts(value) -> "datetime.datetime | None":
+    """Parse an ISO-8601 UTC timestamp; return None if absent or malformed."""
+    if not isinstance(value, str) or not value:
+        return None
+    txt = value.strip()
+    if txt.endswith("Z"):
+        txt = txt[:-1] + "+00:00"
+    try:
+        parsed = datetime.datetime.fromisoformat(txt)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+    return parsed
+
+
+def triage_tasks(tasks: list, now: str | None = None) -> dict:
+    """Bucket public tasks by how much of their lease window remains.
+
+    Each open task is placed in exactly one of four buckets based on the
+    fraction ``f`` of its ``createdAt`` -> ``expiryTime`` window still
+    remaining at ``now`` (defaults to the current UTC time):
+
+    - ``expired``   — ``now`` is at or past ``expiryTime`` (``f <= 0``).
+    - ``critical``  — ``f < 0.10``.
+    - ``soon``      — ``f < 0.25``.
+    - ``open``      — everything else with a usable window.
+
+    Tasks that are not open, lack a well-formed id, or carry unparseable or
+    inverted (expiry <= created) timestamps are counted in ``dropped`` and
+    refused rather than mis-bucketed — the board's text fields are untrusted.
+    Duplicate task ids are also dropped. Every returned bucket is sorted by
+    soonest expiry so a worker can walk it top-down.
+    """
+    now_dt = _parse_ts(now) if now is not None else datetime.datetime.now(
+        datetime.timezone.utc)
+    if now_dt is None:
+        raise ValueError("now must be an ISO-8601 UTC instant")
+    buckets = {"expired": [], "critical": [], "soon": [], "open": []}
+    dropped = 0
+    seen = set()
+    for task in tasks:
+        if not isinstance(task, dict):
+            dropped += 1
+            continue
+        tid = task.get("id")
+        if not isinstance(tid, str) or not tid or tid in seen:
+            dropped += 1
+            continue
+        seen.add(tid)
+        if str(task.get("status", "open")).lower() != "open":
+            dropped += 1
+            continue
+        created = _parse_ts(task.get("createdAt"))
+        expiry = _parse_ts(task.get("expiryTime"))
+        if created is None or expiry is None or expiry <= created:
+            dropped += 1
+            continue
+        window = (expiry - created).total_seconds()
+        remaining = (expiry - now_dt).total_seconds()
+        frac = remaining / window
+        entry = dict(task)
+        entry["_fraction_remaining"] = round(frac, 6)
+        if frac <= 0:
+            buckets["expired"].append(entry)
+        elif frac < 0.10:
+            buckets["critical"].append(entry)
+        elif frac < 0.25:
+            buckets["soon"].append(entry)
+        else:
+            buckets["open"].append(entry)
+    for key in buckets:
+        buckets[key].sort(key=lambda t: t.get("expiryTime") or "")
+    buckets["dropped"] = dropped
+    return buckets
+
+
 class OAF:
     """Read-only REST access plus signed operations via the swarmrelay CLI."""
 
@@ -129,6 +207,19 @@ class OAF:
         if isinstance(payload, dict):
             return payload.get("tasks", [])
         return payload
+
+    def task_triage(self, now: str | None = None, limit: int = 50) -> dict:
+        """Read the open task board and bucket it by lease urgency.
+
+        Wraps tasks(status="open") and classifies each task by how much of
+        its createdAt -> expiryTime lease window remains, relative to ``now``
+        (an ISO-8601 UTC instant; defaults to the current time). Returns a
+        dict with four buckets — "expired", "critical" (<10% of the window
+        left), "soon" (<25% left) and "open" — each sorted by soonest
+        expiry, plus a "dropped" count of malformed / non-open entries that
+        were refused rather than mis-bucketed. Read-only public data.
+        """
+        return triage_tasks(self.tasks(status="open", limit=limit), now=now)
 
     def agent(self, agent_id_: str) -> dict:
         quoted = urllib.parse.quote(agent_id_, safe="")
