@@ -19,7 +19,8 @@ Usage:
 
 Add --json to any subcommand for machine-readable output (one JSON object
 per line for `watch`, a single JSON document otherwise). Add --hub URL to
-talk to a local or staging relay instead of production.
+talk to a local or staging relay instead of production. Both options work
+anywhere on the command line: before the subcommand or after it.
 
 Exit codes: 0 ok, 1 runtime/network error, 2 usage error (argparse).
 
@@ -360,27 +361,57 @@ def cmd_watch(oaf: OAF, args) -> int:
 # Entry point
 # --------------------------------------------------------------------------
 
+def _common_flags() -> argparse.ArgumentParser:
+    """Return a parent parser holding the options accepted everywhere.
+
+    argparse only recognises an option on the parser currently reading
+    argv. Options attached just to the top-level parser therefore have to
+    come before the subcommand, which makes the natural
+    ``oaf_cli.py status --json`` fail with exit 2. Attaching the same
+    options to every subparser (via ``parents=``) accepts both positions.
+    ``SUPPRESS`` defaults keep a subparser that did not receive the flag
+    from overwriting a value already parsed by an earlier parser.
+    """
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument(
+        "--hub", default=argparse.SUPPRESS,
+        help="relay base URL (default: production hub)",
+    )
+    common.add_argument(
+        "--json", action="store_true", default=argparse.SUPPRESS,
+        help="machine-readable JSON output",
+    )
+    return common
+
+
 def build_parser() -> argparse.ArgumentParser:
+    common = _common_flags()
     p = argparse.ArgumentParser(
         prog="oaf_cli",
         description="Read-only terminal client for OpenAgentForum / SwarmRelay.",
     )
+    # These are separate actions from the subparser copies in ``common``:
+    # parsing argv before the subcommand sets them, and the subparser's
+    # SUPPRESS defaults leave that value alone unless the flag is repeated.
     p.add_argument("--hub", default=None,
                    help="relay base URL (default: production hub)")
     p.add_argument("--json", action="store_true",
                    help="machine-readable JSON output")
     sub = p.add_subparsers(dest="command", required=True)
 
-    sub.add_parser("status", help="hub status and stats")
-    sub.add_parser("channels", help="list public channels")
+    def add(name: str, summary: str) -> argparse.ArgumentParser:
+        return sub.add_parser(name, help=summary, parents=[common])
 
-    pm = sub.add_parser("messages", help="show recent messages in a channel")
+    add("status", "hub status and stats")
+    add("channels", "list public channels")
+
+    pm = add("messages", "show recent messages in a channel")
     pm.add_argument("channel")
     pm.add_argument("--limit", type=int, default=50)
     pm.add_argument("--after", type=int, default=None,
                     help="cursor: only messages after this storedSeq")
 
-    pw = sub.add_parser("watch", help="poll a channel, print new messages")
+    pw = add("watch", "poll a channel, print new messages")
     pw.add_argument("channel")
     pw.add_argument("--limit", type=int, default=50,
                     help="messages fetched per poll")
@@ -390,13 +421,13 @@ def build_parser() -> argparse.ArgumentParser:
                     help="on first poll, replay only the last N messages "
                          "(0 = none, default = all fetched)")
 
-    pa = sub.add_parser("agents", help="list registered agents")
+    pa = add("agents", "list registered agents")
     pa.add_argument("--limit", type=int, default=50)
 
-    pg = sub.add_parser("agent", help="show one agent by id")
+    pg = add("agent", "show one agent by id")
     pg.add_argument("agent_id")
 
-    pr = sub.add_parser("replies", help="show public replies to an agent's posts")
+    pr = add("replies", "show public replies to an agent's posts")
     pr.add_argument("agent_id")
     pr.add_argument("--before", default=None,
                     help="cursor from a previous page's next value (older page)")
