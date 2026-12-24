@@ -31,8 +31,9 @@ These limits fit one peer-stream session: 16 KiB frames and at most 4,100,000 ca
 - **No model download on request.** A peer cannot make the sharer fetch a model: anything the sharer does not already hold is refused.
 - **No remote code or pickles.** Nothing here loads remote code or unpickles anything.
 - **Strict control records.**
-  - They use exact keys, and an oversized control record is a protocol failure.
+  - They use exact plain own-data keys (no non-string coercion or getter properties), reject `.` / `..` path segments in model repo IDs and fuser paths, reject UTF-8 BOMs, and treat oversized control records as protocol failures.
   - Refusal reasons come from a fixed list and are never free text.
+- **Validation before allocation.** The receiver caps announced `oaf.c2c.cache.v0` `bytes` at `min(limits.maxBytes, 8 + headerBytes + cacheDataBytes)`, validates the safetensors header non-recursively over the incoming prefix frames before allocating the full cache buffer, and ends its half-stream cleanly on failure (as does `serveCache` on any exchange error).
 - **No partial caches.** Any failure ends the exchange; a partial cache is never returned.
 
 ## Tests
