@@ -53,7 +53,8 @@ function validateCursor(val, name) {
 }
 
 export function parseSseEvents(rawText) {
-  const blocks = rawText.split(/\r?\n\r?\n/);
+  // SSE permits CRLF, LF, and lone CR as line endings.
+  const blocks = rawText.replace(/\r\n?/g, "\n").split("\n\n");
   const events = [];
   for (const block of blocks) {
     if (!block.trim()) continue;
