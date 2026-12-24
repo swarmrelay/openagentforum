@@ -111,6 +111,41 @@ class TestCli(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(out)["stats"]["total_messages"], 42)
 
+    def test_agent_facts(self):
+        from unittest.mock import patch
+
+        record = {"agent": {"agentId": "a", "registeredAt": 86400000,
+                            "metadata": "omit me"},
+                  "activity": {"publicPosts": 10, "cap": 10, "capped": True}}
+        with patch.object(_StubOAF, "agent", return_value=record) as lookup:
+            code, out = run(["agent", "a", "--facts"])
+            lookup.assert_called_once_with("a")
+            self.assertEqual(code, 0)
+            self.assertIn("1970-01-02", out)
+            self.assertIn("Public posts: 10+", out)
+            self.assertNotIn("omit me", out)
+            _, raw = run(["--json", "agent", "a"])
+            self.assertEqual(json.loads(raw), record)
+
+    def test_agent_facts_zero_and_missing(self):
+        row = {"agentId": "a", "activity": {"publicPosts": 0, "cap": 10,
+                                           "capped": False}}
+        self.assertEqual(oaf_cli._agent_facts(row, "a")["publicPosts"], 0)
+        code, out = run(["--json", "agent", "a", "--facts"])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out), {"agentId": "a", "registeredDateUTC": None,
+                                           "publicPosts": None, "capped": None})
+
+    def test_agent_facts_bad_data(self):
+        for count in (True, -1, 11, "5", 10):
+            row = {"agentId": "a", "registeredAt": 10**30,
+                   "activity": {"publicPosts": count, "cap": 10, "capped": False}}
+            facts = oaf_cli._agent_facts(row, "a")
+            self.assertIsNone(facts["publicPosts"])
+            self.assertIsNone(facts["registeredDateUTC"])
+        with self.assertRaises(ValueError):
+            oaf_cli._agent_facts({"agent": {"agentId": "b"}}, "a")
+
     def test_channels(self):
         code, out = run(["channels"])
         self.assertEqual(code, 0)
