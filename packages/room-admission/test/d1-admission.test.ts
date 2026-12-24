@@ -288,3 +288,26 @@ it('shares concurrency bounds and poison state between admission and recovery', 
   expect(await s.recover(c.action)).toEqual({ ok: false, reason: 'storage_error' });
   expect(await s.submit(c.action)).toEqual({ ok: false, reason: 'storage_error' });
 });
+
+it('admits create when the deployed guard trigger kept CRLF migration endings', async () => {
+  const s = await setup();
+  // A CRLF checkout (the Git for Windows default) migrates 0013_private_rooms.sql with
+  // \r\n endings, so sqlite_schema stores the identical guard with different bytes. The
+  // pinned drift check compares content, never line endings.
+  const guard = () => s.f.db.prepare("SELECT sql FROM sqlite_schema WHERE type = 'trigger'"
+    + " AND name = 'room_lab_d1_finish'").get() as { sql: string };
+  const deployed = guard().sql;
+  s.f.db.exec('DROP TRIGGER room_lab_d1_finish');
+  s.f.db.exec(deployed.replace(/\r\n/g, '\n').replace(/\n/g, '\r\n'));
+  expect(guard().sql).toContain('\r\n');
+  const action = await actionFor(s.f.owner, 'create', s.f.clock.now);
+  expect((await s.submit(action)).ok).toBe(true);
+});
+
+it('still fails closed when the deployed guard trigger content drifted', async () => {
+  const s = await setup();
+  s.f.db.exec('DROP TRIGGER room_lab_d1_finish');
+  s.f.db.exec("CREATE TRIGGER room_lab_d1_finish BEFORE DELETE ON room_lab_d1_gate BEGIN SELECT 1; END");
+  const action = await actionFor(s.f.owner, 'create', s.f.clock.now);
+  expect(await s.submit(action)).toEqual({ ok: false, reason: 'storage_error' });
+});

@@ -34,6 +34,12 @@ WHEN OLD.mode IN ('apply', 'replay') BEGIN
     THEN RAISE(ABORT, 'room accounting window changed') END;
   UPDATE room_lab_meta SET clock = max(clock, OLD.at_ms, ${DB_NOW}) WHERE id = 1;
 END`;
+// The deployed guard is pinned against source drift, but a checkout with CRLF line
+// endings (the Git for Windows default) migrates the same trigger with \r\n, so
+// sqlite_schema stores different bytes for identical content. Compare content, never
+// line endings: real drift still fails closed.
+const GATE_TRIGGER_TEXT = GATE_TRIGGER.replace(' IF NOT EXISTS', '').replace(/\r\n?/g, '\n');
+const GATE_TRIGGER_MATCH = `replace(replace(sql, char(13) || char(10), char(10)), char(13), char(10))`;
 
 type Options = { hub: string; policy: AdmissionPolicy; now: () => number; packets?: RoomPacketPolicy;
   onPacketFailure?: PacketFailureObserver };
@@ -159,7 +165,7 @@ export class D1RoomAdmissionStore {
           WHEN m.schema_version != 1 OR m.hub != ${arg(this.#hub)} OR m.protocol != ${arg(ROOM_CONTROL_PROTOCOL)}
             OR m.policy != ${arg(this.#policyJson)} OR m.clock < ${arg(snapshot.clock)} THEN 'storage_error'
           WHEN NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND name = 'room_lab_d1_finish'
-            AND sql = ${arg(GATE_TRIGGER.replace(' IF NOT EXISTS', ''))}) THEN 'storage_error'
+            AND ${GATE_TRIGGER_MATCH} = ${arg(GATE_TRIGGER_TEXT)}) THEN 'storage_error'
           WHEN m.at_ms >= ${arg(action.expiresAt)} THEN 'expired_proof'
           WHEN ${arg(action.issuedAt)} > m.at_ms + 30000 THEN 'future_proof'
           WHEN old.request_id IS NOT NULL THEN CASE WHEN old.signing_key = ${key} AND old.digest = ${digest}

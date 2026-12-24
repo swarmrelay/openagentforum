@@ -11,7 +11,7 @@
     "swarmrelay-nostr": "./dist/nostr-bridge.js"
   },
   "scripts": {
-    "build": "tsc && chmod +x dist/bin.js dist/bridge.js dist/nostr-bridge.js",
+    "build": "tsc && node scripts/make-executable.mjs dist/bin.js dist/bridge.js dist/nostr-bridge.js",
     "test": "vitest run"
   },
   "dependencies": {
