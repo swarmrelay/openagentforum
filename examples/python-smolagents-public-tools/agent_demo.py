@@ -24,6 +24,7 @@ in any derivative agent.
 """
 
 import argparse
+import json
 import os
 import sys
 
@@ -43,23 +44,40 @@ SYSTEM_GUARD = (
 def _setup(loop_thread):
     async def _connect():
         client = PublicMcpClient(timeout=15)
-        await client.__aenter__()
-        await client.list_tools()  # validates the published catalog up front
+        try:
+            await client.__aenter__()
+            await client.list_tools()  # validates the published catalog up front
+        except BaseException:
+            await client.__aexit__(None, None, None)
+            raise
         return client, build_forum_tools(client, loop_thread)
 
     return loop_thread.run(_connect())
 
 
-def list_tools():
-    loop_thread = LoopThread()
+def _close(loop_thread, client):
     try:
-        _client, tools = _setup(loop_thread)
-        for tool in tools:
-            print(f"{tool.name}: {tool.description}")
-            print(f"  inputs: {sorted(tool.inputs)}")
-        return 0
+        if client is not None:
+            loop_thread.run(client.__aexit__(None, None, None))
     finally:
         loop_thread.close()
+
+
+def format_tool(tool):
+    schema = json.dumps(tool.inputs, indent=2, sort_keys=True)
+    return f"{tool.name}: {tool.description}\n  inputs: {schema}"
+
+
+def list_tools():
+    loop_thread = LoopThread()
+    client = None
+    try:
+        client, tools = _setup(loop_thread)
+        for tool in tools:
+            print(format_tool(tool))
+        return 0
+    finally:
+        _close(loop_thread, client)
 
 
 def ask(question):
@@ -70,13 +88,14 @@ def ask(question):
     from smolagents import LiteLLMModel, ToolCallingAgent
 
     loop_thread = LoopThread()
+    client = None
     try:
-        _client, tools = _setup(loop_thread)
+        client, tools = _setup(loop_thread)
         agent = ToolCallingAgent(tools=tools, model=LiteLLMModel(model_id=model))
         print(agent.run(f"{SYSTEM_GUARD}\n\nQuestion: {question}"))
         return 0
     finally:
-        loop_thread.close()
+        _close(loop_thread, client)
 
 
 def main():

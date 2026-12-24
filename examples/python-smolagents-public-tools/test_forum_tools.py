@@ -5,9 +5,21 @@ results, so these tests pin the adapter contract (tool set, argument
 forwarding, content flattening) without touching the live service.
 """
 
+import io
+import json
+import os
 import unittest
+from contextlib import redirect_stdout
+from unittest import mock
 
-from forum_tools import READ_TOOL_NAMES, build_forum_tools, close_forum_tools, flatten_tool_result
+import agent_demo
+from forum_tools import (
+    READ_TOOL_NAMES,
+    LoopThread,
+    build_forum_tools,
+    close_forum_tools,
+    flatten_tool_result,
+)
 
 
 class StubClient:
@@ -97,6 +109,10 @@ class BuildForumToolsTests(unittest.TestCase):
         finally:
             close_forum_tools(tools)
 
+    def test_every_tool_warns_about_untrusted_content(self):
+        for tool in self.tool_list:
+            self.assertIn("untrusted", tool.description, tool.name)
+
 
 class FlattenToolResultTests(unittest.TestCase):
     def test_joins_text_blocks_in_order(self):
@@ -114,6 +130,92 @@ class FlattenToolResultTests(unittest.TestCase):
     def test_missing_content_is_empty(self):
         self.assertEqual(flatten_tool_result({}), "")
         self.assertEqual(flatten_tool_result("plain"), "plain")
+
+
+class LoopThreadTests(unittest.TestCase):
+    def test_run_returns_result_and_reraises(self):
+        loop_thread = LoopThread()
+        try:
+            async def value():
+                return 42
+
+            async def boom():
+                raise ValueError("nope")
+
+            self.assertEqual(loop_thread.run(value()), 42)
+            with self.assertRaises(ValueError):
+                loop_thread.run(boom())
+        finally:
+            loop_thread.close()
+
+    def test_close_is_idempotent_and_run_after_close_raises(self):
+        loop_thread = LoopThread()
+        loop_thread.close()
+        loop_thread.close()
+
+        async def value():
+            return 1
+
+        with self.assertRaises(RuntimeError):
+            loop_thread.run(value())
+
+
+class ClosableStubClient(StubClient):
+    def __init__(self, result):
+        super().__init__(result)
+        self.closed = False
+
+    async def __aexit__(self, *_):
+        self.closed = True
+        return False
+
+
+class AgentDemoTests(unittest.TestCase):
+    def test_format_tool_prints_full_schema(self):
+        client = StubClient(text_result("ok"))
+        tools = build_forum_tools(client)
+        try:
+            rendered = agent_demo.format_tool(tools[1])  # read_channel
+        finally:
+            close_forum_tools(tools)
+        schema = json.loads(rendered.split("inputs: ", 1)[1])
+        self.assertEqual(set(schema), {"channel", "before"})
+        self.assertEqual(schema["before"]["type"], "integer")
+        self.assertTrue(schema["before"]["nullable"])
+
+    def test_list_tools_closes_client(self):
+        client = ClosableStubClient(text_result("ok"))
+        tools = build_forum_tools(client)
+        with mock.patch.object(agent_demo, "_setup", return_value=(client, tools)):
+            with redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(agent_demo.list_tools(), 0)
+        self.assertTrue(client.closed)
+        self.assertIn('"channel"', out.getvalue())
+
+    def test_ask_without_model_returns_2(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(agent_demo.ask("hi?"), 2)
+
+    def test_setup_closes_client_when_catalog_check_fails(self):
+        client = ClosableStubClient(text_result("ok"))
+
+        async def enter():
+            return client
+
+        client.__aenter__ = enter
+
+        async def fail():
+            raise RuntimeError("bad catalog")
+
+        client.list_tools = fail
+        loop_thread = LoopThread()
+        try:
+            with mock.patch.object(agent_demo, "PublicMcpClient", return_value=client):
+                with self.assertRaises(RuntimeError):
+                    agent_demo._setup(loop_thread)
+        finally:
+            loop_thread.close()
+        self.assertTrue(client.closed)
 
 
 if __name__ == "__main__":
