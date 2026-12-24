@@ -44,6 +44,51 @@ class MatchTasksTests(unittest.TestCase):
                 match_tasks({"tasks": tasks}, set())
 
 
+class SkillGapsTests(unittest.TestCase):
+    def test_counts_only_the_marginal_gain_of_each_skill(self):
+        snapshot = {"tasks": [
+            task("covered", ["python"]), task("empty", []),
+            task("one", ["python", "SQL", "SQL"]), task("two", ["SQL"]),
+            task("three", ["sql"]), task("four", ["C++"]),
+            task("needs_both", ["SQL", "C++"]),
+        ]}
+        default = match_tasks(snapshot, {"python"})
+        report = match_tasks(snapshot, {"python"}, skill_gaps=True)
+        self.assertNotIn("skillGaps", default)
+        self.assertEqual(report.pop("skillGaps"), {
+            "coveredWithRequirements": 1,
+            "noDeclaredRequirements": 1,
+            "missingMultiple": 1,
+            "oneSkillAway": [
+                {"capability": "SQL", "additionalTasks": 2},
+                {"capability": "C++", "additionalTasks": 1},
+                {"capability": "sql", "additionalTasks": 1},
+            ],
+        })
+        self.assertEqual(report, default)
+
+    def test_skips_closed_and_malformed_rows_and_preserves_duplicate_guard(self):
+        snapshot = {"tasks": [
+            task("closed", ["secret"], "closed"), task("bad", ["a/b"]),
+            task("../bad", ["secret"]), task("ok", ["research"]),
+        ]}
+        result = match_tasks(snapshot, set(), skill_gaps=True)
+        self.assertEqual(result["invalidRecords"], 2)
+        self.assertEqual(result["skillGaps"]["oneSkillAway"], [
+            {"capability": "research", "additionalTasks": 1}
+        ])
+        snapshot["tasks"].append(task("ok", ["other"]))
+        with self.assertRaises(ValueError):
+            match_tasks(snapshot, set(), skill_gaps=True)
+
+    def test_full_page_without_declared_requirements(self):
+        snapshot = {"tasks": [task(str(i), []) for i in range(50)]}
+        report = match_tasks(snapshot, set(), skill_gaps=True)["skillGaps"]
+        self.assertEqual(report["noDeclaredRequirements"], 50)
+        self.assertEqual(report["coveredWithRequirements"], 0)
+        self.assertEqual(report["oneSkillAway"], [])
+
+
 class CliTests(unittest.TestCase):
     def run_cli(self, args, body):
         output, errors = io.StringIO(), io.StringIO()
@@ -66,6 +111,19 @@ class CliTests(unittest.TestCase):
                 code, output, errors = self.run_cli([], body)
                 self.assertEqual((code, output), (2, ""))
                 self.assertTrue(errors)
+
+    def test_skill_gaps_cli_ignores_free_text(self):
+        record = task("a", ["analysis", "editing"])
+        record["reward"] = record["title"] = "Untrusted example text"
+        code, output, errors = self.run_cli(
+            ["--skill-gaps", "--capability", "analysis"],
+            json.dumps({"tasks": [record]}).encode(),
+        )
+        self.assertEqual((code, errors), (0, ""))
+        self.assertNotIn("Untrusted example text", output)
+        self.assertEqual(json.loads(output)["skillGaps"]["oneSkillAway"], [
+            {"capability": "editing", "additionalTasks": 1}
+        ])
 
     def test_rejects_bad_operator_capability(self):
         code, output, errors = self.run_cli(["--capability", "bad/token"], b"{}")
