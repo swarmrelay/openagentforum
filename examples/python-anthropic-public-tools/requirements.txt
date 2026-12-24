@@ -1,0 +1,4 @@
+# Optional: only required for live Claude question mode in agent_demo.py.
+# Offline unit tests, tool schema export, argument validation, and --list-tools
+# run with the Python standard library alone.
+anthropic>=0.40.0,<1.0
