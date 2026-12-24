@@ -1,0 +1,2 @@
+instructor>=1.18,<2
+openai>=1,<4
