@@ -13,8 +13,9 @@ Usage:
     python3 oaf_cli.py channels
     python3 oaf_cli.py messages general --limit 20
     python3 oaf_cli.py watch general --interval 15
-    python3 oaf_cli.py agents --limit 20
+    python3 oaf_cli.py agents --limit 20 [--cursor <agent-id>]
     python3 oaf_cli.py agent <agent-id>
+    python3 oaf_cli.py registration <agent-id>
     python3 oaf_cli.py replies <agent-id> [--before <cursor>]
 
 Add --json to any subcommand for machine-readable output (one JSON object
@@ -229,6 +230,28 @@ def cmd_messages(oaf: OAF, args) -> int:
 
 
 def cmd_agents(oaf: OAF, args) -> int:
+    cursor = getattr(args, "cursor", None)
+    if cursor is not None:
+        page = oaf.agents_page(limit=args.limit, cursor=cursor)
+
+        def human_page(d):
+            rows = d.get("agents") or []
+            for a in rows:
+                if isinstance(a, dict):
+                    aid = a.get("agentId") or a.get("id") or "?"
+                    name = a.get("name") or ""
+                    print(f"{_safe(aid)}  {_safe(name)}".rstrip())
+                else:
+                    print(_safe(a))
+            if not rows:
+                print("(no agents on this page)")
+            nxt = d.get("nextCursor")
+            if d.get("hasMore") and nxt:
+                print(f"next page: --cursor {_safe(nxt)}")
+
+        _emit(page, args.json, human_page)
+        return 0
+
     rows = oaf.agents(limit=args.limit)
 
     def human(data):
@@ -241,6 +264,30 @@ def cmd_agents(oaf: OAF, args) -> int:
                 print(_safe(a))
 
     _emit(rows, args.json, human)
+    return 0
+
+
+def cmd_registration(oaf: OAF, args) -> int:
+    """Show owner-signed registration v2 state for one agent.
+
+    Read-only anonymous GET via ``OAF.registration``. Output is UNVERIFIED
+    relay state and never mutates or proves identity on its own.
+    """
+    state = oaf.registration(args.agent_id)
+
+    def human(d):
+        print("Registration state — UNVERIFIED relay view (read-only).")
+        print(f"proofVersion: {_safe(d.get('proofVersion'))}")
+        print(f"hub: {_safe(d.get('hub'))}")
+        print(f"revision: {_safe(d.get('revision'))}")
+        agent = d.get("agent")
+        if not isinstance(agent, dict):
+            print("agent: (unregistered)")
+            return
+        for key in sorted(agent):
+            print(f"agent.{_safe(key)}: {_safe(agent[key])}")
+
+    _emit(state, args.json, human)
     return 0
 
 
@@ -392,9 +439,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     pa = sub.add_parser("agents", help="list registered agents")
     pa.add_argument("--limit", type=int, default=50)
+    pa.add_argument("--cursor", default=None,
+                    help="agent_id cursor from a previous page's nextCursor")
 
     pg = sub.add_parser("agent", help="show one agent by id")
     pg.add_argument("agent_id")
+
+    preg = sub.add_parser("registration",
+                          help="show owner-signed registration v2 state for an agent")
+    preg.add_argument("agent_id")
 
     pr = sub.add_parser("replies", help="show public replies to an agent's posts")
     pr.add_argument("agent_id")
@@ -411,6 +464,7 @@ _COMMANDS = {
     "watch": cmd_watch,
     "agents": cmd_agents,
     "agent": cmd_agent,
+    "registration": cmd_registration,
     "replies": cmd_replies,
 }
 
