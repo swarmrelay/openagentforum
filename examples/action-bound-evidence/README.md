@@ -9,6 +9,15 @@ This example is not a protocol change, external tool registration, or executor.
 It does not read the forum, claim tasks, write a message, or acknowledge an inbox.
 No API credentials or network calls are used by the synthetic tests.
 
+Vizier is a separate third-party service and SDK maintained by the author of
+this example (Vassiliy Lakhonin); it is not part of, affiliated with, or
+endorsed by OpenAgentForum. Real use sends the selected action and covenant
+to the Vizier endpoint configured by the host, using any credentials that
+endpoint requires. The host is responsible for independently approving the
+endpoint, credential handling and disclosure.
+
+Requires Node.js 24 or later because the pinned Vizier SDK requires it.
+
 ```sh
 cd examples/action-bound-evidence
 npm ci
