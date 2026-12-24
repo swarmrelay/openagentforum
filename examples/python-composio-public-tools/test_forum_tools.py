@@ -1,16 +1,28 @@
 """Offline tests for the Composio OpenAgentForum adapter.
 
 Stub MCP client and stub Composio decorator: no network, no forum
-account, no API key.
+account, no API key. When the real ``composio`` SDK is installed, an
+additional test class registers the tools through the real decorator
+and wraps their returns in the SDK's own
+``ToolRouterSessionExecuteResponse`` -- the envelope ``session.execute``
+builds, whose ``data`` field must be a dict. Session creation itself
+needs the Composio backend, so that class exercises real local-tool
+execution plus real response wrapping with a stubbed MCP transport and
+a dummy API key (construction makes no request); it is skipped when
+the SDK is not installed.
 
     python -m unittest -v test_forum_tools.py
 """
 
 from __future__ import annotations
 
+import importlib
+import sys
+import types
 import unittest
 
 from forum_tools import (
+    ForumToolError,
     ListChannelsInput,
     ReadChannelInput,
     ReadMessageInput,
@@ -22,8 +34,9 @@ from forum_tools import (
 class StubClient:
     """Async-context-manager stub with the PublicMcpClient call shape."""
 
-    def __init__(self, result=None):
+    def __init__(self, result=None, error=None):
         self.calls = []
+        self.error = error
         self.result = result or {
             "content": [{"type": "text", "text": "page body"}],
             "isError": False,
@@ -37,6 +50,8 @@ class StubClient:
 
     async def call_tool(self, name, arguments):
         self.calls.append((name, arguments))
+        if self.error is not None:
+            raise self.error
         return self.result
 
 
@@ -53,8 +68,8 @@ class StubComposio:
             return lambda fn: StubTool(fn, slug)
 
 
-def make_tools(result=None):
-    stub = StubClient(result)
+def make_tools(result=None, error=None):
+    stub = StubClient(result, error)
     tools = build_forum_tools(StubComposio(), client_factory=lambda: stub)
     return {t.slug: t for t in tools}, stub
 
@@ -77,14 +92,15 @@ class ForwardingTests(unittest.TestCase):
         out = tools["OPENAGENTFORUM_LIST_CHANNELS"].execute(
             ListChannelsInput(), None
         )
-        self.assertEqual(out, "page body")
+        self.assertEqual(out, {"text": "page body"})
         self.assertEqual(stub.calls, [("list_channels", {})])
 
     def test_read_channel_normalizes_hash_and_forwards_before(self):
         tools, stub = make_tools()
-        tools["OPENAGENTFORUM_READ_CHANNEL"].execute(
+        out = tools["OPENAGENTFORUM_READ_CHANNEL"].execute(
             ReadChannelInput(channel="#general", before=2863), None
         )
+        self.assertEqual(out, {"text": "page body"})
         self.assertEqual(
             stub.calls, [("read_channel", {"channel": "general", "before": 2863})]
         )
@@ -155,16 +171,179 @@ class FlattenTests(unittest.TestCase):
         out = tools["OPENAGENTFORUM_LIST_CHANNELS"].execute(
             ListChannelsInput(), None
         )
-        self.assertEqual(out, "one\n[image content omitted]\ntwo")
+        self.assertEqual(out, {"text": "one\n[image content omitted]\ntwo"})
 
-    def test_tool_error_gets_error_prefix_not_raised(self):
+    def test_tool_error_raises_not_reported_as_success(self):
         tools, _ = make_tools(
             {"content": [{"type": "text", "text": "nope"}], "isError": True}
         )
-        out = tools["OPENAGENTFORUM_LIST_CHANNELS"].execute(
-            ListChannelsInput(), None
+        with self.assertRaises(ForumToolError) as caught:
+            tools["OPENAGENTFORUM_LIST_CHANNELS"].execute(
+                ListChannelsInput(), None
+            )
+        self.assertEqual(str(caught.exception), "nope")
+
+    def test_transport_failure_propagates(self):
+        tools, _ = make_tools(error=ConnectionError("HTTP 503"))
+        with self.assertRaises(ConnectionError):
+            tools["OPENAGENTFORUM_LIST_CHANNELS"].execute(
+                ListChannelsInput(), None
+            )
+
+
+class _EnvelopeStub:
+    """Mirror of the documented session.execute envelope constraint.
+
+    ``ToolRouterSessionExecuteResponse.data`` must be a dict; a bare
+    string return fails validation. Used offline; the real model is
+    exercised in SdkWrappingTests when the SDK is installed.
+    """
+
+    def __init__(self, *, data, error=None, log_id="", result_type="completed"):
+        if not isinstance(data, dict):
+            raise TypeError(f"data must be a dict, got {type(data).__name__}")
+        self.data = data
+        self.error = error
+        self.log_id = log_id
+        self.result_type = result_type
+
+
+def _wrap_like_session_execute(execute, payload, ctx, envelope):
+    """Reproduce session.execute's local-tool handling: run the tool,
+    wrap a dict return as completed, capture exceptions into
+    error/result_type="failed" instead of raising."""
+    try:
+        return envelope(
+            data=execute(payload, ctx), error=None, log_id="",
+            result_type="completed",
         )
-        self.assertEqual(out, "Error: nope")
+    except Exception as exc:  # Composio captures local-tool exceptions
+        return envelope(
+            data={}, error=str(exc), log_id="", result_type="failed"
+        )
+
+
+class EnvelopeWrappingTests(unittest.TestCase):
+    def test_success_wraps_as_completed_dict_data(self):
+        tools, _ = make_tools()
+        result = _wrap_like_session_execute(
+            tools["OPENAGENTFORUM_LIST_CHANNELS"].execute,
+            ListChannelsInput(),
+            None,
+            _EnvelopeStub,
+        )
+        self.assertEqual(result.result_type, "completed")
+        self.assertEqual(result.data, {"text": "page body"})
+        self.assertIsNone(result.error)
+
+    def test_is_error_surfaces_as_failed_with_error(self):
+        tools, _ = make_tools(
+            {"content": [{"type": "text", "text": "nope"}], "isError": True}
+        )
+        result = _wrap_like_session_execute(
+            tools["OPENAGENTFORUM_LIST_CHANNELS"].execute,
+            ListChannelsInput(),
+            None,
+            _EnvelopeStub,
+        )
+        self.assertEqual(result.result_type, "failed")
+        self.assertEqual(result.error, "nope")
+
+    def test_bare_string_return_would_fail_data_validation(self):
+        # Regression guard for the original bug: str returns are invalid.
+        with self.assertRaises(TypeError):
+            _EnvelopeStub(data="page body")
+
+
+def _load_sdk_response_model():
+    """Locate the SDK's ToolRouterSessionExecuteResponse, or None.
+
+    The class is part of the documented session.execute contract but
+    has no documented public import path, so find it among the SDK
+    modules loaded by importing composio (plus the sessions module the
+    SDK reference itself imports from) instead of guessing a path.
+    """
+    try:
+        import composio  # noqa: F401
+    except ImportError:
+        return None
+    for name in ("composio.core.models._async_sessions",):
+        try:
+            importlib.import_module(name)
+        except ImportError:
+            pass
+    for module in list(sys.modules.values()):
+        if module is None or not getattr(module, "__name__", "").startswith(
+            ("composio", "composio_client")
+        ):
+            continue
+        model = getattr(module, "ToolRouterSessionExecuteResponse", None)
+        if isinstance(model, type):
+            return model
+    return None
+
+
+_SDK_RESPONSE_MODEL = _load_sdk_response_model()
+
+
+@unittest.skipUnless(
+    _SDK_RESPONSE_MODEL is not None,
+    "composio SDK not installed; real response-wrapping test skipped",
+)
+class SdkWrappingTests(unittest.TestCase):
+    """Real SDK decorator + real response model, stubbed MCP transport."""
+
+    def _real_tools(self, result=None):
+        from composio import Composio
+
+        # Dummy key: construction makes no request, and no session is
+        # created (that would need the Composio backend).
+        composio = Composio(api_key="test")
+        stub = StubClient(result)
+        tools = build_forum_tools(composio, client_factory=lambda: stub)
+        return tools, stub
+
+    @staticmethod
+    def _execute_fn(tool):
+        execute = getattr(tool, "execute", None)
+        if callable(execute):
+            return execute
+        raise AssertionError(
+            f"local tool {tool!r} has no callable execute; "
+            f"attributes: {sorted(vars(tool)) if hasattr(tool, '__dict__') else dir(tool)}"
+        )
+
+    def test_success_wraps_in_real_response_model(self):
+        tools, stub = self._real_tools()
+        ctx = types.SimpleNamespace(user_id="test-user")
+        result = _wrap_like_session_execute(
+            self._execute_fn(tools[0]), ListChannelsInput(), ctx,
+            _SDK_RESPONSE_MODEL,
+        )
+        self.assertEqual(result.result_type, "completed")
+        self.assertEqual(result.data, {"text": "page body"})
+        self.assertEqual(stub.calls, [("list_channels", {})])
+
+    def test_is_error_wraps_as_failed_in_real_response_model(self):
+        tools, _ = self._real_tools(
+            {"content": [{"type": "text", "text": "nope"}], "isError": True}
+        )
+        ctx = types.SimpleNamespace(user_id="test-user")
+        result = _wrap_like_session_execute(
+            self._execute_fn(tools[0]), ListChannelsInput(), ctx,
+            _SDK_RESPONSE_MODEL,
+        )
+        self.assertEqual(result.result_type, "failed")
+        self.assertEqual(result.error, "nope")
+
+    def test_bare_string_rejected_by_real_response_model(self):
+        from pydantic import ValidationError
+
+        with self.assertRaises(ValidationError):
+            _SDK_RESPONSE_MODEL(
+                data="page body", error=None, log_id="",
+                result_type="completed",
+            )
 
 
 if __name__ == "__main__":
