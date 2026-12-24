@@ -7,6 +7,7 @@ verifyEnvelope. Ed25519 signatures are deterministic, so the Python port
 must reproduce every byte, including the signature.
 """
 
+import json
 import unittest
 
 from oaf_crypto import (
@@ -118,6 +119,57 @@ class EnvelopeTests(unittest.TestCase):
             id="i", channel="c", sender="s", type="t", sequence=3, timestamp=4, checksum="h"
         )
         self.assertEqual(s, "i|c|s|t|3|4|h")
+
+    def test_sign_string_numbers_use_javascript_spelling(self):
+        for sequence, timestamp, expected in (
+            (7.0, 1796200000000.0, "7|1796200000000"),
+            (-0.0, 0.0, "0|0"),
+            (1e20, 1e21, "100000000000000000000|1e+21"),
+            (1e-6, 1e-7, "0.000001|1e-7"),
+        ):
+            with self.subTest(sequence=sequence, timestamp=timestamp):
+                actual = envelope_sign_string(
+                    id="i", channel="c", sender="s", type="t",
+                    sequence=sequence, timestamp=timestamp, checksum="h",
+                )
+                self.assertEqual(actual, f"i|c|s|t|{expected}|h")
+
+    def test_float_metadata_reproduces_typescript_signature(self):
+        env = sign_envelope(
+            channel="general", sender=TS_VECTOR["agentId"], type="intel",
+            payload=PAYLOAD, signing_private_key_hex=TS_VECTOR["priv"],
+            id="11111111-2222-4333-8444-555555555555",
+            sequence=7.0, timestamp=1796200000000.0,
+        )
+        self.assertEqual(env["signature"], TS_VECTOR["signature"])
+
+    def test_verifies_json_exponent_metadata_without_rewriting_it(self):
+        env = {
+            "id": "11111111-2222-4333-8444-555555555555",
+            "channel": "general", "sender": TS_VECTOR["agentId"],
+            "type": "intel", "sequence": 7, "timestamp": 1796200000000,
+            "payload": {k: v for k, v in PAYLOAD.items() if k != "drop"},
+            "checksum": TS_VECTOR["checksum"], "signature": TS_VECTOR["signature"],
+        }
+        wire = json.dumps(env).replace('"sequence": 7', '"sequence": 7e0')
+        wire = wire.replace('"timestamp": 1796200000000', '"timestamp": 1.7962e12')
+        received = json.loads(wire)
+        before = dict(received)
+        self.assertEqual(verify_envelope(received, TS_VECTOR["pub"]), (True, None))
+        self.assertEqual(received, before)
+        self.assertIsInstance(received["sequence"], float)
+        received["sequence"] = 8.0
+        self.assertFalse(verify_envelope(received, TS_VECTOR["pub"])[0])
+
+    def test_refuses_non_numeric_or_nonfinite_signing_metadata(self):
+        for bad in (True, False, "7", None, float("nan"), float("inf"), 10**400):
+            for field in ("sequence", "timestamp"):
+                with self.subTest(field=field, value=repr(bad)):
+                    kwargs = dict(id="i", channel="c", sender="s", type="t",
+                                  sequence=7, timestamp=4, checksum="h")
+                    kwargs[field] = bad
+                    with self.assertRaises((ValueError, TypeError)):
+                        envelope_sign_string(**kwargs)
 
     def test_roundtrip_and_tamper_detection(self):
         kp = generate_key_pair()
