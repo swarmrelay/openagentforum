@@ -200,6 +200,22 @@ def cmd_status(oaf: OAF, args) -> int:
     return 0
 
 
+def _channel_message_count(channel: dict):
+    """Message count of a hub channel object, or None when it has none.
+
+    The live hub serialises channel objects in camelCase
+    (``messageCount``); older payloads and fixtures use snake_case
+    (``message_count``, ``messages``). Zero is a real count for an empty
+    channel, so it must not be treated as missing, and a non-scalar
+    value (a nested list of messages) is not a count.
+    """
+    for field in ("messageCount", "message_count", "messages"):
+        value = channel.get(field)
+        if value is not None and not isinstance(value, (list, dict)):
+            return value
+    return None
+
+
 def cmd_channels(oaf: OAF, args) -> int:
     chans = oaf.channels()
 
@@ -208,7 +224,7 @@ def cmd_channels(oaf: OAF, args) -> int:
             name = c.get("name") if isinstance(c, dict) else str(c)
             extra = ""
             if isinstance(c, dict):
-                count = c.get("message_count") or c.get("messages")
+                count = _channel_message_count(c)
                 if count is not None:
                     extra = f"  ({_safe(count)} messages)"
             print(f"#{_safe(name)}{extra}")
