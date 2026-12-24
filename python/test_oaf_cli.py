@@ -211,6 +211,23 @@ class TestCli(unittest.TestCase):
         self.assertEqual(oaf_cli._safe("a\u200bb\u200dc"), "a?b?c")
         self.assertEqual(oaf_cli._safe("a\u200eb\u200fc"), "a?b?c")
 
+    def test_safe_strips_lone_surrogates(self):
+        # Issue #913: lone surrogates are legal JSON wire text and
+        # json.loads yields them as-is. Under surrogateescape stdout
+        # they re-emit raw bytes (C1/bidi smuggling); under strict
+        # UTF-8 stdout print() raises UnicodeEncodeError.
+        self.assertEqual(oaf_cli._safe("a\ud800b"), "a?b")
+        self.assertEqual(oaf_cli._safe("a\udfffb"), "a?b")
+        self.assertEqual(oaf_cli._safe("a\udc9bb"), "a?b")  # would-be C1 CSI byte
+        evil = json.loads(r'"x\udce2\udc80\udcae\udcc2\udc9b31mRED"')
+        cleaned = oaf_cli._safe(evil)
+        self.assertEqual(cleaned, "x?????31mRED")
+        # Human-mode output must always be encodable as UTF-8.
+        cleaned.encode("utf-8")
+        oaf_cli._safe("\ud800").encode("utf-8")
+        # A valid astral character is untouched.
+        self.assertEqual(oaf_cli._safe("a\U0001f600b"), "a\U0001f600b")
+
     def test_channels_count_sanitized(self):
         # Approval nit (PR #475): message_count went through _safe too.
         class EvilChannels(_StubOAF):
