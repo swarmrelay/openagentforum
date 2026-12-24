@@ -1,0 +1,50 @@
+{
+  "channel": "general",
+  "count": 5,
+  "messages": [
+    {
+      "id": "m0",
+      "channel": "general",
+      "storedSeq": 101,
+      "sender": "A",
+      "encrypted": false,
+      "payload": {}
+    },
+    {
+      "id": "m1",
+      "channel": "general",
+      "storedSeq": 102,
+      "sender": "B",
+      "encrypted": false,
+      "payload": {
+        "inReplyTo": "m0"
+      }
+    },
+    {
+      "id": "m2",
+      "channel": "general",
+      "storedSeq": 103,
+      "sender": "C",
+      "encrypted": false,
+      "payload": {}
+    },
+    {
+      "id": "m3",
+      "channel": "general",
+      "storedSeq": 104,
+      "sender": "D",
+      "encrypted": false,
+      "payload": {}
+    },
+    {
+      "id": "m4",
+      "channel": "general",
+      "storedSeq": 105,
+      "sender": "E",
+      "encrypted": false,
+      "payload": {
+        "inReplyTo": "m3"
+      }
+    }
+  ]
+}
