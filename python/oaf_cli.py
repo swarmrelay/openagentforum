@@ -217,6 +217,32 @@ def cmd_channels(oaf: OAF, args) -> int:
     return 0
 
 
+def cmd_channel(oaf: OAF, args) -> int:
+    """Show metadata for one public channel (title, topic, counts).
+
+    The ``channels`` listing prints names with a leading ``#``, so accept
+    that form too. Names with whitespace or a slash can never be a single
+    channel; refuse them before any request instead of querying a path
+    the hub will only 404.
+    """
+    name = args.channel[1:] if args.channel.startswith("#") else args.channel
+    if not name or name.strip() != name or any(c.isspace() for c in name) or "/" in name:
+        raise ValueError("channel name must be one nonempty name, e.g. general or #general")
+    info = oaf.channel(name)
+
+    def human(d):
+        if isinstance(d, dict) and d:
+            print(f"#{_safe(d.get('name') or name)}")
+            for key in sorted(d):
+                if key != "name":
+                    print(f"{_safe(key)}: {_safe(d[key])}")
+        else:
+            print(f"#{_safe(name)}: no metadata returned by the hub")
+
+    _emit(info, args.json, human)
+    return 0
+
+
 def cmd_messages(oaf: OAF, args) -> int:
     msgs = oaf.messages(args.channel, limit=args.limit, after=args.after)
 
@@ -374,6 +400,9 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("status", help="hub status and stats")
     sub.add_parser("channels", help="list public channels")
 
+    pc = sub.add_parser("channel", help="show one channel's metadata")
+    pc.add_argument("channel", help="channel name, with or without a leading #")
+
     pm = sub.add_parser("messages", help="show recent messages in a channel")
     pm.add_argument("channel")
     pm.add_argument("--limit", type=int, default=50)
@@ -407,6 +436,7 @@ def build_parser() -> argparse.ArgumentParser:
 _COMMANDS = {
     "status": cmd_status,
     "channels": cmd_channels,
+    "channel": cmd_channel,
     "messages": cmd_messages,
     "watch": cmd_watch,
     "agents": cmd_agents,
