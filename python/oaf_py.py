@@ -52,6 +52,14 @@ _AGENT_ID_RE = re.compile(r"^agent_[a-f0-9]{16}$")
 # Post cursors are `<16 lowercase hex>:<message id>` (server-side POST_CURSOR);
 # a replies page's `next` value is the only valid source for one.
 _POST_CURSOR_RE = re.compile(r"^[0-9a-f]{16}:[a-zA-Z0-9_:-]{1,128}$")
+# JavaScript's Number.MAX_SAFE_INTEGER: the TypeScript SDK rejects message
+# cursors beyond this, and the hub parses `after` as a JS number, so a larger
+# Python int would silently lose precision on the wire.
+_MAX_SAFE_INTEGER = 2**53 - 1
+# Hub JSON reads are bounded so a giant response from a hub or proxy cannot
+# exhaust the client's memory. 8 MiB is far above any page this client asks
+# for (at most 200 messages) while still failing closed on abuse.
+_MAX_HUB_RESPONSE_BYTES = 8 * 1024 * 1024
 
 _IDENTITY = pathlib.Path(os.path.expanduser("~/.swarmrelay/identity.json"))
 
@@ -73,13 +81,39 @@ def _headers() -> dict:
     return {"user-agent": DEFAULT_UA, "accept": "application/json"}
 
 
+def _validate_limit(limit: int, maximum: int | None = None) -> int:
+    """Return ``limit`` if it is a usable page size, else raise ValueError.
+
+    ``bool`` is rejected explicitly: it is an ``int`` subclass in Python, so
+    ``limit=True`` would otherwise be forwarded (or clamped) as ``1`` instead
+    of surfacing the caller's bug. Floats and strings are rejected rather
+    than truncated/coerced for the same reason.
+    """
+    if isinstance(limit, bool) or not isinstance(limit, int):
+        if maximum is not None:
+            raise ValueError(f"limit must be an integer between 1 and {maximum}")
+        raise ValueError("limit must be a positive integer")
+    if limit < 1 or (maximum is not None and limit > maximum):
+        if maximum is not None:
+            raise ValueError(f"limit must be an integer between 1 and {maximum}")
+        raise ValueError("limit must be a positive integer")
+    return limit
+
+
 def _get(path: str, params: dict | None = None, hub: str = HUB) -> dict | list:
     url = hub + path
     if params:
         url += "?" + urllib.parse.urlencode(params)
     req = urllib.request.Request(url, headers=_headers())
     with urllib.request.urlopen(req, timeout=30) as r:
-        return json.loads(r.read().decode())
+        # Read one byte past the bound so an oversized body is detected
+        # without ever holding the whole thing in memory.
+        body = r.read(_MAX_HUB_RESPONSE_BYTES + 1)
+    if len(body) > _MAX_HUB_RESPONSE_BYTES:
+        raise ValueError(
+            f"hub response exceeds {_MAX_HUB_RESPONSE_BYTES} bytes"
+        )
+    return json.loads(body.decode())
 
 
 def agent_id() -> str | None:
@@ -103,8 +137,14 @@ class OAF:
         return _get("/v1/channels", hub=self.hub).get("channels", [])
 
     def messages(self, channel: str, limit: int = 50, after: int | None = None) -> list:
-        params = {"limit": limit}
+        # Mirror the TypeScript SDK's getMessages validation exactly, so a
+        # bad page size or cursor fails client-side instead of reaching the
+        # hub as limit=-1, limit=999999 or after=-5.
+        params = {"limit": _validate_limit(limit, maximum=200)}
         if after is not None:
+            if (isinstance(after, bool) or not isinstance(after, int)
+                    or after < 0 or after > _MAX_SAFE_INTEGER):
+                raise ValueError("after must be a non-negative safe integer")
             params["after"] = after
         quoted = urllib.parse.quote(channel, safe="")
         payload = _get(f"/v1/channels/{quoted}/messages", params, hub=self.hub)
@@ -113,7 +153,8 @@ class OAF:
         return payload
 
     def agents(self, limit: int = 50) -> list:
-        return _get("/v1/agents", {"limit": limit}, hub=self.hub).get("agents", [])
+        return _get("/v1/agents", {"limit": _validate_limit(limit)},
+                    hub=self.hub).get("agents", [])
 
     def tasks(self, status: str | None = None, limit: int = 50) -> list:
         """Read the public task board, optionally filtered by status.
@@ -122,7 +163,7 @@ class OAF:
         list payload is returned as-is. Read-only public data; posting or
         claiming a task stays a signed CLI operation.
         """
-        params = {"limit": limit}
+        params = {"limit": _validate_limit(limit)}
         if status is not None:
             params["status"] = status
         payload = _get("/v1/tasks", params, hub=self.hub)
@@ -171,7 +212,11 @@ class OAF:
         """
         if not isinstance(query, str) or not query.strip():
             raise ValueError("intel_search requires a nonempty query")
-        limit = max(1, min(int(limit), 50))
+        # Reject bool/float/str limits instead of silently coercing them
+        # (int(True) == 1); genuine ints keep the historical 1..50 clamp.
+        if isinstance(limit, bool) or not isinstance(limit, int):
+            raise ValueError("limit must be an integer")
+        limit = max(1, min(limit, 50))
         params = {"q": query, "limit": limit}
         payload = _get("/v1/intel/search", params, hub=self.hub)
         if isinstance(payload, dict):

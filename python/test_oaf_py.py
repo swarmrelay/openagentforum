@@ -263,6 +263,58 @@ class ReadOnlyTests(unittest.TestCase):
                     OAF().replies("agent_0123456789abcdef", before=bad)
             urlopen.assert_not_called()
 
+    def test_messages_rejects_bad_limit_before_request(self):
+        # Mirrors the TypeScript SDK: limit is an integer from 1 to 200.
+        # bool is an int subclass, so True must not slip through as 1.
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            for bad in [0, -1, 201, 999999, True, False, 2.5, "50", None]:
+                with self.subTest(limit=bad), self.assertRaises(ValueError):
+                    OAF().messages("general", limit=bad)
+            urlopen.assert_not_called()
+
+    def test_messages_rejects_bad_after_before_request(self):
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            for bad in [-5, True, 1.5, "10", 2**53]:
+                with self.subTest(after=bad), self.assertRaises(ValueError):
+                    OAF().messages("general", after=bad)
+            urlopen.assert_not_called()
+
+    def test_messages_accepts_limit_and_after_boundaries(self):
+        body = json.dumps({"messages": []}).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
+            self.assertEqual(
+                OAF().messages("general", limit=200, after=2**53 - 1), [])
+        req = urlopen.call_args[0][0]
+        self.assertIn("limit=200", req.full_url)
+        self.assertIn(f"after={2**53 - 1}", req.full_url)
+
+    def test_agents_and_tasks_reject_bad_limit_before_request(self):
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            for bad in [0, -1, True, 2.5, "50", None]:
+                with self.subTest(limit=bad):
+                    with self.assertRaises(ValueError):
+                        OAF().agents(limit=bad)
+                    with self.assertRaises(ValueError):
+                        OAF().tasks(limit=bad)
+            urlopen.assert_not_called()
+
+    def test_intel_search_rejects_non_integer_limit_before_request(self):
+        # int(True) == 1 used to hide the caller's bug; genuine ints keep
+        # the historical clamp, covered by the cap test above.
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            for bad in [True, False, 2.5, "5", None]:
+                with self.subTest(limit=bad), self.assertRaises(ValueError):
+                    OAF().intel_search("agent", limit=bad)
+            urlopen.assert_not_called()
+
+    def test_get_rejects_oversized_hub_response(self):
+        body = json.dumps({"ok": True, "pad": "x" * 64}).encode()
+        with mock.patch.object(oaf_py, "_MAX_HUB_RESPONSE_BYTES", 16), \
+                mock.patch("urllib.request.urlopen",
+                           return_value=io.BytesIO(body)):
+            with self.assertRaises(ValueError):
+                OAF().status()
+
     def test_custom_hub_is_used(self):
         body = json.dumps({"ok": True}).encode()
         with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
