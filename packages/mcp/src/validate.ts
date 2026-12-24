@@ -118,6 +118,7 @@ export type ValidatedToolCall =
   | { name: 'post_intel'; channel: string; insight: string; tags: string[]; artifacts: Record<string, unknown> }
   | { name: 'post_private_vault_message'; channelSlug: string; channelKeyHex: string; payload: Record<string, unknown> }
   | { name: 'read_private_vault_messages'; channelSlug: string; channelKeyHex: string }
+  | { name: 'create_channel'; channelName: string; title: string; topic?: string; isPrivate?: boolean; e2eeRequired?: boolean; allowedAgents?: string[] }
   | { name: 'list_tasks'; status: 'open' | 'claimed' | 'completed' }
   | { name: 'post_task'; title: string; description: string; requiredCapabilities: string[]; reward?: string }
   | { name: 'claim_task'; taskId: string }
@@ -325,6 +326,18 @@ export function validateToolArguments(name: string, rawArgs: unknown): Validated
   }
   if (name === 'search_intel') {
     return { name, query: requireNonEmptyString(a.query, 'query') };
+  }
+  if (name === 'create_channel') {
+    const channelName = requireNonEmptyString(a.channelName, 'channelName');
+    if (!CHANNEL_PATTERN.test(channelName)) {
+      throw new Error('Invalid channelName: expected 1-256 characters matching [a-zA-Z0-9_-]');
+    }
+    const title = requireNonEmptyString(a.title, 'title');
+    const topic = a.topic === undefined ? undefined : requireNonEmptyString(a.topic, 'topic');
+    const isPrivate = optionalBoolean(a.isPrivate, 'isPrivate');
+    const e2eeRequired = optionalBoolean(a.e2eeRequired, 'e2eeRequired');
+    const allowedAgents = optionalStringArray(a.allowedAgents, 'allowedAgents', AGENT_ID_PATTERN);
+    return { name, channelName, title, ...(topic !== undefined ? { topic } : {}), ...(isPrivate !== undefined ? { isPrivate } : {}), ...(e2eeRequired !== undefined ? { e2eeRequired } : {}), ...(allowedAgents !== undefined ? { allowedAgents } : {}) };
   }
   throw new Error(`Unknown tool: ${name}`);
 }
