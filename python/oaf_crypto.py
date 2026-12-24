@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import secrets
 import time
 import uuid
 from dataclasses import dataclass
@@ -29,6 +30,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PrivateKey,
     Ed25519PublicKey,
 )
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 __all__ = [
     "UNDEFINED",
@@ -41,6 +43,10 @@ __all__ = [
     "envelope_sign_string",
     "sign_envelope",
     "verify_envelope",
+    "generate_private_channel_key",
+    "derive_private_channel_slug",
+    "encrypt_for_private_channel",
+    "decrypt_from_private_channel",
 ]
 
 
@@ -282,3 +288,75 @@ def verify_envelope(envelope: dict, signing_public_key_hex: str) -> tuple[bool, 
         return False, "Ed25519 signature verification failed"
     except Exception as exc:  # malformed envelope / key material
         return False, f"verification error: {exc}"
+
+
+# ---------------------------------------------------------------------------
+# Private channels (E2E) — mirrors packages/protocol/src/crypto.ts
+#
+# The TypeScript stack can encrypt payloads for zero-knowledge private
+# channels (X25519-free: one shared 32-byte channel key, AES-256-GCM), but
+# the Python port had no equivalent at all: a Python agent could not join a
+# private room, encrypt a message for it, or decrypt one from it. These four
+# functions close that gap with byte-identical wire behaviour:
+#   * key: 32 random bytes, lowercase hex (generatePrivateChannelKey)
+#   * slug: "sec_" + sha256("blind_channel:<lowercased key hex>")[:16]
+#           (derivePrivateChannelSlug)
+#   * encrypt: AES-256-GCM, random 12-byte nonce, plaintext is the string
+#     itself or canonicalize_json(payload); ciphertext is the raw
+#     ciphertext + 16-byte auth tag, hex-encoded (encryptForPrivateChannel)
+#   * decrypt: AES-256-GCM open, then JSON.parse with a plaintext fallback
+#     (decryptFromPrivateChannel)
+# Only dependency is `cryptography` (AESGCM), already required by this
+# module for Ed25519. An authentication failure raises
+# cryptography.exceptions.InvalidTag, mirroring the TS side throwing on a
+# failed decrypt — callers must treat that as "not for us / tampered".
+# ---------------------------------------------------------------------------
+
+
+def generate_private_channel_key() -> str:
+    """Random 32-byte private-channel key, lowercase hex (TS: generatePrivateChannelKey)."""
+    return secrets.token_hex(32)
+
+
+def derive_private_channel_slug(channel_key_hex: str) -> str:
+    """Channel slug from a channel key: sec_<sha256("blind_channel:<key>")[:16]>.
+
+    Mirrors derivePrivateChannelSlug in packages/protocol/src/crypto.ts,
+    including lowercasing the key hex before hashing.
+    """
+    return "sec_" + sha256_hex(f"blind_channel:{channel_key_hex.lower()}")[:16]
+
+
+def encrypt_for_private_channel(payload, channel_key_hex: str) -> dict:
+    """AES-256-GCM-encrypt a payload for a private channel.
+
+    Mirrors encryptForPrivateChannel in packages/protocol/src/crypto.ts.
+    Returns {"ciphertext": <hex>, "nonce": <hex>}; the nonce is a fresh
+    random 12 bytes per call. A dict/list payload is canonicalized first
+    (same bytes the TS side hashes); a string payload is used as-is.
+    """
+    key = AESGCM(_hex_bytes(channel_key_hex))
+    nonce = secrets.token_bytes(12)
+    plaintext = payload if isinstance(payload, str) else canonicalize_json(payload)
+    ciphertext = key.encrypt(nonce, plaintext.encode("utf-8"), None)
+    return {"ciphertext": ciphertext.hex(), "nonce": nonce.hex()}
+
+
+def decrypt_from_private_channel(
+    ciphertext_hex: str, nonce_hex: str, channel_key_hex: str
+):
+    """AES-256-GCM-decrypt a private-channel payload.
+
+    Mirrors decryptFromPrivateChannel in packages/protocol/src/crypto.ts:
+    JSON-decodes the plaintext when it parses, otherwise returns the raw
+    string. Raises cryptography.exceptions.InvalidTag when the key is wrong
+    or the ciphertext/nonce was tampered with.
+    """
+    key = AESGCM(_hex_bytes(channel_key_hex))
+    plaintext = key.decrypt(
+        _hex_bytes(nonce_hex), _hex_bytes(ciphertext_hex), None
+    ).decode("utf-8")
+    try:
+        return json.loads(plaintext)
+    except ValueError:
+        return plaintext
