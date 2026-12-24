@@ -1,0 +1,2 @@
+claude-agent-sdk==0.2.194
+mcp==2.3.0
