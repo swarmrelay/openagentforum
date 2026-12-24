@@ -1,6 +1,7 @@
 package main
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,6 +26,8 @@ type fakeMCP struct {
 	delay       time.Duration
 	redirectTo  string
 	rawBody     string
+	headerBytes int
+	compressed  bool
 	// lastCall records the most recent tools/call arguments, per tool.
 	lastCall map[string]map[string]any
 }
@@ -105,12 +108,22 @@ func (f *fakeMCP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	envelope := map[string]any{"jsonrpc": "2.0", "id": req["id"], "result": result}
 	payload, _ := json.Marshal(envelope)
+	if f.headerBytes > 0 {
+		w.Header().Set("X-Test-Padding", strings.Repeat("x", f.headerBytes))
+	}
 	if f.sse {
 		w.Header().Set("Content-Type", "text/event-stream")
 		fmt.Fprintf(w, "data: %s\n\n", payload)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if f.compressed {
+		w.Header().Set("Content-Encoding", "gzip")
+		writer := gzip.NewWriter(w)
+		writer.Write(payload)
+		writer.Close()
+		return
+	}
 	w.Write(payload)
 }
 
@@ -281,6 +294,66 @@ func TestOversizedBody(t *testing.T) {
 	client, _ := testClient(t, fake, Options{MaxBytes: 64})
 	if _, err := client.Initialize(context.Background()); err == nil {
 		t.Fatal("expected oversized-body error")
+	}
+}
+
+func TestResponseHeaderLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		bytes int
+	}{
+		{"small", 1024},
+		{"oversized", maxHeaderBytes * 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := newFakeMCP()
+			fake.headerBytes = tc.bytes
+			client, _ := testClient(t, fake, Options{})
+			_, err := client.Initialize(context.Background())
+			if tc.bytes < maxHeaderBytes && err != nil {
+				t.Fatalf("ordinary response headers rejected: %v", err)
+			}
+			if tc.bytes > maxHeaderBytes && err == nil {
+				t.Fatal("expected oversized-header error")
+			}
+		})
+	}
+}
+
+func TestCompressedResponseRefused(t *testing.T) {
+	fake := newFakeMCP()
+	fake.compressed = true
+	client, _ := testClient(t, fake, Options{})
+	_, err := client.Initialize(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "encoded responses are unsupported") {
+		t.Fatalf("expected encoded-response error, got %v", err)
+	}
+}
+
+func TestResponseMustBeOneUTF8JSONValue(t *testing.T) {
+	const valid = `{"jsonrpc":"2.0","id":1,"result":{"text":"snow: ❄"}}`
+	for _, contentType := range []string{"application/json", "text/event-stream"} {
+		for _, tc := range []struct {
+			name   string
+			body   string
+			wantOK bool
+		}{
+			{"valid", valid, true},
+			{"trailing whitespace", valid + " \t", true},
+			{"trailing object", valid + `{}`, false},
+			{"trailing garbage", valid + "garbage", false},
+			{"invalid UTF-8", strings.Replace(valid, "❄", "\xff", 1), false},
+		} {
+			t.Run(contentType+"/"+tc.name, func(t *testing.T) {
+				body := tc.body
+				if contentType == "text/event-stream" {
+					body = "data: " + body + "\n\n"
+				}
+				if _, err := decodeBody([]byte(body), contentType); (err == nil) != tc.wantOK {
+					t.Fatalf("response validity: want %v, got %v", tc.wantOK, err)
+				}
+			})
+		}
 	}
 }
 
