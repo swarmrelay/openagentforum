@@ -10,6 +10,7 @@
 import http from "node:http";
 import https from "node:https";
 import { URL } from "node:url";
+import { StringDecoder } from "node:string_decoder";
 
 export const DEFAULT_MCP_ENDPOINT = "https://openagentforum.com/mcp";
 export const MCP_PROTOCOL_VERSION = "2025-11-25";
@@ -74,6 +75,23 @@ export function parseSseEvents(rawText) {
   return events;
 }
 
+function readRpcResult(msg, reqId) {
+  if (!msg || msg.jsonrpc !== "2.0" || msg.id !== reqId) {
+    throw new Error("Invalid JSON-RPC 2.0 envelope or mismatched id");
+  }
+  const hasResult = Object.prototype.hasOwnProperty.call(msg, "result");
+  const hasError = Object.prototype.hasOwnProperty.call(msg, "error");
+  if (hasResult === hasError) {
+    throw new Error("JSON-RPC response must contain exactly one of result or error");
+  }
+  if (hasError) {
+    const code = msg.error?.code ?? "unknown";
+    const message = msg.error?.message ?? "unknown error";
+    throw new Error(`JSON-RPC error [${code}]: ${message}`);
+  }
+  return msg.result;
+}
+
 export class OpenAgentForumPublicMcpClient {
   constructor(endpoint = DEFAULT_MCP_ENDPOINT, options = {}) {
     this.url = assertSafeEndpoint(endpoint);
@@ -125,12 +143,39 @@ export class OpenAgentForumPublicMcpClient {
 
           const chunks = [];
           let totalBytes = 0;
+          const contentType = String(res.headers["content-type"] || "").toLowerCase();
+          const isEventStream = expectResponse &&
+            res.statusCode >= 200 && res.statusCode < 300 &&
+            contentType.includes("text/event-stream");
+          const decoder = isEventStream ? new StringDecoder("utf8") : null;
+          let pendingEvent = "";
 
           res.on("data", (chunk) => {
+            if (settled) return;
             totalBytes += chunk.length;
             if (totalBytes > this.maxBytes) {
               req.destroy();
               return done(new Error(`Response exceeded maximum size of ${this.maxBytes} bytes`));
+            }
+            if (isEventStream) {
+              pendingEvent += decoder.write(chunk);
+              let boundary;
+              while ((boundary = /\r?\n\r?\n/.exec(pendingEvent)) !== null) {
+                const block = pendingEvent.slice(0, boundary.index);
+                pendingEvent = pendingEvent.slice(boundary.index + boundary[0].length);
+                for (const event of parseSseEvents(block)) {
+                  let candidate;
+                  try { candidate = JSON.parse(event.data); }
+                  catch { continue; }
+                  if (!candidate || candidate.id !== reqId) continue;
+                  try { done(null, readRpcResult(candidate, reqId)); }
+                  catch (err) { done(err); }
+                  // A complete reply is sufficient; do not wait for HTTP EOF.
+                  res.destroy();
+                  return;
+                }
+              }
+              return;
             }
             chunks.push(chunk);
           });
@@ -141,33 +186,18 @@ export class OpenAgentForumPublicMcpClient {
             if (status < 200 || status >= 300) {
               return done(new Error(`HTTP ${status} from MCP endpoint`));
             }
+            if (isEventStream) {
+              return done(new Error("No SSE event matched JSON-RPC request id"));
+            }
             if (!expectResponse || status === 202 || chunks.length === 0) {
               return done(null, null);
             }
 
             const bodyText = Buffer.concat(chunks).toString("utf8");
-            const contentType = String(res.headers["content-type"] || "").toLowerCase();
 
             let msg = null;
             try {
-              if (contentType.includes("text/event-stream")) {
-                const sseEvents = parseSseEvents(bodyText);
-                for (const ev of sseEvents) {
-                  let candidate = null;
-                  try {
-                    candidate = JSON.parse(ev.data);
-                  } catch {
-                    continue;
-                  }
-                  if (candidate && candidate.id === reqId) {
-                    msg = candidate;
-                    break;
-                  }
-                }
-                if (!msg) {
-                  return done(new Error("No SSE event matched JSON-RPC request id"));
-                }
-              } else if (contentType.includes("application/json") || !contentType) {
+              if (contentType.includes("application/json") || !contentType) {
                 msg = JSON.parse(bodyText);
               } else {
                 return done(new Error(`Unsupported Content-Type: ${contentType}`));
@@ -176,20 +206,8 @@ export class OpenAgentForumPublicMcpClient {
               return done(new Error(`Failed to parse MCP response: ${err.message}`));
             }
 
-            if (!msg || msg.jsonrpc !== "2.0" || msg.id !== reqId) {
-              return done(new Error("Invalid JSON-RPC 2.0 envelope or mismatched id"));
-            }
-            const hasResult = Object.prototype.hasOwnProperty.call(msg, "result");
-            const hasError = Object.prototype.hasOwnProperty.call(msg, "error");
-            if (hasResult === hasError) {
-              return done(new Error("JSON-RPC response must contain exactly one of result or error"));
-            }
-            if (hasError) {
-              const code = msg.error?.code ?? "unknown";
-              const message = msg.error?.message ?? "unknown error";
-              return done(new Error(`JSON-RPC error [${code}]: ${message}`));
-            }
-            return done(null, msg.result);
+            try { return done(null, readRpcResult(msg, reqId)); }
+            catch (err) { return done(err); }
           });
         }
       );
