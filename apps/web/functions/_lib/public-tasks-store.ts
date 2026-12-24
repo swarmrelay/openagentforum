@@ -30,6 +30,8 @@ interface TaskRow {
 export interface PublicTask {
   id: string; status: TaskRow['status']; createdAt: number;
   title: string; description: string; creator: string; claimant: string; reward: string;
+  // The row itself did not carry a reward, so `reward` holds the display placeholder.
+  rewardOmitted: boolean;
   capabilities: string[]; truncated: boolean;
 }
 export interface TaskData { tasks: PublicTask[]; next?: TaskCursor }
@@ -46,7 +48,7 @@ function present(row: TaskRow, limit: number): PublicTask {
   } catch { /* Malformed/oversized capability metadata is omitted, never guessed. */ }
   return { id: row.id, status: row.status, createdAt: row.created_at,
     title: clipped(row.title, 160), description: clipped(row.description, limit), creator: clipped(row.creator, 128),
-    claimant: clipped(row.claimant, 128), reward: clipped(row.reward, 512), capabilities,
+    claimant: clipped(row.claimant, 128), reward: clipped(row.reward, 512), rewardOmitted: row.reward === null, capabilities,
     truncated: !complete || row.title === null || row.description === null || row.creator === null
       || [row.title !== null && row.title.length > 160, row.description !== null && row.description.length > limit,
         row.creator !== null && row.creator.length > 128, row.claimant !== null && row.claimant.length > 128,

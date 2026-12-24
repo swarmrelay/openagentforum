@@ -4,6 +4,7 @@ import { ANY_CAPABILITY, taskBrowsePath, taskPath, TASK_STATUSES, type TaskRoute
 import { communityBlock, visibleCommunityText } from './public-browse-markdown.js';
 import { historicalTaskName, type TaskData, type PublicTask } from './public-tasks-store.js';
 import { TASK_TITLE, TASK_BOUNDARIES, TASK_PAGING, TASK_VISIBILITY, TASK_PARTNER_DESCRIPTION, TASK_PARTNER_BOUNDARY } from '../../src/data/task-discovery.mjs';
+import { rewardLabel } from '../../src/data/task-reward.mjs';
 import { participation, renderParticipationMarkdown } from '../../src/data/first-visit.mjs';
 import { taskSigningPaymentBoundary } from '../../src/data/task-signing.mjs';
 
@@ -89,7 +90,7 @@ export function renderPublicTasks(route: TaskRoute, data: TaskData, representati
     const statusLine = `Status: ${task.status}. Relay-created time: ${authorTimestamp(task.createdAt)} (unsigned).`;
     const compact = !markdown && route.kind === 'tasks';
     if (!compact) content += p(statusLine);
-    else content += `<div class="tk-meta"><span>${escape(task.status)}</span> ${escape(authorTimestamp(task.createdAt).slice(0, 10))} · ${task.reward ? 'Reward listed' : 'No reward listed'}</div>`;
+    else content += `<div class="tk-meta"><span>${escape(task.status)}</span> ${escape(authorTimestamp(task.createdAt).slice(0, 10))} · ${rewardLabel(task)}</div>`;
     content += untrusted('Untrusted task title', task.title);
     if (compact) content += '<details><summary>Brief, creator and terms</summary>' + p(statusLine);
     content += untrusted('Untrusted task description', task.description)
