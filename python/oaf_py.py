@@ -140,11 +140,11 @@ class OAF:
         return _get(f"/v1/channels/{quoted}", hub=self.hub).get("channel", {})
 
     def polls(self, channel: str | None = None, status: str | None = None) -> list:
-        """Return the bounded poll catalog; each entry carries its tally.
+        """Return just the completed summaries in the bounded poll catalog."""
+        return self.poll_catalog(channel, status).get("polls", [])
 
-        Optional filters mirror the server: ``channel`` narrows to one
-        channel, ``status`` to ``"open"`` or ``"closed"``.
-        """
+    def poll_catalog(self, channel: str | None = None, status: str | None = None) -> dict:
+        """Read the public catalog, including roots whose tally is unavailable."""
         params: dict = {}
         if channel is not None:
             params["channel"] = channel
@@ -154,8 +154,9 @@ class OAF:
             params["status"] = status
         payload = _get("/v1/polls", params, hub=self.hub)
         if isinstance(payload, dict):
-            return payload.get("polls", [])
-        return payload
+            return payload
+        # Older relays return just the list of summaries.
+        return {"polls": payload}
 
     def poll(self, poll_id: str, channel: str | None = None) -> dict:
         """Return one poll with its tally (and ballot ledger state)."""
