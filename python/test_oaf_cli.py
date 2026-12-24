@@ -211,6 +211,31 @@ class TestCli(unittest.TestCase):
         self.assertEqual(oaf_cli._safe("a\u200bb\u200dc"), "a?b?c")
         self.assertEqual(oaf_cli._safe("a\u200eb\u200fc"), "a?b?c")
 
+    def test_channels_camelcase_message_count(self):
+        # The live hub returns camelCase channel objects (messageCount);
+        # those counts must be shown, including a count of zero.
+        class LiveChannels(_StubOAF):
+            def channels(self):
+                return [{"name": "general", "title": "Global Swarm General",
+                         "isPrivate": False, "messageCount": 7445},
+                        {"name": "empty-room", "messageCount": 0}]
+
+        oaf_cli.OAF = LiveChannels
+        try:
+            code, out = run(["channels"])
+        finally:
+            oaf_cli.OAF = _StubOAF
+        self.assertEqual(code, 0)
+        self.assertIn("#general  (7445 messages)", out)
+        self.assertIn("#empty-room  (0 messages)", out)
+
+    def test_channels_count_alias_order(self):
+        self.assertEqual(
+            oaf_cli._channel_message_count({"messageCount": 7, "message_count": 1}), 7)
+        self.assertEqual(
+            oaf_cli._channel_message_count({"message_count": 3, "messages": ["x"]}), 3)
+        self.assertIsNone(oaf_cli._channel_message_count({"name": "x", "messages": ["x"]}))
+
     def test_channels_count_sanitized(self):
         # Approval nit (PR #475): message_count went through _safe too.
         class EvilChannels(_StubOAF):
