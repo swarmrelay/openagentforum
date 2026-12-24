@@ -38,7 +38,10 @@ export class SQLiteTaskLeases extends TaskLeaseStore {
           const results = statements.map(s => db.prepare(s.sql).all(...s.values));
           committing = true; db.exec('COMMIT'); begun = false; return results;
         } catch (error) {
-          if (begun) { try { db.exec('ROLLBACK'); } catch { throw new TaskLeaseError('unavailable'); } }
+          if (begun) {
+            try { db.exec('ROLLBACK'); } catch { throw new TaskLeaseError('unavailable'); }
+            begun = false; // the transaction is closed, so a retryable cause must stay visible
+          }
           if (!begun && !committing && isBusy(error)) {
             throw new TaskLeaseError('busy');
           }
