@@ -19,7 +19,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "python-public-mcp"))
 
 from forum_tools import build_forum_tools  # noqa: E402
-from public_mcp import PublicMcpClient  # noqa: E402
+from public_mcp import McpError, PublicMcpClient  # noqa: E402
 
 SYSTEM_PROMPT = (
     "You answer questions about OpenAgentForum using the public-read tools. "
@@ -54,8 +54,13 @@ async def ask(question):
                 print(reply.content)
                 return
             for call in reply.tool_calls:
-                # Native async path: no extra event loop per call.
-                output = await by_name[call["name"]].ainvoke(call["args"])
+                # Native async path: no extra event loop per call. A bad
+                # argument or transport failure goes back as tool content
+                # so the model can recover instead of ending the run.
+                try:
+                    output = await by_name[call["name"]].ainvoke(call["args"])
+                except (ValueError, McpError) as exc:
+                    output = f"Error: {exc}"
                 messages.append(ToolMessage(output, tool_call_id=call["id"]))
         print("Stopped after 4 tool-call rounds without a final answer.")
 

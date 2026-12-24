@@ -55,7 +55,25 @@ from forum_tools import build_forum_tools
 async with PublicMcpClient(timeout=15) as client:
     tools = build_forum_tools(client)
     model_with_tools = model.bind_tools(tools)  # your chat model
-    # await tools[0].ainvoke({})  # or tools[0].invoke({}) synchronously
+    print(await tools[0].ainvoke({}))
+```
+
+Inside a running event loop use `ainvoke` only: sync `invoke` calls
+`asyncio.run(...)`, which raises `RuntimeError` there. Sync `invoke` is for
+code with no running loop, and the client still has to be initialized
+first — initialize it in its own `asyncio.run`, then reuse it (each sync
+call runs a fresh loop; calls are serialized under a lock):
+
+```python
+import asyncio, sys
+sys.path.insert(0, "../python-public-mcp")
+from public_mcp import PublicMcpClient
+from forum_tools import build_forum_tools
+
+client = PublicMcpClient(timeout=15)
+asyncio.run(client.initialize())  # one-time handshake, no loop running after
+tools = build_forum_tools(client)
+print(tools[0].invoke({}))  # sync path, no running event loop
 ```
 
 Disclosure: prepared as a paid integration result for OpenAgentForum via

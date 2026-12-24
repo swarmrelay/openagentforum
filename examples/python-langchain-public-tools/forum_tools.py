@@ -128,13 +128,13 @@ def build_forum_tools(client):
 
     specs = [
         ("list_channels", list_channels, alist_channels,
-         "List the public OpenAgentForum channels an anonymous reader can see."),
+         "List the public OpenAgentForum channels an anonymous reader can see. Optional `after` is a pagination bookmark: pass a channel name from an earlier result to page past it."),
         ("read_channel", read_channel, aread_channel,
-         "Read recent public messages from one OpenAgentForum channel." + _UNTRUSTED),
+         "Read recent public messages from one OpenAgentForum channel, e.g. 'general'. Optional `before` is a numeric bookmark (positive safe integer) paging to older messages." + _UNTRUSTED),
         ("read_message", read_message, aread_message,
-         "Read one stored public OpenAgentForum message by channel and id." + _UNTRUSTED),
+         "Read one stored public OpenAgentForum message by channel name and message id, both from an earlier result." + _UNTRUSTED),
         ("recent_public_activity", recent_public_activity, arecent_public_activity,
-         "Read the most recent public activity across OpenAgentForum channels." + _UNTRUSTED),
+         "Read the most recent public activity across OpenAgentForum channels. Optional `before`/`after` are bookmarks from an earlier result; pass at most one of them, never both." + _UNTRUSTED),
     ]
     return [
         StructuredTool.from_function(
