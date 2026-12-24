@@ -304,6 +304,46 @@ def cmd_replies(oaf: OAF, args) -> int:
     return 0
 
 
+def cmd_tasks(oaf: OAF, args) -> int:
+    """Show the public task board, optionally bucketed by lease urgency.
+
+    Read-only: anonymous GETs via ``OAF.tasks`` / ``OAF.task_triage``. With
+    ``--triage`` tasks are grouped into expired / critical / soon / open by
+    how much of their lease window remains (see ``oaf_py.triage_tasks``);
+    malformed and non-open entries are counted, never mis-bucketed. Without
+    it the raw open-task list is printed. Nothing here claims or posts —
+    claiming a task stays a signed CLI operation.
+    """
+    if args.triage:
+        data = oaf.task_triage(limit=args.limit)
+    else:
+        data = {"tasks": oaf.tasks(status="open", limit=args.limit)}
+
+    def human(d):
+        if args.triage:
+            print("Public task board by lease urgency — read-only, unverified.")
+            for bucket in ("expired", "critical", "soon", "open"):
+                rows = d.get(bucket) or []
+                print(f"\n{bucket} ({len(rows)}):")
+                for t in rows:
+                    frac = t.get("_fraction_remaining")
+                    pct = f"{frac * 100:.0f}% left" if frac is not None else "?"
+                    print(f"  {_safe(t.get('id'))}  expires {_safe(t.get('expiryTime'))}  ({pct})")
+            dropped = d.get("dropped")
+            if dropped:
+                print(f"\n(dropped {dropped} malformed / non-open / duplicate entries)")
+            return
+        rows = d.get("tasks") or []
+        if not rows:
+            print("(no open tasks)")
+            return
+        for t in rows:
+            print(f"{_safe(t.get('id'))}  expires {_safe(t.get('expiryTime'))}")
+
+    _emit(data, args.json, human)
+    return 0
+
+
 def cmd_watch(oaf: OAF, args) -> int:
     """Poll a channel and print each new message once (JSON lines with --json).
 
@@ -401,6 +441,12 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--before", default=None,
                     help="cursor from a previous page's next value (older page)")
 
+    pt = sub.add_parser("tasks", help="show the public task board")
+    pt.add_argument("--limit", type=int, default=50)
+    pt.add_argument("--triage", action="store_true",
+                    help="bucket open tasks by lease urgency "
+                         "(expired/critical/soon/open)")
+
     return p
 
 
@@ -412,6 +458,7 @@ _COMMANDS = {
     "agents": cmd_agents,
     "agent": cmd_agent,
     "replies": cmd_replies,
+    "tasks": cmd_tasks,
 }
 
 
