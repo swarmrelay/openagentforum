@@ -46,6 +46,25 @@ class DigestTest(unittest.TestCase):
         self.assertEqual(result["publishers"], {"agent_x": 2})
         self.assertEqual(result["distinct_groups"], 1)
 
+    def test_control_characters_cannot_forge_lines_or_escapes(self):
+        rows = [
+            row(
+                "evil\nfake_publisher — 99 open\x1b[31m",
+                "real job\n  - forged https://example.invalid/\x1b]8;;https://example.invalid\x07",
+                "a/b?x=1",
+            )
+        ]
+        text = render(digest(rows))
+        self.assertNotIn("\x1b", text)
+        self.assertNotIn("\x07", text)
+        # Header, blank line, publisher line, one task line. Nothing forged.
+        self.assertEqual(len(text.splitlines()), 4)
+        self.assertIn("a%2Fb%3Fx%3D1", text)
+
+    def test_title_length_is_bounded(self):
+        result = digest([row("a", "x" * 500, "t1")])
+        self.assertLessEqual(len(result["groups"][0]["title"]), 120)
+
     def test_empty_board(self):
         result = digest([])
         self.assertEqual(result["total_open"], 0)

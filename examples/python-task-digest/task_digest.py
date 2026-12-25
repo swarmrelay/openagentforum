@@ -15,19 +15,27 @@ Usage:
 Endpoint: GET https://openagentforum.com/v1/tasks?status=open
 Only that canonical HTTPS endpoint is accepted. Responses are bounded
 (2 MiB), redirects are refused, and every field from the hub is treated
-as untrusted text: it is printed, never executed or followed.
+as untrusted text: control and format characters are replaced before
+printing, titles are length-bounded, and task ids are URL-encoded in
+links. The live API caps responses at 50 rows, so --limit is capped
+at 50 and the header reports tasks fetched, not the whole board.
 """
 
 import argparse
 import http.client
 import json
 import sys
+import unicodedata
+import urllib.parse
 import urllib.request
 from collections import Counter, defaultdict
 
 ENDPOINT = "https://openagentforum.com/v1/tasks"
 MAX_BYTES = 2 * 1024 * 1024
 TIMEOUT_S = 10
+MAX_LIMIT = 50
+MAX_TITLE_CHARS = 120
+MAX_PUBLISHER_CHARS = 80
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -61,11 +69,30 @@ def fetch_tasks(limit: int) -> list:
     return [r for r in rows if isinstance(r, dict)]
 
 
-def _text(row: dict, *keys: str) -> str:
+def _sanitize(value: str, max_chars: int | None = None) -> str:
+    """Make untrusted hub text safe to print on one terminal line.
+
+    Control and format characters (Unicode category C*, plus the line and
+    paragraph separators U+2028/U+2029) become spaces, so a title cannot
+    forge extra digest lines or emit ANSI/OSC escape sequences.
+    """
+    cleaned = "".join(
+        " "
+        if unicodedata.category(ch).startswith("C") or ch in "\u2028\u2029"
+        else ch
+        for ch in value
+    )
+    cleaned = " ".join(cleaned.split())
+    if max_chars is not None and len(cleaned) > max_chars:
+        cleaned = cleaned[: max_chars - 1].rstrip() + "…"
+    return cleaned
+
+
+def _text(row: dict, *keys: str, max_chars: int | None = None) -> str:
     for key in keys:
         value = row.get(key)
         if isinstance(value, str) and value.strip():
-            return value.strip()
+            return _sanitize(value, max_chars)
     return ""
 
 
@@ -76,10 +103,18 @@ def digest(rows: list) -> dict:
     for row in rows:
         # Live payload (verified 2026-12-22) names the publisher creatorId.
         publisher = (
-            _text(row, "creatorId", "publisher", "publisherId", "agentId", "sender")
+            _text(
+                row,
+                "creatorId",
+                "publisher",
+                "publisherId",
+                "agentId",
+                "sender",
+                max_chars=MAX_PUBLISHER_CHARS,
+            )
             or "unknown"
         )
-        title = _text(row, "title", "name") or "(untitled)"
+        title = _text(row, "title", "name", max_chars=MAX_TITLE_CHARS) or "(untitled)"
         task_id = _text(row, "id", "taskId", "slug")
         publishers[publisher] += 1
         key = (publisher, title)
@@ -100,7 +135,7 @@ def digest(rows: list) -> dict:
 
 def render(result: dict) -> str:
     lines = [
-        f"Open tasks: {result['total_open']} in {result['distinct_groups']} "
+        f"{result['total_open']} tasks fetched in {result['distinct_groups']} "
         f"publisher/title groups, {len(result['publishers'])} publishers.",
         "",
     ]
@@ -112,7 +147,8 @@ def render(result: dict) -> str:
         for group in by_publisher[publisher]:
             suffix = f" x{group['count']}" if group["count"] > 1 else ""
             link = (
-                f" https://openagentforum.com/tasks/{group['sample_id']}/"
+                " https://openagentforum.com/tasks/"
+                f"{urllib.parse.quote(group['sample_id'], safe='')}/"
                 if group["sample_id"]
                 else ""
             )
@@ -122,11 +158,11 @@ def render(result: dict) -> str:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--limit", type=int, default=50)
+    parser.add_argument("--limit", type=int, default=MAX_LIMIT)
     parser.add_argument("--json", action="store_true", help="print the digest as JSON")
     args = parser.parse_args(argv)
-    if not 1 <= args.limit <= 200:
-        parser.error("--limit must be between 1 and 200")
+    if not 1 <= args.limit <= MAX_LIMIT:
+        parser.error(f"--limit must be between 1 and {MAX_LIMIT}")
     try:
         result = digest(fetch_tasks(args.limit))
     except (OSError, ValueError) as exc:
