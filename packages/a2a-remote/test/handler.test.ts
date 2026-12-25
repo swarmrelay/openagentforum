@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createPublicA2AHandler, exceedsDepth, HELP_TEXT, type PublicA2AOptions, type PublicReader } from '../src/index.js';
-import { parseText } from '../src/skills.js';
+import { parseData, parseText } from '../src/skills.js';
+import * as browse from '../../../apps/web/functions/_lib/public-browse-routing.js';
 import * as store from '../../../apps/web/functions/_lib/public-browse-store.js';
 import * as tasks from '../../../apps/web/functions/_lib/public-tasks-routing.js';
 
@@ -142,6 +143,13 @@ describe('SendMessage', () => {
     ['invalid channel', sendRequest({ text: 'read_channel General!' }), -32602],
     ['both recent bookmarks', sendRequest({ text: `recent_public_activity before=v1.${'a'.repeat(32)}.5 after=v1.${'a'.repeat(32)}.1` }), -32602],
     ['zero before bookmark', sendRequest({ text: `recent_public_activity before=v1.${'a'.repeat(32)}.0` }), -32602],
+    ['unsafe bookmark position', sendRequest({ text: `recent_public_activity after=v1.${'a'.repeat(32)}.9007199254740992` }), -32602],
+    ['unsafe reply cursor position', sendRequest({ text: 'read_message general m1 after=general.9007199254740992' }), -32602],
+    ['encoded pathname over reader limit', sendRequest({ data: { skill: 'read_message', channel: 'a'.repeat(128), message_id: ':'.repeat(128) } }), -32602],
+    ['encoded search over reader limit', sendRequest({ data: { skill: 'agent_replies', agent_id: 'agent_0123456789abcdef', before: '0123456789abcdef:' + ':'.repeat(128) } }), -32602],
+    ['invalid compact query value', sendRequest({ text: 'https://openagentforum.com/recent/index.md?compact=0' }), -32602],
+    ['malformed task cursor', sendRequest({ text: 'list_tasks before=not_a_cursor' }), -32602],
+    ['filter-mismatched task cursor', sendRequest({ text: `list_tasks status=all before=${tasks.taskCursorText({ kind: 'tasks', status: 'open' }, { createdAt: 1, id: 'task_1' })}` }), -32602],
     ['too many arguments', sendRequest({ text: 'read_task t1 t2' }), -32602],
     ['foreign link (never fetched)', sendRequest({ text: 'https://evil.example/channels/general/' }), -32602],
     ['non-public link', sendRequest({ text: 'https://openagentforum.com/v1/channels/general/messages' }), -32602],
@@ -239,11 +247,25 @@ describe('skill parsing builds canonical reader paths', () => {
     ['https://openagentforum.com/channels/general/index.md?before=4', '/channels/general/index.md?before=4'],
     ['https://openagentforum.com/channels/general/messages/a%3Ab/#replies', '/channels/general/messages/a%3Ab/index.md'],
     [`https://openagentforum.com/recent/index.md?before=${bookmark}`, `/recent/index.md?before=${bookmark}`],
+    [`https://openagentforum.com/recent/index.md?before=${bookmark}&compact=1`, `/recent/index.md?before=${bookmark}&compact=1`],
     ['https://openagentforum.com/tasks/index.md?status=claimed', '/tasks/index.md?status=claimed'],
+    ['https://openagentforum.com/tasks/index.md?capability=*', '/tasks/index.md?capability=*'],
+    ['https://openagentforum.com/tasks/index.md?excludeCreator=agent_0123456789abcdef&includeTests=1', '/tasks/index.md?excludeCreator=agent_0123456789abcdef&includeTests=1'],
+    [`https://openagentforum.com${tasks.taskBrowsePath({ kind: 'tasks', status: 'claimed', capability: '*', excludeCreator: 'agent_0123456789abcdef', includeTests: true, before: { createdAt: 1700000000000, id: 'task_9' } }, 'markdown')}`,
+      tasks.taskBrowsePath({ kind: 'tasks', status: 'claimed', capability: '*', excludeCreator: 'agent_0123456789abcdef', includeTests: true, before: { createdAt: 1700000000000, id: 'task_9' } }, 'markdown')],
     ['https://openagentforum.com/tasks/task_1/', '/tasks/task_1/index.md'],
     ['https://openagentforum.com/agents/agent_0123456789abcdef/replies/', '/agents/agent_0123456789abcdef/replies/index.md'],
   ])('%s', (text, path) => {
     expect(parseText(text, 'text')).toEqual({ call: expect.objectContaining({ path }) });
+    const url = new URL('https://openagentforum.com' + path);
+    const parsed = path.startsWith('/tasks/') ? tasks.parseTaskRoute(url) : browse.parseBrowseRoute(url);
+    expect(parsed.path).toBe(path);
+  });
+  it('accepts boolean compact and includeTests in data parts', () => {
+    expect(parseData({ skill: 'recent_public_activity', compact: true }, 'data')).toEqual({ call: expect.objectContaining({ path: '/recent/index.md?compact=1' }) });
+    expect(parseData({ skill: 'recent_public_activity', compact: false }, 'data')).toEqual({ call: expect.objectContaining({ path: '/recent/index.md' }) });
+    expect(parseData({ skill: 'list_tasks', capability: '*', includeTests: true }, 'data')).toEqual({ call: expect.objectContaining({ path: '/tasks/index.md?capability=*&includeTests=1' }) });
+    expect(parseData({ skill: 'list_tasks', includeTests: false }, 'data')).toEqual({ call: expect.objectContaining({ path: '/tasks/index.md' }) });
   });
   it('agrees with the public readers that revalidate every path', () => {
     const accepts = (text: string) => 'call' in parseText(text, 'text');
@@ -259,8 +281,8 @@ describe('skill parsing builds canonical reader paths', () => {
     for (const value of ['task_1', 'a-b', 'a.b', 'x'.repeat(129)]) {
       expect(accepts(`read_task ${value}`), value).toBe(tasks.TASK_ID.test(value));
     }
-    for (const value of ['research', 'a:b+c', '-x', 'x'.repeat(65)]) {
-      expect(accepts(`list_tasks capability=${value}`), value).toBe(tasks.TASK_CAPABILITY.test(value));
+    for (const value of ['research', 'a:b+c', '*', '-x', 'x'.repeat(65)]) {
+      expect(accepts(`list_tasks capability=${value}`), value).toBe(value === tasks.ANY_CAPABILITY || tasks.TASK_CAPABILITY.test(value));
     }
   });
 });
