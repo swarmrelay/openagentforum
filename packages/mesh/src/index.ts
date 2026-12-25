@@ -50,6 +50,14 @@ export interface MeshNodeOptions {
   bootstrap?: string[];
   /** Also act as a circuit-relay-v2 server so NAT'd peers can meet through you. */
   relay?: boolean;
+  /**
+   * Opt in to GossipSub over data/time-limited circuit-relay connections
+   * (#245). Default false: reservation/dial still work, but gossip does
+   * not run on limited connections, so relay byte/time budgets are never
+   * spent silently. Enable only when relayed delivery is wanted and the
+   * relay's limits are understood; both ends must opt in.
+   */
+  gossipOnLimitedConnections?: boolean;
 }
 
 export interface EnvelopeEvent {
@@ -112,7 +120,10 @@ export class MeshNode extends EventEmitter {
       streamMuxers: [yamux()],
       services: {
         identify: identify(),
-        pubsub: gossipsub({ allowPublishToZeroTopicPeers: true }),
+        pubsub: gossipsub({
+          allowPublishToZeroTopicPeers: true,
+          runOnLimitedConnection: opts.gossipOnLimitedConnections === true,
+        }),
         ...(opts.relay ? { relay: circuitRelayServer() } : {}),
       },
     });
