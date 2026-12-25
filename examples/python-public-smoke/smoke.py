@@ -12,7 +12,6 @@ boolean field-presence flags leave check_url().
 
 import http.client
 import json
-import math
 import ssl
 import urllib.error
 import urllib.request
@@ -34,17 +33,23 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+MAX_TIMEOUT = 300
+
+
 def _valid_timeout(timeout):
-    """A timeout must be a finite, positive number of seconds.
+    """A timeout must be a positive number of seconds, at most MAX_TIMEOUT.
 
     bool is an int subclass, so True would otherwise become a 1-second
-    timeout the caller never asked for. NaN and infinity make the
-    socket layer raise (or hang) instead of failing as a bounded check
-    result, and a non-positive value is a caller bug, not a slow hub.
+    timeout the caller never asked for. The range comparison alone
+    rejects NaN and infinity, and checking the bound before any float
+    conversion keeps huge ints (10**400) from raising OverflowError;
+    a huge float (1e300) would pass a finiteness check yet fail inside
+    socket.settimeout. A non-positive or absurd value is a caller bug,
+    not a slow hub.
     """
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
         return False
-    return math.isfinite(timeout) and timeout > 0
+    return 0 < timeout <= MAX_TIMEOUT
 
 
 class CheckResult:

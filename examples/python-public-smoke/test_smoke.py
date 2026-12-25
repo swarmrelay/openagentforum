@@ -138,9 +138,10 @@ class CheckUrlTests(unittest.TestCase):
         self.assertNotIn("secret", err or "")
 
     def test_invalid_timeout_never_reaches_opener(self):
-        for timeout in (0, -1, math.nan, math.inf, True, "10", None):
+        for timeout in (0, -1, math.nan, math.inf, True, "10", None,
+                        10 ** 400, 1e300, smoke.MAX_TIMEOUT + 1):
             with self.subTest(timeout=timeout):
-                op = FakeOpener(FakeResponse(200, b'{"channels": []}'))
+                op = FakeOpener(FakeResponse(200, b"{\"channels\": []}"))
                 ok, status, field_ok, err = smoke.check_url(
                     "https://openagentforum.com/v1/channels", "channels",
                     timeout=timeout, opener=op,
@@ -182,7 +183,7 @@ class RunChecksTests(unittest.TestCase):
         class Recording(FakeOpener):
             def open(self, url, timeout=None):
                 seen.append(timeout)
-                return FakeResponse(200, b'{"channels": [], "tasks": [], "transport": {}}')
+                return FakeResponse(200, b"{\"channels\": [], \"tasks\": [], \"transport\": {}}")
 
         results = smoke.run_checks(opener=Recording(), timeout=2.5)
         self.assertTrue(all(r.ok for r in results))
