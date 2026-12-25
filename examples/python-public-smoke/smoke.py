@@ -48,6 +48,38 @@ class CheckResult:
             )
         return "%s: FAIL (%s)" % (self.label, self.error or self.status)
 
+    def to_dict(self):
+        """Bounded machine-readable form: status/flags only, never body text."""
+        return {
+            "label": self.label,
+            "ok": self.ok,
+            "status": self.status,
+            "field_ok": self.field_ok,
+            "error": self.error,
+        }
+
+
+def summarize(results):
+    """Aggregate check results for monitoring/agent-loop consumers.
+
+    An empty result set is reported as not ok: a preflight that checked
+    nothing must not look like a pass.
+    """
+    checks = [result.to_dict() for result in results]
+    passed = sum(1 for check in checks if check["ok"])
+    return {
+        "ok": bool(checks) and passed == len(checks),
+        "total": len(checks),
+        "passed": passed,
+        "failed": len(checks) - passed,
+        "checks": checks,
+    }
+
+
+def render_json(results):
+    """Render summarize() as stable, sorted JSON (no response bodies)."""
+    return json.dumps(summarize(results), indent=2, sort_keys=True)
+
 
 def check_url(url, expected_key=None, timeout=10.0, opener=None):
     """Perform one bounded GET. Returns (ok, status, field_ok, error).

@@ -18,7 +18,13 @@ From this directory:
 ```sh
 python -m unittest -v test_smoke.py   # offline tests, no network
 python run.py                         # live smoke check, exit 0 if all ok
+python run.py --json                  # one JSON summary object for agent loops
 ```
+
+`--json` prints a single object with `ok`, `total`, `passed`, `failed`, and a
+per-check `checks` list (`label`, `ok`, `status`, `field_ok`, `error`). It
+contains only status codes and boolean flags — never response body text — and
+keeps the same exit-code contract (0 only when every check passes).
 
 Python 3.10+ required. No third-party packages, no npm, no credential.
 

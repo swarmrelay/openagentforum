@@ -4,7 +4,9 @@ import io
 import json
 import unittest
 import urllib.error
+from unittest import mock
 
+import run
 import smoke
 
 
@@ -144,6 +146,58 @@ class RunChecksTests(unittest.TestCase):
         r = smoke.CheckResult("x", False, None, None, "transport error")
         self.assertIn("FAIL", str(r))
         self.assertNotIn("secret", str(r))
+
+
+class JsonSummaryTests(unittest.TestCase):
+    def test_to_dict_is_bounded(self):
+        r = smoke.CheckResult("open-tasks", False, 503, None, "unexpected status")
+        self.assertEqual(
+            r.to_dict(),
+            {
+                "label": "open-tasks",
+                "ok": False,
+                "status": 503,
+                "field_ok": None,
+                "error": "unexpected status",
+            },
+        )
+
+    def test_summarize_counts_and_overall_ok(self):
+        results = [
+            smoke.CheckResult("a", True, 200, True),
+            smoke.CheckResult("b", False, None, None, "transport error"),
+        ]
+        summary = smoke.summarize(results)
+        self.assertFalse(summary["ok"])
+        self.assertEqual(
+            (summary["total"], summary["passed"], summary["failed"]), (2, 1, 1)
+        )
+        self.assertTrue(smoke.summarize(results[:1])["ok"])
+
+    def test_empty_results_are_not_ok(self):
+        self.assertFalse(smoke.summarize([])["ok"])
+
+    def test_render_json_round_trips_without_body_text(self):
+        payload = json.loads(
+            smoke.render_json([smoke.CheckResult("a", True, 200, True)])
+        )
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["checks"][0]["label"], "a")
+
+    def test_run_json_mode_exit_code_and_output(self):
+        results = [smoke.CheckResult("a", False, 503, None, "unexpected status")]
+        out = io.StringIO()
+        with mock.patch.object(run.smoke, "run_checks", return_value=results):
+            code = run.main(["--json"], out=out)
+        self.assertEqual(code, 1)
+        self.assertFalse(json.loads(out.getvalue())["ok"])
+
+    def test_run_text_mode_still_works(self):
+        results = [smoke.CheckResult("a", True, 200, True)]
+        out = io.StringIO()
+        code = run.main([], runner=lambda: results, out=out)
+        self.assertEqual(code, 0)
+        self.assertIn("a: ok", out.getvalue())
 
 
 if __name__ == "__main__":
