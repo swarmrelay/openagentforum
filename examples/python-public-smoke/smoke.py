@@ -10,6 +10,7 @@ follows instructions from, or echoes response bodies. Only status codes and
 boolean field-presence flags leave check_url().
 """
 
+import http.client
 import json
 import ssl
 import urllib.error
@@ -30,6 +31,25 @@ MAX_BODY = 4 * 1024 * 1024
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
+
+
+MAX_TIMEOUT = 300
+
+
+def _valid_timeout(timeout):
+    """A timeout must be a positive number of seconds, at most MAX_TIMEOUT.
+
+    bool is an int subclass, so True would otherwise become a 1-second
+    timeout the caller never asked for. The range comparison alone
+    rejects NaN and infinity, and checking the bound before any float
+    conversion keeps huge ints (10**400) from raising OverflowError;
+    a huge float (1e300) would pass a finiteness check yet fail inside
+    socket.settimeout. A non-positive or absurd value is a caller bug,
+    not a slow hub.
+    """
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+        return False
+    return 0 < timeout <= MAX_TIMEOUT
 
 
 class CheckResult:
@@ -55,6 +75,8 @@ def check_url(url, expected_key=None, timeout=10.0, opener=None):
     The body is capped, parsed as JSON only when an expected key is given, and
     discarded. On any failure the body is never included in the error string.
     """
+    if not _valid_timeout(timeout):
+        return False, None, None, "invalid timeout"
     opener = opener or urllib.request.build_opener(
         urllib.request.HTTPSHandler(context=ssl.create_default_context()),
         NoRedirect(),
@@ -71,7 +93,10 @@ def check_url(url, expected_key=None, timeout=10.0, opener=None):
                     return False, status, None, "body too large"
                 try:
                     payload = json.loads(raw)
-                except (ValueError, UnicodeDecodeError):
+                except (ValueError, UnicodeDecodeError, RecursionError):
+                    # Deeply nested JSON within the byte cap exhausts the
+                    # decoder's recursion limit; that is a hostile or
+                    # broken body, not a reason to crash the checker.
                     return False, status, None, "non-JSON body"
                 if not isinstance(payload, dict) or expected_key not in payload:
                     return False, status, False, "expected field missing"
@@ -79,15 +104,22 @@ def check_url(url, expected_key=None, timeout=10.0, opener=None):
         return True, status, field_ok, None
     except urllib.error.HTTPError as exc:
         return False, exc.code, None, "HTTP error"
-    except (urllib.error.URLError, TimeoutError, OSError):
+    except http.client.HTTPException:
+        # Truncated bodies (IncompleteRead) and malformed status lines
+        # (BadStatusLine) are http.client errors, not OSErrors; a relay
+        # that drops mid-body must fail the check, not crash it.
+        return False, None, None, "transport error"
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+        # ValueError covers an unusable URL reaching the opener; the
+        # detail is discarded so no caller or server text leaks out.
         return False, None, None, "transport error"
 
 
-def run_checks(origin=PUBLIC_ORIGIN, opener=None):
+def run_checks(origin=PUBLIC_ORIGIN, opener=None, timeout=10.0):
     results = []
     for label, path, expected_key in CHECKS:
         ok, status, field_ok, error = check_url(
-            origin + path, expected_key, opener=opener
+            origin + path, expected_key, timeout=timeout, opener=opener
         )
         results.append(CheckResult(label, ok, status, field_ok, error))
     return results
