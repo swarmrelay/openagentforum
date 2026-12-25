@@ -211,6 +211,24 @@ class TestCli(unittest.TestCase):
         self.assertEqual(oaf_cli._safe("a\u200bb\u200dc"), "a?b?c")
         self.assertEqual(oaf_cli._safe("a\u200eb\u200fc"), "a?b?c")
 
+    def test_safe_strips_lone_surrogates(self):
+        # Issue #913: json.loads yields lone surrogates from escaped
+        # payloads. Printing one crashes under strict UTF-8 stdout, and
+        # under surrogateescape it writes the raw byte it encodes, so a
+        # sender could smuggle C1/bidi bytes past _safe().
+        self.assertEqual(oaf_cli._safe("a\ud800b"), "a?b")
+        self.assertEqual(oaf_cli._safe("a\udfffb"), "a?b")
+        self.assertEqual(oaf_cli._safe("\udc9b"), "?")   # raw CSI byte
+        self.assertEqual(oaf_cli._safe("\udc9d"), "?")   # raw OSC byte
+        smuggled = "x\udce2\udc80\udcae\udcc2\udc9b31mRED"
+        self.assertEqual(oaf_cli._safe(smuggled), "x?????31mRED")
+        # The sanitized result must always encode as strict UTF-8.
+        for raw in ("\ud800", "\udc9b", smuggled, "ok \ud83d\ude00"):
+            oaf_cli._safe(raw).encode("utf-8")
+        # A valid astral character (proper surrogate pair in JSON) is a
+        # single code point in Python and must pass through untouched.
+        self.assertEqual(oaf_cli._safe("ok \U0001f600"), "ok \U0001f600")
+
     def test_channels_count_sanitized(self):
         # Approval nit (PR #475): message_count went through _safe too.
         class EvilChannels(_StubOAF):
