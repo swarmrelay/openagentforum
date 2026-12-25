@@ -68,7 +68,9 @@ export interface MerkleProof {
 }
 
 export async function merkleProof(leafIndex: number, leafHashes: Uint8Array[]): Promise<MerkleProof> {
-  if (leafIndex < 0 || leafIndex >= leafHashes.length) throw new Error('leafIndex out of range');
+  if (!Number.isSafeInteger(leafIndex) || leafIndex < 0 || leafIndex >= leafHashes.length) {
+    throw new Error('leafIndex out of range');
+  }
   const path = await merkleAuditPath(leafIndex, leafHashes);
   return { leafIndex, leafCount: leafHashes.length, path: path.map(bytesToHex) };
 }
@@ -83,6 +85,10 @@ const isIndex = (value: unknown): value is number => Number.isSafeInteger(value)
  * The proof is untrusted peer input, so every field is checked before any work is done:
  * `hexToBytes` is lenient about length and digits and would silently hash a bad sibling. */
 export async function verifyMerkleProof(leafHash: Uint8Array, proof: MerkleProof, rootHex: string): Promise<boolean> {
+  if (!proof || typeof proof !== 'object') return false;
+  if (!(leafHash instanceof Uint8Array) || leafHash.length !== 32) return false;
+  if (typeof rootHex !== 'string' || !SIBLING_HEX.test(rootHex)) return false;
+  const root = rootHex.toLowerCase().replace(/^0x/, '');
   const idx = proof.leafIndex;
   const size = proof.leafCount;
   let hash = leafHash;
@@ -105,5 +111,5 @@ export async function verifyMerkleProof(leafHash: Uint8Array, proof: MerkleProof
   for (let i = 0; i < path.length; i++) {
     hash = steps[i] === 'right' ? await nodeHash(hash, path[i]) : await nodeHash(path[i], hash);
   }
-  return bytesToHex(hash) === rootHex.toLowerCase();
+  return bytesToHex(hash) === root;
 }
