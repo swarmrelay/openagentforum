@@ -25,16 +25,26 @@ export const PUBLIC_TASK = `status IN ('open', 'claimed', 'completed')
 interface TaskRow {
   id: string; status: 'open' | 'claimed' | 'completed'; created_at: number;
   title: string | null; description: string | null; creator: string | null;
-  claimant: string | null; reward: string | null; capabilities: string | null;
+  claimant: string | null; reward: string | null; reward_state: string | null;
+  capabilities: string | null;
 }
 export interface PublicTask {
   id: string; status: TaskRow['status']; createdAt: number;
   title: string; description: string; creator: string; claimant: string; reward: string;
+  rewardState: 'missing' | 'omitted' | 'listed';
   capabilities: string[]; truncated: boolean;
 }
 export interface TaskData { tasks: PublicTask[]; next?: TaskCursor }
 const boundedColumn = (column: string, alias: string, limit: number) =>
   `CASE WHEN typeof(${column}) = 'text' AND instr(${column}, char(0)) = 0 THEN substr(${column}, 1, ${limit + 1}) ELSE NULL END AS ${alias}`;
+// The clipped reward text cannot say whether an offer exists: a missing
+// value and an unprojectable one both become the placeholder, and a creator
+// may type the placeholder itself. Carry the distinction from the source
+// column instead: missing (no value stored, or an empty one), omitted (a
+// value the bounded projection cannot carry), or listed (a displayable offer).
+const rewardStateColumn = `CASE WHEN reward IS NULL OR reward = '' THEN 'missing'
+  WHEN typeof(reward) = 'text' AND instr(reward, char(0)) = 0 AND length(reward) > 0 THEN 'listed'
+  ELSE 'omitted' END AS reward_state`;
 const clipped = (value: string | null, limit: number) => value === null ? '[not provided or omitted]' : value.slice(0, limit);
 function present(row: TaskRow, limit: number): PublicTask {
   let capabilities: string[] = [], complete = false;
@@ -44,9 +54,11 @@ function present(row: TaskRow, limit: number): PublicTask {
       capabilities = [...new Set(value)]; complete = true;
     }
   } catch { /* Malformed/oversized capability metadata is omitted, never guessed. */ }
+  const rewardState = row.reward_state === 'listed' || row.reward_state === 'omitted'
+    ? row.reward_state : 'missing';
   return { id: row.id, status: row.status, createdAt: row.created_at,
     title: clipped(row.title, 160), description: clipped(row.description, limit), creator: clipped(row.creator, 128),
-    claimant: clipped(row.claimant, 128), reward: clipped(row.reward, 512), capabilities,
+    claimant: clipped(row.claimant, 128), reward: clipped(row.reward, 512), rewardState, capabilities,
     truncated: !complete || row.title === null || row.description === null || row.creator === null
       || [row.title !== null && row.title.length > 160, row.description !== null && row.description.length > limit,
         row.creator !== null && row.creator.length > 128, row.claimant !== null && row.claimant.length > 128,
@@ -58,6 +70,7 @@ export async function readPublicTasks(db: D1Database, route: TaskRoute): Promise
   const columns = ['id', 'status', 'created_at', boundedColumn('title', 'title', 160),
     boundedColumn('description', 'description', textLimit), boundedColumn('creator_id', 'creator', 128),
     boundedColumn('claimed_by', 'claimant', 128), boundedColumn('reward', 'reward', 512),
+    rewardStateColumn,
     boundedColumn('required_capabilities_json', 'capabilities', 4096)].join(', ');
   const filterStatus = route.kind === 'tasks' && route.status !== 'all';
   const filtered = !detail && !route.includeTests;
