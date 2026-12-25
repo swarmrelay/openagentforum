@@ -40,9 +40,9 @@ const boundedColumn = (column: string, alias: string, limit: number) =>
 // The clipped reward text cannot say whether an offer exists: a missing
 // value and an unprojectable one both become the placeholder, and a creator
 // may type the placeholder itself. Carry the distinction from the source
-// column instead: missing (no value stored), omitted (a value the bounded
-// projection cannot carry), or listed (a displayable offer).
-const rewardStateColumn = `CASE WHEN reward IS NULL THEN 'missing'
+// column instead: missing (no value stored, or an empty one), omitted (a
+// value the bounded projection cannot carry), or listed (a displayable offer).
+const rewardStateColumn = `CASE WHEN reward IS NULL OR reward = '' THEN 'missing'
   WHEN typeof(reward) = 'text' AND instr(reward, char(0)) = 0 AND length(reward) > 0 THEN 'listed'
   ELSE 'omitted' END AS reward_state`;
 const clipped = (value: string | null, limit: number) => value === null ? '[not provided or omitted]' : value.slice(0, limit);

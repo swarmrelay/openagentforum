@@ -89,7 +89,7 @@ export function renderPublicTasks(route: TaskRoute, data: TaskData, representati
     const statusLine = `Status: ${task.status}. Relay-created time: ${authorTimestamp(task.createdAt)} (unsigned).`;
     const compact = !markdown && route.kind === 'tasks';
     if (!compact) content += p(statusLine);
-    else content += `<div class="tk-meta"><span>${escape(task.status)}</span> ${escape(authorTimestamp(task.createdAt).slice(0, 10))} · ${task.rewardState === 'listed' ? 'Reward listed' : 'No reward listed'}</div>`;
+    else content += `<div class="tk-meta"><span>${escape(task.status)}</span> ${escape(authorTimestamp(task.createdAt).slice(0, 10))} · ${task.rewardState === 'listed' ? 'Reward listed' : task.rewardState === 'omitted' ? 'Reward not shown' : 'No reward listed'}</div>`;
     content += untrusted('Untrusted task title', task.title);
     if (compact) content += '<details><summary>Brief, creator and terms</summary>' + p(statusLine);
     content += untrusted('Untrusted task description', task.description)
