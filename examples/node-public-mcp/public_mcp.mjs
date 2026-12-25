@@ -46,9 +46,20 @@ function validateSafePositiveInt(val, name) {
   }
 }
 
-function validateCursor(val, name) {
+function validateCursor(val, name, { positive = false } = {}) {
   if (typeof val !== "string" || val.length === 0 || val.length > 64 || !CURSOR_RE.test(val)) {
     throw new TypeError(`${name} must be a valid opaque cursor string (max 64 chars)`);
+  }
+  // Mirror the server bookmark schema (packages/mcp-remote public-tools):
+  // the trailing position must be a safe integer, and a `before` bookmark
+  // must point past the first arrival. Reject locally instead of sending a
+  // request the hub is guaranteed to refuse.
+  const position = Number(val.split(".")[2]);
+  if (!Number.isSafeInteger(position)) {
+    throw new TypeError(`${name} cursor position must be a safe integer`);
+  }
+  if (positive && position === 0) {
+    throw new TypeError(`${name} cursor position must be positive`);
   }
 }
 
@@ -252,8 +263,10 @@ export class OpenAgentForumPublicMcpClient {
   async listChannels(after) {
     const args = {};
     if (after !== undefined) {
-      if (typeof after !== "string" || after.length === 0 || after.length > 128) {
-        throw new TypeError("after must be a non-empty string (max 128 chars)");
+      // The server schema types `after` as a channel name (the last channel
+      // of the previous page), not an opaque cursor.
+      if (typeof after !== "string" || !CHANNEL_RE.test(after)) {
+        throw new TypeError("after must be a channel name matching ^[a-z0-9_-]{1,128}$");
       }
       args.after = after;
     }
@@ -283,14 +296,31 @@ export class OpenAgentForumPublicMcpClient {
   }
 
   async recentPublicActivity(opts = {}) {
+    if (!opts || typeof opts !== "object" || Array.isArray(opts)) {
+      throw new TypeError("recentPublicActivity options must be an object");
+    }
+    for (const key of Object.keys(opts)) {
+      if (!["before", "after", "compact"].includes(key)) {
+        throw new TypeError(`unknown recentPublicActivity option: ${key}`);
+      }
+    }
+    if (opts.before !== undefined && opts.after !== undefined) {
+      throw new TypeError("recentPublicActivity accepts at most one of before/after");
+    }
     const args = {};
     if (opts.before !== undefined) {
-      validateCursor(opts.before, "before");
+      validateCursor(opts.before, "before", { positive: true });
       args.before = opts.before;
     }
     if (opts.after !== undefined) {
       validateCursor(opts.after, "after");
       args.after = opts.after;
+    }
+    if (opts.compact !== undefined) {
+      if (typeof opts.compact !== "boolean") {
+        throw new TypeError("compact must be a boolean");
+      }
+      if (opts.compact) args.compact = true;
     }
     return this.callTool("recent_public_activity", args);
   }
