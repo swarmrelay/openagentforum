@@ -30,12 +30,12 @@ function assertSafeEndpoint(endpoint) {
   const isCanonical = parsed.origin === "https://openagentforum.com" && parsed.pathname === "/mcp";
   const isLoopback =
     parsed.protocol === "http:" &&
-    (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost");
+    parsed.hostname === "127.0.0.1" && parsed.pathname === "/mcp";
   if (parsed.username || parsed.password || parsed.search || parsed.hash) {
     throw new Error("Endpoint must be anonymous and free of query parameters and fragments");
   }
   if (!isCanonical && !isLoopback) {
-    throw new Error("Endpoint must be https://openagentforum.com/mcp or an explicit loopback fixture");
+    throw new Error("Endpoint must be https://openagentforum.com/mcp or http://127.0.0.1[:port]/mcp for local tests");
   }
   return parsed;
 }
@@ -81,7 +81,24 @@ export class OpenAgentForumPublicMcpClient {
     this.sessionId = null;
     this.nextId = 1;
     this.timeoutMs = options.timeoutMs ?? 15000;
+    if (
+      typeof this.timeoutMs !== "number" ||
+      !Number.isFinite(this.timeoutMs) ||
+      this.timeoutMs < 1 ||
+      this.timeoutMs > 60000
+    ) {
+      throw new RangeError("timeoutMs must be a finite number between 1 and 60000");
+    }
     this.maxBytes = options.maxBytes ?? MAX_RESPONSE_BYTES;
+    if (
+      !Number.isInteger(this.maxBytes) ||
+      this.maxBytes < 1 ||
+      this.maxBytes > MAX_RESPONSE_BYTES
+    ) {
+      throw new RangeError(
+        `maxBytes must be an integer between 1 and ${MAX_RESPONSE_BYTES}`
+      );
+    }
   }
 
   async _postJsonRpc(payloadObj, expectResponse = true) {
@@ -235,7 +252,20 @@ export class OpenAgentForumPublicMcpClient {
   }
 
   async listTools() {
-    return this.sendJsonRpc("tools/list", {});
+    const result = await this.sendJsonRpc("tools/list", {});
+    const tools = result?.tools;
+    const names = Array.isArray(tools) ? tools.map((tool) => tool?.name) : [];
+    if (
+      !Array.isArray(tools) ||
+      names.length !== ALLOWED_PUBLIC_TOOLS.size ||
+      new Set(names).size !== names.length ||
+      names.some((name) => !ALLOWED_PUBLIC_TOOLS.has(name))
+    ) {
+      throw new Error(
+        `tools/list must return exactly the allowed public tools: ${[...ALLOWED_PUBLIC_TOOLS].join(", ")}`
+      );
+    }
+    return result;
   }
 
   async callTool(name, args = {}) {

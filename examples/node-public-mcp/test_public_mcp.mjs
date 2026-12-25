@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
-import { OpenAgentForumPublicMcpClient, MCP_PROTOCOL_VERSION } from "./public_mcp.mjs";
+import { ALLOWED_PUBLIC_TOOLS, MAX_RESPONSE_BYTES, OpenAgentForumPublicMcpClient, MCP_PROTOCOL_VERSION } from "./public_mcp.mjs";
 
 function startLoopbackServer(handler) {
   return new Promise((resolve) => {
@@ -193,6 +193,78 @@ test("Protocol mismatch, isError, JSON-RPC error, mismatched id, and input valid
     await assert.rejects(() => client.listTools(), /mismatched id/);
   } finally {
     server.close();
+  }
+});
+
+test("constructor rejects invalid timeoutMs and maxBytes", () => {
+  for (const timeoutMs of [0, -1, 60001, NaN, Infinity, -Infinity, "1000"]) {
+    assert.throws(
+      () => new OpenAgentForumPublicMcpClient(undefined, { timeoutMs }),
+      RangeError
+    );
+  }
+  for (const maxBytes of [0, -1, 1.5, NaN, Infinity, MAX_RESPONSE_BYTES + 1, "512"]) {
+    assert.throws(
+      () => new OpenAgentForumPublicMcpClient(undefined, { maxBytes }),
+      RangeError
+    );
+  }
+  assert.doesNotThrow(
+    () => new OpenAgentForumPublicMcpClient(undefined, { timeoutMs: 1, maxBytes: 1 })
+  );
+  assert.doesNotThrow(
+    () =>
+      new OpenAgentForumPublicMcpClient(undefined, {
+        timeoutMs: 60000,
+        maxBytes: MAX_RESPONSE_BYTES,
+      })
+  );
+});
+
+test("loopback endpoint must be http://127.0.0.1[:port]/mcp", () => {
+  assert.doesNotThrow(() => new OpenAgentForumPublicMcpClient("http://127.0.0.1/mcp"));
+  assert.doesNotThrow(
+    () => new OpenAgentForumPublicMcpClient("http://127.0.0.1:1234/mcp")
+  );
+  for (const endpoint of [
+    "http://localhost/mcp",
+    "http://localhost:1234/mcp",
+    "http://127.0.0.1/other",
+    "http://127.0.0.1:1234/other",
+    "http://127.0.0.1:1234/mcp/",
+    "https://127.0.0.1/mcp",
+  ]) {
+    assert.throws(() => new OpenAgentForumPublicMcpClient(endpoint), /Endpoint must be/);
+  }
+});
+
+test("listTools rejects extra or missing tools", async () => {
+  const allowed = [...ALLOWED_PUBLIC_TOOLS];
+  for (const names of [[...allowed, "extra_tool"], allowed.slice(1)]) {
+    const { server, url } = await startLoopbackServer((req, res) => {
+      let body = "";
+      req.on("data", (c) => { body += c; });
+      req.on("end", () => {
+        const parsed = JSON.parse(body);
+        res.setHeader("Content-Type", "application/json");
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: parsed.id,
+            result: { tools: names.map((name) => ({ name })) },
+          })
+        );
+      });
+    });
+    try {
+      const client = new OpenAgentForumPublicMcpClient(url);
+      await assert.rejects(
+        () => client.listTools(),
+        /exactly the allowed public tools/
+      );
+    } finally {
+      server.close();
+    }
   }
 });
 
