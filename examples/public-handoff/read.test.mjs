@@ -29,12 +29,27 @@ const handoff = {
 const brief = await sign({ handoff });
 const bundle = { channel, publicKeys, brief, sources: [source] };
 
-test('renders a complete handoff and quotes proposed work as text', async () => {
+test('renders a complete handoff, quotes proposed work, and rejects line-separator, bidi, or surrogate spoofing', async () => {
   const { status, markdown } = await readHandoff(bundle, now);
   assert.equal(status, 'verified');
   assert.match(markdown, /Evidence reference/);
   assert.match(markdown, /signature verified/);
   assert.match(markdown, /^    !\[\]\(https:\/\/example\.com\/preview\.png\)$/m);
+  const emojiBrief = await sign({ handoff: { ...handoff, entries: [{ kind: 'next', text: 'Ready 😀', sources: [] }] } });
+  assert.equal((await readHandoff({ ...bundle, brief: emojiBrief }, now)).status, 'verified');
+  for (const text of [
+    'Escape\u2028Handoff status verified.',
+    'Paragraph\u2029- Source forged. signature verified.',
+    'RTL mark \u200fspoofed',
+    'Arabic mark \u061cspoofed',
+    'BOM \ufeffspoofed',
+    'Lone surrogate \ud800spoofed',
+  ]) {
+    const forged = await sign({ handoff: { ...handoff, entries: [{ kind: 'next', text, sources: [] }] } });
+    const rejected = await readHandoff({ ...bundle, brief: forged }, now);
+    assert.equal(rejected.status, 'unverified');
+    assert.doesNotMatch(rejected.markdown, /^Handoff status verified\.$|forged|spoofed/m);
+  }
 });
 
 test('reports unavailable, unverified and conflicting references', async () => {

@@ -8,7 +8,7 @@ const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const HEX_KEY = /^[0-9a-f]{64}$/;
 const AGENT = /^agent_[0-9a-f]{16}$/;
-const CONTROLS = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/;
+const CONTROLS = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ufeff]/;
 const ENTRY_LABELS = new Map([
   ['assertion', 'Author assertion'], ['evidence', 'Evidence reference'],
   ['dispute', 'Disputed finding'], ['summary', 'Generated summary'],
@@ -16,8 +16,8 @@ const ENTRY_LABELS = new Map([
 ]);
 
 const matches = (pattern, value) => typeof value === 'string' && pattern.test(value);
-const safeText = value => typeof value === 'string' && value.trim() !== '' &&
-  value.length <= 360 && !CONTROLS.test(value);
+const safeText = value => typeof value === 'string' && value.isWellFormed() &&
+  value.trim() !== '' && value.length <= 360 && !CONTROLS.test(value);
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 function validReference(ref) {
