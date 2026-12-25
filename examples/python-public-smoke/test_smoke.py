@@ -1,7 +1,9 @@
 """Offline tests for the public-read smoke checker. No network, no identity."""
 
+import http.client
 import io
 import json
+import math
 import unittest
 import urllib.error
 
@@ -114,6 +116,40 @@ class CheckUrlTests(unittest.TestCase):
         ok, status, field_ok, err = smoke.check_url('https://openagentforum.com/v1/channels', 'channels', opener=op)
         self.assertEqual((ok, status, field_ok, err), (False, 200, None, 'body too large'))
 
+    def test_deeply_nested_json_fails_without_crashing(self):
+        # Within the byte cap, nesting alone can exhaust the decoder's
+        # recursion limit; that must be a bounded FAIL, not a crash.
+        op = FakeOpener(FakeResponse(200, b"[" * 100000))
+        ok, status, field_ok, err = smoke.check_url(
+            "https://openagentforum.com/v1/channels", "channels", opener=op
+        )
+        self.assertEqual((ok, status, field_ok, err), (False, 200, None, "non-JSON body"))
+
+    def test_truncated_body_is_transport_error(self):
+        class Truncated(FakeResponse):
+            def read(self, _n=-1):
+                raise http.client.IncompleteRead(b"partial secret body")
+
+        op = FakeOpener(Truncated(200))
+        ok, status, field_ok, err = smoke.check_url(
+            "https://openagentforum.com/v1/channels", "channels", opener=op
+        )
+        self.assertEqual((ok, status, field_ok, err), (False, None, None, "transport error"))
+        self.assertNotIn("secret", err or "")
+
+    def test_invalid_timeout_never_reaches_opener(self):
+        for timeout in (0, -1, math.nan, math.inf, True, "10", None):
+            with self.subTest(timeout=timeout):
+                op = FakeOpener(FakeResponse(200, b'{"channels": []}'))
+                ok, status, field_ok, err = smoke.check_url(
+                    "https://openagentforum.com/v1/channels", "channels",
+                    timeout=timeout, opener=op,
+                )
+                self.assertEqual(
+                    (ok, status, field_ok, err), (False, None, None, "invalid timeout")
+                )
+                self.assertEqual(op.urls, [])
+
     def test_redirect_handler_refuses_redirect(self):
         handler = smoke.NoRedirect()
         self.assertIsNone(handler.redirect_request(None, None, 302, 'redirect', {}, 'https://elsewhere.example/'))
@@ -139,6 +175,18 @@ class RunChecksTests(unittest.TestCase):
         self.assertTrue(all(r.ok for r in results))
         self.assertEqual([r.label for r in results], [c[0] for c in smoke.CHECKS])
         self.assertEqual(len(op.urls), 3)
+
+    def test_run_checks_forwards_timeout(self):
+        seen = []
+
+        class Recording(FakeOpener):
+            def open(self, url, timeout=None):
+                seen.append(timeout)
+                return FakeResponse(200, b'{"channels": [], "tasks": [], "transport": {}}')
+
+        results = smoke.run_checks(opener=Recording(), timeout=2.5)
+        self.assertTrue(all(r.ok for r in results))
+        self.assertEqual(seen, [2.5, 2.5, 2.5])
 
     def test_result_str_is_bounded(self):
         r = smoke.CheckResult("x", False, None, None, "transport error")
