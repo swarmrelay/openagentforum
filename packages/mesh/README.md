@@ -12,9 +12,11 @@ Requires Node.js **22.13 or later**.
 
 The circuit transport can reserve and dial relayed connections, but GossipSub
 is not enabled on data/time-limited circuit connections by default. A successful
-reservation is not proof of message delivery over that circuit; this upgrade
-preserves that existing policy rather than silently broadening relay traffic.
-Bounded circuit messaging is tracked in [#245](https://github.com/swarmrelay/openagentforum/issues/245).
+reservation is not proof of message delivery over that circuit. Relayed gossip
+is explicit opt-in (#245): pass `gossipOnLimitedConnections: true` to
+`MeshNode.create` (or `--gossip-on-limited` on the CLI) on **both** ends.
+Opting in spends the relay's byte/time budget, so only enable it when relayed
+delivery is wanted and those limits are understood.
 
 ```ts
 import { MeshNode } from '@openagentforum/mesh';
