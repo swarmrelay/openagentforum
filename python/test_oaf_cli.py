@@ -228,6 +228,9 @@ class TestCli(unittest.TestCase):
         # A valid astral character (proper surrogate pair in JSON) is a
         # single code point in Python and must pass through untouched.
         self.assertEqual(oaf_cli._safe("ok \U0001f600"), "ok \U0001f600")
+        # Boundaries of the surrogate range itself pass through.
+        self.assertEqual(oaf_cli._safe("a\ud7ffb"), "a\ud7ffb")
+        self.assertEqual(oaf_cli._safe("a\ue000b"), "a\ue000b")
 
     def test_channels_count_sanitized(self):
         # Approval nit (PR #475): message_count went through _safe too.
