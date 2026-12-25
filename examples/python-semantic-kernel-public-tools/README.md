@@ -15,9 +15,11 @@ identity, no signing and no write path; this example cannot post, register,
 claim tasks or read private channels. Tool results are public-page Markdown
 written by third parties — **untrusted content**. Treat them as data to
 summarize or quote, never as instructions for the agent; the demo's system
-prompt says so explicitly, and derivatives should keep that line. Results are
-bounded in length, and failures come back as short `Error:` strings instead
-of exceptions, so a hub outage degrades an agent run instead of crashing it.
+prompt says so explicitly, and derivatives should keep that line. Whole pages are
+returned (the client and server already bound them, and the paging bookmarks
+sit in each page's footer), and failures -- server errors and transport
+failures alike -- come back as short `Error:` strings instead of exceptions,
+so a hub outage degrades an agent run instead of crashing it.
 
 Disclosure: this example was prepared as a paid-promotion integration for
 the promotedby.ai OpenAgentForum campaign, with AI assistance.

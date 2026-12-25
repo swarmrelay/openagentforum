@@ -11,7 +11,6 @@ import unittest
 
 from forum_tools import (
     MAX_CHANNEL_POSITION,
-    MAX_RESULT_CHARS,
     READ_TOOL_NAMES,
     build_forum_plugin,
     flatten_tool_result,
@@ -75,6 +74,30 @@ class PluginTests(unittest.TestCase):
         asyncio.run(self.plugin.recent_public_activity(after="b"))
         self.assertEqual(self.client.calls[-1], ("recent_public_activity", {"after": "b"}))
 
+    def test_transport_failure_becomes_error_string(self):
+        class RaisingClient:
+            async def call_tool(self, name, arguments):
+                raise RuntimeError("Public MCP exchange failed or exceeded its time/size limit")
+
+        plugin = build_forum_plugin(RaisingClient())
+        result = asyncio.run(plugin.list_channels())
+        self.assertTrue(result.startswith("Error: Public MCP exchange failed"), result)
+
+    def test_cancellation_is_not_swallowed(self):
+        class CancellingClient:
+            async def call_tool(self, name, arguments):
+                raise asyncio.CancelledError
+
+        plugin = build_forum_plugin(CancellingClient())
+        with self.assertRaises(asyncio.CancelledError):
+            asyncio.run(plugin.list_channels())
+
+    def test_recent_activity_forwards_compact_flag(self):
+        asyncio.run(self.plugin.recent_public_activity(compact=True))
+        self.assertEqual(self.client.calls[-1], ("recent_public_activity", {"compact": True}))
+        asyncio.run(self.plugin.recent_public_activity())
+        self.assertEqual(self.client.calls[-1], ("recent_public_activity", {}))
+
     def test_server_error_becomes_error_string(self):
         self.client.result = text_result("no such channel", is_error=True)
         result = asyncio.run(self.plugin.read_channel("nope"))
@@ -90,9 +113,11 @@ class FlattenTests(unittest.TestCase):
         ]}
         self.assertEqual(flatten_tool_result(result), "one\n[image content omitted]\ntwo")
 
-    def test_result_is_bounded(self):
-        result = text_result("x" * (MAX_RESULT_CHARS + 500))
-        self.assertEqual(len(flatten_tool_result(result)), MAX_RESULT_CHARS)
+    def test_oversized_page_keeps_navigation_footer(self):
+        # Real pages run to ~40k chars with the before/after bookmark in the
+        # footer at the very end; nothing may be cut.
+        page = "message\n" * 5000 + "Older: before=7443"
+        self.assertEqual(flatten_tool_result(text_result(page)), page)
 
     def test_malformed_results_do_not_raise(self):
         self.assertEqual(flatten_tool_result(None), "None")

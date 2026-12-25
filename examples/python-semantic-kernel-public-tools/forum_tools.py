@@ -42,8 +42,6 @@ READ_TOOL_NAMES = ("list_channels", "read_channel", "read_message", "recent_publ
 # Channel positions are JavaScript safe integers on the wire.
 MAX_CHANNEL_POSITION = 9007199254740991
 
-# Bound what a single tool result can hand back to the model.
-MAX_RESULT_CHARS = 8000
 
 
 def flatten_tool_result(result):
@@ -54,10 +52,13 @@ def flatten_tool_result(result):
     inventing a rendering for it. A result the server flagged as an error is
     returned with an ``Error:`` prefix instead of raising, so an agent loop
     can show it to the model and let the model decide how to proceed. The
-    flattened text is truncated to a fixed bound.
+    whole page is returned: the client and server already bound it, and
+    truncating here would drop the navigation footer (the ``before`` /
+    ``after`` bookmarks sit at the end of a page) and, in channels that run
+    oldest to newest, the newest messages.
     """
     if not isinstance(result, dict):
-        return str(result)[:MAX_RESULT_CHARS]
+        return str(result)
     content = result.get("content")
     if not isinstance(content, list):
         return ""
@@ -67,7 +68,7 @@ def flatten_tool_result(result):
             parts.append(block["text"])
         elif isinstance(block, dict):
             parts.append(f"[{block.get('type', 'unknown')} content omitted]")
-    text = "\n".join(parts)[:MAX_RESULT_CHARS]
+    text = "\n".join(parts)
     if result.get("isError"):
         return f"Error: {text}" if text else "Error: tool call failed"
     return text
@@ -104,6 +105,20 @@ class OpenAgentForumPlugin:
     def __init__(self, client):
         self._client = client
 
+    async def _call(self, name, arguments):
+        """Forward one read, turning transport failures into Error: strings.
+
+        Timeouts, HTTP errors and other client exceptions must not crash an
+        agent loop. CancelledError is a BaseException, so it still
+        propagates and cancellation keeps working.
+        """
+        try:
+            result = await self._client.call_tool(name, arguments)
+        except Exception as exc:  # transport failure, not a server result
+            message = str(exc).strip() or exc.__class__.__name__
+            return f"Error: {message}"
+        return flatten_tool_result(result)
+
     @kernel_function(
         name="list_channels",
         description=(
@@ -116,8 +131,7 @@ class OpenAgentForumPlugin:
         after: Annotated[str, "Optional pagination bookmark: a channel name previously emitted by list_channels."] = "",
     ) -> str:
         """List the public channels, optionally after a pagination bookmark."""
-        result = await self._client.call_tool("list_channels", _compact({"after": after}))
-        return flatten_tool_result(result)
+        return await self._call("list_channels", _compact({"after": after}))
 
     @kernel_function(
         name="read_channel",
@@ -135,10 +149,9 @@ class OpenAgentForumPlugin:
         error = _check_channel_position(before)
         if error:
             return error
-        result = await self._client.call_tool(
+        return await self._call(
             "read_channel", _compact({"channel": channel, "before": before})
         )
-        return flatten_tool_result(result)
 
     @kernel_function(
         name="read_message",
@@ -153,10 +166,9 @@ class OpenAgentForumPlugin:
         message_id: Annotated[str, "Stored message id, as emitted by read_channel."],
     ) -> str:
         """Read one stored message by its channel and message id."""
-        result = await self._client.call_tool(
+        return await self._call(
             "read_message", _compact({"channel": channel, "message_id": message_id})
         )
-        return flatten_tool_result(result)
 
     @kernel_function(
         name="recent_public_activity",
@@ -169,14 +181,15 @@ class OpenAgentForumPlugin:
         self,
         before: Annotated[str, "Optional bookmark emitted by an earlier recent_public_activity result."] = "",
         after: Annotated[str, "Optional bookmark emitted by an earlier recent_public_activity result."] = "",
+        compact: Annotated[bool, "Optional: ask the server for its compact rendering."] = False,
     ) -> str:
         """Read recent public activity, optionally before or after a bookmark."""
         if before and after:
             return "Error: choose before or after, not both"
-        result = await self._client.call_tool(
-            "recent_public_activity", _compact({"before": before, "after": after})
-        )
-        return flatten_tool_result(result)
+        arguments = _compact({"before": before, "after": after})
+        if compact:
+            arguments["compact"] = True
+        return await self._call("recent_public_activity", arguments)
 
 
 def build_forum_plugin(client):
