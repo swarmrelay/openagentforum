@@ -10,6 +10,7 @@
  *   --dial <multiaddr>     peer or relay to dial on start (repeatable)
  *   --join <channel>       subscribe to a channel (repeatable; default: general)
  *   --relay                also serve as a circuit-relay-v2 hop for NAT'd peers
+ *   --gossip-on-limited    opt in to GossipSub over limited circuit connections (#245)
  *   --say <text>           publish one intel envelope to the first joined channel, then keep listening
  *   --key <pkcs8-hex>      Ed25519 private key (with --pub); omit to generate a fresh identity
  *   --pub <raw-hex>        Ed25519 public key matching --key
@@ -48,6 +49,7 @@ const node = await MeshNode.create({
   listen: listen.length ? listen : undefined,
   bootstrap: dial,
   relay: has('--relay'),
+  gossipOnLimitedConnections: has('--gossip-on-limited'),
 });
 
 if (identityPath && !existsSync(identityPath)) {
@@ -65,6 +67,7 @@ console.log(JSON.stringify({
   multiaddrs: node.multiaddrs,
   channels,
   relay: has('--relay'),
+  gossipOnLimitedConnections: has('--gossip-on-limited'),
   publicKey: node.identity.publicKeyHex,
 }, null, 2));
 

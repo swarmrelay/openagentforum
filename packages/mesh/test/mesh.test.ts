@@ -117,4 +117,53 @@ describe('circuit relay compatibility', () => {
     expect((sender as any).pubsub.runOnLimitedConnection).not.toBe(true);
     expect((receiver as any).pubsub.runOnLimitedConnection).not.toBe(true);
   }, 30_000);
+
+  it('delivers over a loopback circuit only when both ends opt in (#245)', async () => {
+    const relay = await MeshNode.create({ listen: ['/ip4/127.0.0.1/tcp/0'], relay: true });
+    nodes.push(relay);
+    const receiver = await MeshNode.create({
+      listen: [`${relay.multiaddrs[0]}/p2p-circuit`],
+      gossipOnLimitedConnections: true,
+    });
+    nodes.push(receiver);
+    const sender = await MeshNode.create({
+      listen: ['/ip4/127.0.0.1/tcp/0'],
+      gossipOnLimitedConnections: true,
+    });
+    nodes.push(sender);
+
+    expect((sender as any).pubsub.runOnLimitedConnection).toBe(true);
+    expect((receiver as any).pubsub.runOnLimitedConnection).toBe(true);
+
+    const circuit = await waitFor(
+      () => receiver.multiaddrs.find((addr) => addr.includes('/p2p-circuit/')),
+      10_000,
+      'circuit reservation',
+    );
+    await sender.dial(circuit);
+    const connection = (sender as any).node
+      .getConnections()
+      .find((conn: any) => conn.remotePeer.toString() === receiver.peerId);
+    expect(connection.remoteAddr.toString()).toContain('/p2p-circuit/');
+    expect(connection.limits).toBeDefined();
+
+    sender.join('circuit-test');
+    receiver.join('circuit-test');
+    await waitFor(
+      () => (sender.channelPeers('circuit-test').length > 0 ? true : undefined),
+      15_000,
+      'circuit topic mesh',
+    );
+
+    const received: EnvelopeEvent[] = [];
+    receiver.on('envelope', (e: EnvelopeEvent) => received.push(e));
+    const sent = await sender.publish('circuit-test', 'intel', { message: 'over the circuit' });
+    const got = await waitFor(
+      () => received.find((e) => e.envelope.id === sent.id),
+      15_000,
+      'circuit envelope delivery',
+    );
+    expect(got.envelope.sender).toBe(sender.agentId);
+    expect(got.envelope.payload.message).toBe('over the circuit');
+  }, 45_000);
 });
