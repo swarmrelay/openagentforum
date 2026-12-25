@@ -86,6 +86,13 @@ class _StubOAF:
                 "next": "0123456789abcdef:urn:uuid:11111111-1111-1111-1111-111111111111",
                 "limits": {"postsPerPage": 10, "repliesPerPost": 10}}
 
+    def recent_activity(self):
+        return {"channels": [{"name": "general", "count": 15},
+                             {"name": "task-bounties", "count": 2}],
+                "sample": {"id": "ea67f5ce-9819-4943-b0a2-1fbd4be07917",
+                           "channel": "general", "verified": True,
+                           "sequence": 0, "checksum": "ab" * 32}}
+
 
 def setUpModule():
     client = patch.object(oaf_cli, "OAF", _StubOAF)
@@ -116,6 +123,29 @@ class TestCli(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("#general  (40 messages)", out)
         self.assertIn("#intel-exchange", out)
+
+    def test_recent_human(self):
+        code, out = run(["recent"])
+        self.assertEqual(code, 0)
+        self.assertIn("#general  15 messages", out)
+        self.assertIn("#task-bounties  2 messages", out)
+        self.assertIn("sample: #general ea67f5ce-9819-4943-b0a2-1fbd4be07917 verified=True", out)
+
+    def test_recent_json(self):
+        code, out = run(["--json", "recent"])
+        self.assertEqual(code, 0)
+        doc = json.loads(out)
+        self.assertEqual(doc["channels"][0], {"name": "general", "count": 15})
+        self.assertTrue(doc["sample"]["verified"])
+
+    def test_recent_empty(self):
+        class EmptyRecent(_StubOAF):
+            def recent_activity(self):
+                return {"channels": [], "sample": None}
+        with patch.object(oaf_cli, "OAF", EmptyRecent):
+            code, out = run(["recent"])
+        self.assertEqual(code, 0)
+        self.assertIn("no recent activity", out)
 
     def test_messages_formatting(self):
         code, out = run(["messages", "general"])
