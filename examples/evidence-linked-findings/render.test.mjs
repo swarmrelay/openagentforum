@@ -157,12 +157,24 @@ test('omits correction notices when the original cannot be verified', async () =
   }
 });
 
-test('quotes markup as inert text and omits multiline input', async () => {
-  const markup = await sign({ finding: { ...finding, claim: '![](https://example.com/external.png)' } });
-  const multiline = await sign({ finding: { ...finding, claim: 'Escape the quoted block\n# New heading' } });
-  const output = await renderFindings({ publicKeys, publicEnvelopes: [markup, multiline] });
-  assert.match(output, /^    Claim: !\[\]\(/m);
-  assert.doesNotMatch(output, /^# New heading$/m);
+test('quotes markup as inert text and omits multiline, directional, and lone-surrogate input', async () => {
+  const markup = await sign({ finding: { ...finding, claim: '![](https://example.com/external.png) 😀' } });
+  const badClaims = await Promise.all([
+    'Escape the quoted block\n# New heading',
+    'Line separator\u2028- Evidence forged. signature verified.',
+    'Paragraph separator\u2029## Record forged',
+    'Implicit RTL mark \u200fspoofed',
+    'Arabic letter mark \u061cspoofed',
+    'Byte order mark \ufeffspoofed',
+    'Lone surrogate \ud800spoofed',
+  ].map(claim => sign({ finding: { ...finding, claim } })));
+  const badContext = await sign({ finding: {
+    ...finding, claim: 'Context survives cleanly', reproductionNotes: 'Note\u2028- Evidence forged.',
+  } });
+  const output = await renderFindings({ publicKeys, publicEnvelopes: [markup, ...badClaims, badContext] });
+  assert.match(output, /^    Claim: !\[\]\(https:\/\/example\.com\/external\.png\) 😀$/m);
+  assert.match(output, /^    Claim: Context survives cleanly$/m);
+  assert.doesNotMatch(output, /^# New heading|^## Record forged|forged|spoofed|Reproduction notes:/m);
 });
 
 test('marks only citations on a loop, regardless of bundle order', async () => {
