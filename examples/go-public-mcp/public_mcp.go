@@ -123,6 +123,9 @@ func New(endpoint string, opts Options) (*Client, error) {
 	if maxBytes < 1 || maxBytes > defaultMaxBytes {
 		return nil, newMcpError("maxBytes must be in [1, 2097152]")
 	}
+	if strings.TrimSpace(endpoint) != endpoint || strings.ContainsAny(endpoint, "?#") {
+		return nil, newMcpError("use the canonical endpoint or an explicit loopback fixture")
+	}
 	parsed, err := url.Parse(endpoint)
 	if err != nil {
 		return nil, newMcpError("invalid endpoint: %v", err)
@@ -130,7 +133,7 @@ func New(endpoint string, opts Options) (*Client, error) {
 	local := opts.AllowLoopback && parsed.Scheme == "http" &&
 		parsed.Hostname() == "127.0.0.1" && parsed.Path == "/mcp"
 	if (endpoint != PublicEndpoint && !local) ||
-		parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		parsed.User != nil || parsed.ForceQuery || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.Opaque != "" {
 		return nil, newMcpError("use the canonical endpoint or an explicit loopback fixture")
 	}
 	return &Client{
@@ -279,6 +282,9 @@ func (c *Client) rpcLocked(ctx context.Context, method string, params map[string
 // wantResponse distinguishes requests (an id, a response is required) from
 // notifications (no id, 202/204 with no body is the success case).
 func (c *Client) exchangeLocked(ctx context.Context, payload map[string]any, wantResponse bool) (map[string]any, error) {
+	if ctx == nil {
+		return nil, newMcpError("context must not be nil")
+	}
 	data, err := json.Marshal(payload)
 	if err != nil {
 		return nil, newMcpError("cannot encode request: %v", err)
