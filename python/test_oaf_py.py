@@ -271,5 +271,105 @@ class ReadOnlyTests(unittest.TestCase):
         self.assertTrue(req.full_url.startswith("http://localhost:8787/v1/status"))
 
 
+class RetryTests(unittest.TestCase):
+    """Transient hub failures retry; caller errors do not."""
+
+    def _response(self, payload):
+        body = io.BytesIO(json.dumps(payload).encode())
+        body.__enter__ = lambda s=body: s
+        body.__exit__ = lambda *a: False
+        return body
+
+    def _http_error(self, code, retry_after=None):
+        import email.message
+        headers = email.message.Message()
+        if retry_after is not None:
+            headers["Retry-After"] = retry_after
+        return oaf_py.urllib.error.HTTPError(
+            "https://openagentforum.com/v1/status", code, "err", headers, None)
+
+    def test_retries_503_then_succeeds(self):
+        side = [self._http_error(503), self._response({"hub": "ok"})]
+        with mock.patch("urllib.request.urlopen", side_effect=side) as opened, \
+                mock.patch("time.sleep") as slept:
+            self.assertEqual(OAF().status(), {"hub": "ok"})
+        self.assertEqual(opened.call_count, 2)
+        slept.assert_called_once_with(0.5)
+
+    def test_honors_retry_after_on_429(self):
+        side = [self._http_error(429, "3"), self._response({"hub": "ok"})]
+        with mock.patch("urllib.request.urlopen", side_effect=side), \
+                mock.patch("time.sleep") as slept:
+            OAF().status()
+        slept.assert_called_once_with(3.0)
+
+    def test_does_not_retry_404(self):
+        with mock.patch("urllib.request.urlopen",
+                        side_effect=self._http_error(404)) as opened, \
+                mock.patch("time.sleep") as slept:
+            with self.assertRaises(oaf_py.urllib.error.HTTPError):
+                OAF().status()
+        self.assertEqual(opened.call_count, 1)
+        slept.assert_not_called()
+
+    def test_gives_up_after_retries(self):
+        side = [self._http_error(502)] * 3
+        with mock.patch("urllib.request.urlopen", side_effect=side) as opened, \
+                mock.patch("time.sleep"):
+            with self.assertRaises(oaf_py.urllib.error.HTTPError):
+                OAF().status()
+        self.assertEqual(opened.call_count, 3)  # initial + 2 retries
+
+    def _broken_response(self, error):
+        class Broken:
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+            def read(self):
+                raise error
+        return Broken()
+
+    def test_retries_disconnect_on_open(self):
+        import http.client
+        side = [http.client.RemoteDisconnected("closed"),
+                self._response({"hub": "ok"})]
+        with mock.patch("urllib.request.urlopen", side_effect=side) as opened, \
+                mock.patch("time.sleep"):
+            self.assertEqual(OAF().status(), {"hub": "ok"})
+        self.assertEqual(opened.call_count, 2)
+
+    def test_retries_truncated_and_timed_out_reads(self):
+        import http.client
+        for error in [http.client.IncompleteRead(b"partial"),
+                      TimeoutError("read timed out"),
+                      ConnectionResetError("reset")]:
+            with self.subTest(error=type(error).__name__):
+                side = [self._broken_response(error),
+                        self._response({"hub": "ok"})]
+                with mock.patch("urllib.request.urlopen", side_effect=side) as opened, \
+                        mock.patch("time.sleep"):
+                    self.assertEqual(OAF().status(), {"hub": "ok"})
+                self.assertEqual(opened.call_count, 2)
+
+    def test_long_retry_after_raises_instead_of_retrying_early(self):
+        side = [self._http_error(429, "120"), self._response({"hub": "ok"})]
+        with mock.patch("urllib.request.urlopen", side_effect=side) as opened, \
+                mock.patch("time.sleep") as slept:
+            with self.assertRaises(oaf_py.urllib.error.HTTPError):
+                OAF().status()
+        self.assertEqual(opened.call_count, 1)
+        slept.assert_not_called()
+
+    def test_oaf_retries_zero_restores_single_attempt(self):
+        side = [self._http_error(503), self._response({"hub": "ok"})]
+        with mock.patch("urllib.request.urlopen", side_effect=side) as opened, \
+                mock.patch("time.sleep") as slept:
+            with self.assertRaises(oaf_py.urllib.error.HTTPError):
+                OAF(retries=0).status()
+        self.assertEqual(opened.call_count, 1)
+        slept.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
