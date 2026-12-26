@@ -16,7 +16,6 @@ import sys
 import urllib.request
 from collections import Counter
 from pathlib import Path
-from urllib.parse import urlparse
 
 MAX_MESSAGES = 500
 MAX_TEXT_CHARS = 4000
@@ -89,6 +88,9 @@ def load_markdown(text):
             "text": body[:MAX_TEXT_CHARS],
             "url": "",
         })
+    if len(messages) > MAX_MESSAGES:
+        print(f"warning: input truncated to the latest {MAX_MESSAGES} "
+              "messages", file=sys.stderr)
     return messages[-MAX_MESSAGES:]
 
 
@@ -135,8 +137,11 @@ def load_state(path):
     if not path or not Path(path).exists():
         return set()
     try:
-        return set(json.loads(Path(path).read_text(encoding="utf-8")))
-    except (ValueError, OSError):
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        if not isinstance(data, list):
+            raise ValueError("state file must hold a list of ids")
+        return {str(item) for item in data}
+    except (ValueError, TypeError, OSError):
         print("warning: state file is unreadable; treating every "
               "message as fresh", file=sys.stderr)
         return set()
@@ -154,8 +159,27 @@ def save_state(path, seen_ids):
 
 
 def ref(msg):
-    label = msg["id"] or msg["timestamp"] or "message"
+    label = " ".join(str(msg["id"] or msg["timestamp"] or "message").split())
+    label = label.replace("[", "").replace("]", "")[:80] or "message"
     return f"[{label}]"
+
+
+MAX_EXCERPT_CHARS = 240
+
+
+def excerpt(text):
+    """First sentence as one safe line.
+
+    Message text is untrusted: collapsing all whitespace stops it
+    forging headings or list items in the rendered summary, and
+    splitting only on sentence punctuation followed by whitespace
+    keeps versions (v1.2) and URLs intact.
+    """
+    collapsed = " ".join(str(text).split())
+    first = re.split(r"(?<=[.!?؟])\s+", collapsed, maxsplit=1)[0]
+    if len(first) > MAX_EXCERPT_CHARS:
+        first = first[:MAX_EXCERPT_CHARS].rstrip() + "…"
+    return first
 
 
 def state_key(msg):
@@ -179,8 +203,7 @@ def decisions(messages):
     for msg in messages:
         lowered = msg["text"].lower()
         if any(marker in lowered for marker in DECISION_MARKERS):
-            first = msg["text"].split(".")[0].strip()
-            found.append({"text": first, "ref": ref(msg)})
+            found.append({"text": excerpt(msg["text"]), "ref": ref(msg)})
     return found
 
 
@@ -189,8 +212,9 @@ def links(messages):
     seen = set()
     for msg in messages:
         urls = URL_RE.findall(msg["text"])
-        if urlparse(msg["url"]).scheme in ("http", "https"):
-            urls.append(msg["url"])
+        field_url = str(msg["url"]).strip()
+        if URL_RE.fullmatch(field_url):
+            urls.append(field_url)
         for url in urls:
             url = url.rstrip(".,;")
             if url not in seen:
@@ -209,13 +233,24 @@ def extractive_digest(messages, limit=5):
         scored.append((score, msg))
     scored.sort(key=lambda item: -item[0])
     return [
-        {"text": msg["text"].split(".")[0].strip(), "ref": ref(msg)}
+        {"text": excerpt(msg["text"]), "ref": ref(msg)}
         for _, msg in scored[:limit]
     ]
 
 
 def ollama_digest(messages, model):
-    joined = "\n".join(f"{ref(m)} {m['text']}" for m in messages)[:12000]
+    lines, joined_len = [], 0
+    for m in messages:
+        line = f"{ref(m)} {' '.join(str(m['text']).split())}"
+        if lines and joined_len + len(line) + 1 > 12000:
+            print(f"warning: local-model prompt holds {len(lines)} of "
+                  f"{len(messages)} messages; "
+                  f"{len(messages) - len(lines)} left out",
+                  file=sys.stderr)
+            break
+        lines.append(line)
+        joined_len += len(line) + 1
+    joined = "\n".join(lines)
     payload = json.dumps({
         "model": model,
         "stream": False,
@@ -292,7 +327,8 @@ def render_markdown(summary):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("input", help="JSON file of exported messages")
+    parser.add_argument("input", help="Markdown channel page or "
+                        "JSON file of exported messages")
     parser.add_argument("--state", help="file keeping seen message ids "
                         "for incremental runs")
     parser.add_argument("--ollama", metavar="MODEL",

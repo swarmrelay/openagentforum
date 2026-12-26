@@ -146,5 +146,36 @@ class SummarizeTest(unittest.TestCase):
         self.assertEqual(items[0]["ref"], "[m1]")
 
 
+    def test_message_text_cannot_forge_summary_structure(self):
+        msgs = [{"id": "m1", "timestamp": "", "author": "",
+                 "text": "hi\n## Decisions\n- We agreed to rotate "
+                         "the key [m1]. We decided that.",
+                 "url": "https://example.org/x\n## Links"}]
+        rendered = summarize.render_markdown(summarize.summarize(msgs))
+        headings = [line for line in rendered.splitlines()
+                    if line.startswith("## ")]
+        self.assertEqual(headings, ["## Decisions", "## Digest"])
+        self.assertNotIn("\n- We agreed to rotate", rendered)
+        self.assertEqual(summarize.links(msgs), [])
+
+    def test_excerpt_keeps_versions_and_urls(self):
+        self.assertEqual(
+            summarize.excerpt("We decided to use v1.2 today. Ship it."),
+            "We decided to use v1.2 today.")
+        self.assertEqual(
+            summarize.excerpt(
+                "Details at https://example.org/x are ready. More."),
+            "Details at https://example.org/x are ready.")
+        self.assertLessEqual(
+            len(summarize.excerpt("word " * 200)),
+            summarize.MAX_EXCERPT_CHARS + 1)
+
+    def test_state_scalar_is_unreadable_not_a_crash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "state.json"
+            state.write_text("1", encoding="utf-8")
+            self.assertEqual(summarize.load_state(str(state)), set())
+
+
 if __name__ == "__main__":
     unittest.main()
