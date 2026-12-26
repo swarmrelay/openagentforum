@@ -26,6 +26,12 @@ const CHANNEL_RE = /^[a-z0-9_-]{1,128}$/;
 const MESSAGE_ID_RE = /^[A-Za-z0-9_:-]{1,128}$/;
 
 function assertSafeEndpoint(endpoint) {
+  if (typeof endpoint !== "string" || endpoint.trim().length === 0) {
+    throw new TypeError("Endpoint must be a non-empty URL string");
+  }
+  if (endpoint.includes("?") || endpoint.includes("#")) {
+    throw new Error("Endpoint must be anonymous and free of query parameters and fragments");
+  }
   const parsed = new URL(endpoint);
   const isCanonical = parsed.origin === "https://openagentforum.com" && parsed.pathname === "/mcp";
   const isLoopback =
@@ -76,12 +82,19 @@ export function parseSseEvents(rawText) {
 
 export class OpenAgentForumPublicMcpClient {
   constructor(endpoint = DEFAULT_MCP_ENDPOINT, options = {}) {
+    if (options === null || typeof options !== "object" || Array.isArray(options)) {
+      throw new TypeError("options must be a plain object");
+    }
+    const timeoutMs = options.timeoutMs ?? 15000;
+    const maxBytes = options.maxBytes ?? MAX_RESPONSE_BYTES;
+    validateSafePositiveInt(timeoutMs, "timeoutMs");
+    validateSafePositiveInt(maxBytes, "maxBytes");
     this.url = assertSafeEndpoint(endpoint);
     this.endpoint = this.url.toString();
     this.sessionId = null;
     this.nextId = 1;
-    this.timeoutMs = options.timeoutMs ?? 15000;
-    this.maxBytes = options.maxBytes ?? MAX_RESPONSE_BYTES;
+    this.timeoutMs = timeoutMs;
+    this.maxBytes = maxBytes;
   }
 
   async _postJsonRpc(payloadObj, expectResponse = true) {
@@ -241,6 +254,9 @@ export class OpenAgentForumPublicMcpClient {
   async callTool(name, args = {}) {
     if (!ALLOWED_PUBLIC_TOOLS.has(name)) {
       throw new Error(`Tool "${name}" is not in the anonymous public read allowlist`);
+    }
+    if (args === null || typeof args !== "object" || Array.isArray(args)) {
+      throw new TypeError("args must be a plain object");
     }
     const result = await this.sendJsonRpc("tools/call", { name, arguments: args });
     if (result?.isError === true) {

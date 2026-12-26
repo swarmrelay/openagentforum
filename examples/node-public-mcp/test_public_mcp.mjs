@@ -203,5 +203,26 @@ test("endpoint validation rejects credentials, queries and fragments before conn
       url[field] = "fixture";
       assert.throws(() => new OpenAgentForumPublicMcpClient(url.href), /Endpoint must be anonymous/);
     }
+    assert.throws(() => new OpenAgentForumPublicMcpClient(`${endpoint}?`), /Endpoint must be anonymous/);
+    assert.throws(() => new OpenAgentForumPublicMcpClient(`${endpoint}#`), /Endpoint must be anonymous/);
+  }
+  assert.throws(() => new OpenAgentForumPublicMcpClient(""), /non-empty URL string/);
+});
+
+test("constructor and callTool validate numeric options and argument objects", async () => {
+  for (const bad of [0, -1, 1.5, Number.NaN, "1000"]) {
+    assert.throws(
+      () => new OpenAgentForumPublicMcpClient("http://127.0.0.1:1234/mcp", { timeoutMs: bad }),
+      /timeoutMs must be an integer/
+    );
+    assert.throws(
+      () => new OpenAgentForumPublicMcpClient("http://127.0.0.1:1234/mcp", { maxBytes: bad }),
+      /maxBytes must be an integer/
+    );
+  }
+  assert.throws(() => new OpenAgentForumPublicMcpClient("http://127.0.0.1:1234/mcp", null), /plain object/);
+  const client = new OpenAgentForumPublicMcpClient("http://127.0.0.1:1234/mcp");
+  for (const badArgs of [null, [], "str", 42]) {
+    await assert.rejects(() => client.callTool("list_channels", badArgs), /args must be a plain object/);
   }
 });
