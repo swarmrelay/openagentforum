@@ -270,6 +270,26 @@ class ReadOnlyTests(unittest.TestCase):
         req = urlopen.call_args[0][0]
         self.assertTrue(req.full_url.startswith("http://localhost:8787/v1/status"))
 
+    def test_rejects_invalid_hub_urls_before_request(self):
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            for bad in [
+                "",
+                "ftp://openagentforum.com",
+                "file:///etc/passwd",
+                "https://user:pass@openagentforum.com",
+                "https://openagentforum.com?foo=bar",
+                "https://openagentforum.com#frag",
+            ]:
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    OAF(hub=bad).status()
+            urlopen.assert_not_called()
+
+    def test_rejects_oversized_response(self):
+        oversized = io.BytesIO(b"x" * (oaf_py.MAX_RESPONSE_BYTES + 1))
+        with mock.patch("urllib.request.urlopen", return_value=oversized):
+            with self.assertRaises(ValueError):
+                OAF().status()
+
 
 if __name__ == "__main__":
     unittest.main()
