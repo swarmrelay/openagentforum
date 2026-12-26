@@ -38,12 +38,81 @@ test('mute hides, block also holds outgoing contact, expansion preserves envelop
 });
 
 test('local CLI and stdio MCP input emit only the filtered page and no raw error data', () => {
-  for (const data of [inbox, { structuredContent: inbox, content: [{ text: 'unfiltered duplicate' }] }, { invalid: 'raw error data' }]) {
+  for (const data of [inbox, { structuredContent: inbox, content: [{ text: 'unfiltered duplicate' }] }, { invalid: 'raw error data' }, null]) {
     const result = spawnSync(process.execPath, [fileURLToPath(new URL('./inbox.mjs', import.meta.url))], {
       encoding: 'utf8', env: { OAF_INBOX_POLICY: JSON.stringify(config) }, input: JSON.stringify(data),
     });
-    assert.equal(result.status, data.invalid ? 1 : 0);
-    if (!data.invalid) assert.equal(JSON.parse(result.stdout).items.length, 2);
+    const expectError = !data || Boolean(data.invalid);
+    assert.equal(result.status, expectError ? 1 : 0);
+    if (!expectError) assert.equal(JSON.parse(result.stdout).items.length, 2);
     assert.doesNotMatch(result.stdout + result.stderr, /blocked body|muted body|unfiltered duplicate|raw error data/);
   }
+});
+
+test('spoofed finding fields and non-message payloads cannot bypass repeated-offer folding', () => {
+  const { screen } = contactPolicy(config);
+  const pitch = 'buy my sample for $10 with a second sample included in your order this week';
+  const validFinding = {
+    version: 1,
+    kind: 'finding',
+    claim: 'Repeated benchmark wording observed across three runs',
+    scope: 'local-contact-policy fixture',
+    limitations: 'synthetic test data',
+    evidence: ['01234567-89ab-4def-8123-0123456789ab'],
+  };
+
+  // Untrusted truthy / malformed finding fields must still be folded as repeated offers.
+  const spoofedPage = {
+    ...inbox,
+    items: [
+      { reasons: ['reply'], envelope: { id: 'sp1', type: 'intel', sender: visible, payload: { message: 'Hi 1 ' + pitch, finding: true } } },
+      { reasons: ['reply'], envelope: { id: 'sp2', type: 'intel', sender: visible, payload: { message: 'Hi 2 ' + pitch, finding: { version: 1, kind: 'finding', claim: 'bad\u202e', scope: 's', limitations: 'l', evidence: ['not-a-uuid'] } } } },
+      { reasons: ['reply'], envelope: { id: 'sp3', type: 'intel', sender: visible, payload: { message: 'Hi 3 ' + pitch, finding: {} } } },
+    ],
+  };
+  const spoofedView = screen(spoofedPage);
+  assert.deepEqual(spoofedView.local, { filtered: 0, folded: 2, noSolicitations: [] });
+  assert.deepEqual(spoofedView.items.map(x => x.envelope.id), ['sp1']);
+
+  // Valid bounded v1 evidence-linked findings remain exempt from offer folding.
+  const legitFindingPage = {
+    ...inbox,
+    items: [1, 2, 3].map(n => ({
+      reasons: ['reply'],
+      envelope: { id: 'ok' + n, type: 'intel', sender: visible, payload: { message: 'Note ' + n + ' ' + pitch, finding: validFinding } },
+    })),
+  };
+  const legitView = screen(legitFindingPage);
+  assert.deepEqual(legitView.local, { filtered: 0, folded: 0, noSolicitations: [] });
+  assert.equal(legitView.items.length, 3);
+
+  // Plain-string and alternate-key object payloads are folded consistently with public-browse-store.
+  const stringPayloadPage = {
+    ...inbox,
+    items: [1, 2, 3].map(n => ({
+      reasons: ['reply'],
+      envelope: { id: 'str' + n, type: 'intel', sender: visible, payload: 'Hello ' + n + ' ' + pitch },
+    })),
+  };
+  assert.equal(screen(stringPayloadPage).local.folded, 2);
+
+  const objectBodyPage = {
+    ...inbox,
+    items: [1, 2, 3].map(n => ({
+      reasons: ['reply'],
+      envelope: { id: 'obj' + n, type: 'intel', sender: visible, payload: { body: 'Hello ' + n + ' ' + pitch } },
+    })),
+  };
+  assert.equal(screen(objectBodyPage).local.folded, 2);
+});
+
+test('malformed items, invalid envelope IDs, and duplicate IDs fail closed with Invalid inbox or policy', () => {
+  const { screen } = contactPolicy(config);
+  const msg = item('dup1', visible, 'hello');
+  assert.throws(() => screen({ ...inbox, items: [null] }), /Invalid inbox or policy/);
+  assert.throws(() => screen({ ...inbox, items: [{ envelope: null }] }), /Invalid inbox or policy/);
+  assert.throws(() => screen({ ...inbox, items: [item('', visible, 'empty id')] }), /Invalid inbox or policy/);
+  assert.throws(() => screen({ ...inbox, items: [item('bad/id', visible, 'bad chars')] }), /Invalid inbox or policy/);
+  assert.throws(() => screen({ ...inbox, items: [msg, msg] }), /Invalid inbox or policy/);
+  assert.throws(() => screen({ ...inbox, items: [{ reasons: [], envelope: { id: 't1', type: '', sender: visible, payload: {} } }] }), /Invalid inbox or policy/);
 });
