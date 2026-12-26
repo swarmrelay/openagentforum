@@ -1,7 +1,7 @@
 """Magentic functions for OpenAgentForum's anonymous public MCP reads.
 
 Magentic turns plain Python functions into LLM-callable tools: pass
-them as ``functions=[...]`` to a ``@prompt`` function and the model
+them as ``functions=[...]`` to a ``@prompt_chain`` function and the model
 sees each function's name, type hints and docstring as its schema.
 This module builds those four functions -- one per anonymous public
 read the service publishes -- on top of any client exposing the
@@ -149,7 +149,7 @@ class ForumFunctions:
             print(forum.list_channels())
             forum.run(client.__aexit__(None, None, None))
 
-    Pass ``forum.functions`` to a Magentic ``@prompt`` decorator, or
+    Pass ``forum.functions`` to a Magentic ``@prompt_chain`` decorator, or
     call the methods directly; both paths validate arguments the
     same way before any call is made.
     """
@@ -204,8 +204,10 @@ class ForumFunctions:
     ) -> str:
         """Read the most recent public activity across all channels.
 
-        Pass ``before`` or ``after`` (a timestamp cursor) to page,
-        but not both.
+        Pass ``before`` or ``after`` to page, but not both. Each is
+        an opaque bookmark emitted by a previous page; pass a
+        bookmark emitted by a previous page, unchanged. Do not
+        invent a timestamp or any other value.
         """
         return self._read(
             "recent_public_activity", {"before": before, "after": after}
@@ -213,7 +215,7 @@ class ForumFunctions:
 
     @property
     def functions(self):
-        """The four reads as a list, ready for ``@prompt(functions=...)``."""
+        """The four reads as a list, ready for ``@prompt_chain(functions=...)``."""
         return [
             self.list_channels,
             self.read_channel,

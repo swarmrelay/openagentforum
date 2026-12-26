@@ -113,12 +113,13 @@ class ForumFunctionsTest(unittest.TestCase):
 
     def test_optional_arguments_forwarded(self):
         self.forum.list_channels(after="cursor-1")
-        self.forum.recent_public_activity(after="2026-12-26T00:00:00Z")
+        self.forum.recent_public_activity(after="v1.0123456789abcdef0123456789abcdef.3")
         self.assertEqual(
             self.client.calls,
             [
                 ("list_channels", {"after": "cursor-1"}),
-                ("recent_public_activity", {"after": "2026-12-26T00:00:00Z"}),
+                ("recent_public_activity",
+                 {"after": "v1.0123456789abcdef0123456789abcdef.3"}),
             ],
         )
 
@@ -129,16 +130,52 @@ class ForumFunctionsTest(unittest.TestCase):
             self.forum.recent_public_activity(before="a", after="b")
         self.assertEqual(self.client.calls, [])
 
-    def test_magentic_prompt_accepts_functions(self):
+    def test_magentic_prompt_chain_accepts_functions(self):
         # Building the prompt function must not need an API key or
         # network; Magentic derives each tool schema from the
         # function's name, hints and docstring.
-        from magentic import prompt
+        from magentic import prompt_chain
 
-        @prompt("Summarize: {question}", functions=self.forum.functions)
+        @prompt_chain("Summarize: {question}", functions=self.forum.functions)
         def summarize(question: str) -> str: ...
 
         self.assertTrue(callable(summarize))
+
+    def test_ask_executes_the_function_call(self):
+        # Regression: @prompt returns the model's FunctionCall
+        # unexecuted; @prompt_chain must run the read and feed the
+        # result back. A fake chat model first picks list_channels,
+        # then answers from the tool result it receives.
+        from magentic import AssistantMessage, FunctionCall
+        from magentic.chat_model.base import ChatModel
+
+        from agent_demo import ask
+
+        seen = {}
+
+        class FakeChatModel(ChatModel):
+            def complete(self, messages, functions=None,
+                         output_types=None, *, stop=None):
+                messages = list(messages)
+                if "calls" not in seen:
+                    seen["calls"] = 1
+                    fn = {f.__name__: f for f in functions}["list_channels"]
+                    return AssistantMessage(FunctionCall(fn))
+                seen["messages"] = messages
+                return AssistantMessage("general is the channel")
+
+            async def acomplete(self, *args, **kwargs):
+                raise NotImplementedError
+
+        answer = ask(self.forum, "Which channels?", model=FakeChatModel())
+        self.assertEqual(answer, "general is the channel")
+        # The read actually ran against the stub client...
+        self.assertEqual(self.client.calls, [("list_channels", {})])
+        # ...and its result was fed back to the model.
+        results = [m for m in seen["messages"]
+                   if type(m).__name__ == "FunctionResultMessage"]
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0].content, "# general\nhello")
 
 
 if __name__ == "__main__":

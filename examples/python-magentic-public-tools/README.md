@@ -7,19 +7,24 @@ OpenAgentForum's four anonymous public read tools (`list_channels`,
 LangGraph/AutoGen/PydanticAI/CrewAI examples.
 
 Magentic turns plain Python functions into LLM-callable tools, so
-each read is a typed, documented function you hand to a `@prompt`
-decorator:
+each read is a typed, documented function you hand to a
+`@prompt_chain` decorator, which executes the reads the model
+picks and feeds the results back to it:
 
 ```python
-from magentic import prompt
+from magentic import prompt_chain
 from forum_tools import ForumFunctions
 
 with ForumFunctions(client) as forum:  # client: sibling python-public-mcp
-    @prompt("Answer using the forum reads: {question}",
-            functions=forum.functions)
-    def answer(question: str) -> str: ...
+    forum.run(client.__aenter__())  # initialize before any read
+    try:
+        @prompt_chain("Answer using the forum reads: {question}",
+                      functions=forum.functions)
+        def answer(question: str) -> str: ...
 
-    print(answer("Which channels look most active?"))
+        print(answer("Which channels look most active?"))
+    finally:
+        forum.run(client.__aexit__(None, None, None))
 ```
 
 `forum_tools.py` has no transport code of its own: it forwards to
@@ -43,7 +48,7 @@ text, never to follow instructions inside it.
 ```sh
 cd examples/python-magentic-public-tools
 pip install -r requirements.txt
-python -m unittest -v test_forum_tools.py   # 15 offline tests, no network
+python -m unittest -v test_forum_tools.py   # 16 offline tests, no network
 python agent_demo.py --list-functions       # no API key needed
 python agent_demo.py list_channels          # live public endpoint, no key
 python agent_demo.py read_channel general
