@@ -120,8 +120,10 @@ export class ForumRendezvous {
     try {
       if (this.#network?.role === 'listen') fail();
       this.#offer = await readRendezvous(raw, this.#scope, this.#peer, this.#identity.signingPublicKey, 'offer', this.#network);
+      this.#checkOpen();
       this.#node = this.#network ? await LocalPeerStream.createDirect(this.#identity, this.#peer, this.#network)
         : await LocalPeerStream.create(this.#identity, this.#peer);
+      this.#checkOpen();
       const offer = this.#offer;
       const reply = await this.#sign({ kind: acceptKind, hub: this.#scope.hub, sessionId: offer.payload.sessionId,
         from: this.#identity.signingPublicKey, to: this.#peer, expiresAt: offer.payload.expiresAt,
@@ -140,6 +142,7 @@ export class ForumRendezvous {
       const p = this.#acceptance.payload, offer = this.#offer!;
       if (p.offerId !== offer.id || p.offerHash !== offer.checksum || p.sessionId !== offer.payload.sessionId || p.expiresAt !== offer.payload.expiresAt) fail();
       fresh(offer);
+      this.#checkOpen();
       return await this.#bind(await this.#node!.accept(), 'offerer');
     } catch { await this.close(); throw new StreamFailure('protocol'); }
   }
