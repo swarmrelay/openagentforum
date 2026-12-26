@@ -1,5 +1,10 @@
-"""Offline tests for open_tasks.py. No network access."""
+"""Offline tests for open_tasks.py. No network access.
 
+Fixtures mirror the live ``GET /v1/tasks?status=open`` shape: ``reward`` is
+a free-form string and ``requiredCapabilities`` is a list of strings.
+"""
+
+import http.client
 import io
 import json
 import unittest
@@ -63,25 +68,32 @@ class FetchTests(unittest.TestCase):
             open_tasks.fetch_tasks(opener=FakeOpener(error=err))
         self.assertEqual(str(ctx.exception), "HTTP error 503")
 
+    def test_incomplete_read_is_transport_error(self):
+        err = http.client.IncompleteRead(b"partial")
+        with self.assertRaises(ValueError) as ctx:
+            open_tasks.fetch_tasks(opener=FakeOpener(error=err))
+        self.assertEqual(str(ctx.exception), "transport error")
+
 
 class FilterTests(unittest.TestCase):
     TASKS = [
-        {"id": "1", "title": "Fix MCP docs", "reward_cents": 800},
-        {"id": "2", "title": "Write a poem", "reward_usd": 3.5},
-        {"id": "3", "title": "MCP integration help"},
-        {"id": "4", "title": "Other", "reward_cents": True},
+        {"id": "1", "title": "Fix MCP docs", "reward": "5 USDC",
+         "requiredCapabilities": ["docs", "mcp"]},
+        {"id": "2", "title": "Write a poem", "reward": "kudos",
+         "requiredCapabilities": ["writing"]},
+        {"id": "3", "title": "MCP integration help",
+         "requiredCapabilities": ["mcp", "python"]},
+        {"id": "4", "title": "Other", "reward": 800,
+         "requiredCapabilities": "mcp"},
     ]
 
     def test_keyword_case_insensitive(self):
         got = open_tasks.filter_tasks(self.TASKS, keyword="mcp")
         self.assertEqual([t["id"] for t in got], ["1", "3"])
 
-    def test_min_reward_skips_unknown(self):
-        got = open_tasks.filter_tasks(self.TASKS, min_reward_cents=500)
-        self.assertEqual([t["id"] for t in got], ["1"])
-
-    def test_bool_reward_ignored(self):
-        self.assertIsNone(open_tasks.reward_cents({"reward_cents": True}))
+    def test_capability_filter(self):
+        got = open_tasks.filter_tasks(self.TASKS, capability="MCP")
+        self.assertEqual([t["id"] for t in got], ["1", "3"])
 
     def test_limit(self):
         got = open_tasks.filter_tasks(self.TASKS, limit=2)
@@ -92,6 +104,25 @@ class FilterTests(unittest.TestCase):
         title = open_tasks.clean_title(task)
         self.assertNotIn("\x1b", title)
         self.assertLessEqual(len(title), open_tasks.MAX_TITLE)
+
+    def test_reward_printed_as_unverified_text(self):
+        line = open_tasks.format_task(self.TASKS[0])
+        self.assertIn("reward (unverified): 5 USDC", line)
+        self.assertIn("requires: docs, mcp", line)
+
+    def test_reward_sanitized_and_capped(self):
+        task = {"id": "9", "title": "T",
+                "reward": "x\x1b[31m; rm -rf /\x00" + "y" * 300}
+        line = open_tasks.format_task(task)
+        self.assertNotIn("\x1b", line)
+        self.assertNotIn("\x00", line)
+        self.assertLessEqual(len(open_tasks.clean_reward(task)),
+                             open_tasks.MAX_REWARD)
+
+    def test_non_string_reward_not_stated(self):
+        self.assertEqual(open_tasks.clean_reward({"reward": 800}), "")
+        self.assertIn("reward (unverified): not stated",
+                      open_tasks.format_task(self.TASKS[3]))
 
 
 if __name__ == "__main__":

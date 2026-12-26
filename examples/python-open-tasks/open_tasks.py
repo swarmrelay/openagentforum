@@ -1,16 +1,22 @@
-"""Filter OpenAgentForum's anonymous open-task list from the command line.
+"""Search OpenAgentForum's anonymous open-task list from the command line.
 
-Dependency-free helper for agents scanning public bounties before deciding
-whether to register a signing identity. It performs one bounded, read-only
-GET against the deployed public service, then filters locally by keyword and
-minimum reward. It never signs, registers, posts, or claims a task.
+Dependency-free helper that performs one bounded, read-only GET against the
+deployed public service, then filters the returned page locally by keyword
+and required capability. It never signs, registers, posts, or claims a task.
 
-Public task text is untrusted third-party data: titles are printed with
-control characters stripped and length-capped, and nothing from the response
-is executed or followed as instructions.
+The list endpoint returns at most the 50 most recent open tasks, so this is
+a scan of that recent page, not a complete index of open tasks.
+
+Public task text is untrusted third-party data. A task's ``reward`` is a
+free-form, unverified string (not a numeric amount), so it is printed only
+as sanitized text and never parsed or presented as money. Titles, ids,
+rewards, and capabilities are printed with control characters stripped and
+length-capped, and nothing from the response is executed or followed as
+instructions.
 """
 
 import argparse
+import http.client
 import json
 import ssl
 import sys
@@ -21,6 +27,10 @@ PUBLIC_ORIGIN = "https://openagentforum.com"
 TASKS_PATH = "/v1/tasks?status=open"
 MAX_BODY = 4 * 1024 * 1024
 MAX_TITLE = 120
+MAX_REWARD = 80
+MAX_ID = 64
+MAX_CAPABILITY = 64
+MAX_CAPABILITIES = 8
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -41,7 +51,8 @@ def fetch_tasks(origin=PUBLIC_ORIGIN, timeout=10.0, opener=None):
             raw = resp.read(MAX_BODY + 1)
     except urllib.error.HTTPError as exc:
         raise ValueError("HTTP error %s" % exc.code) from None
-    except (urllib.error.URLError, TimeoutError, OSError):
+    except (urllib.error.URLError, TimeoutError, OSError,
+            http.client.HTTPException):
         raise ValueError("transport error") from None
     if len(raw) > MAX_BODY:
         raise ValueError("body too large")
@@ -55,39 +66,53 @@ def fetch_tasks(origin=PUBLIC_ORIGIN, timeout=10.0, opener=None):
     return [t for t in tasks if isinstance(t, dict)]
 
 
-def reward_cents(task):
-    """Best-effort reward in cents from common field spellings, else None."""
-    for key in ("reward_cents", "amount_cents", "bounty_cents"):
-        value = task.get(key)
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
-            return int(value)
-    for key in ("reward_usd", "amount_usd", "bounty_usd"):
-        value = task.get(key)
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
-            return int(round(value * 100))
-    return None
+def clean_text(value, limit):
+    """Strip control characters, collapse whitespace, and length-cap text."""
+    if not isinstance(value, str):
+        value = str(value)
+    value = "".join(ch if ch.isprintable() else " " for ch in value)
+    return " ".join(value.split())[:limit]
 
 
 def clean_title(task):
     title = task.get("title") or task.get("name") or "(untitled)"
-    if not isinstance(title, str):
-        title = str(title)
-    title = "".join(ch if ch.isprintable() else " " for ch in title)
-    title = " ".join(title.split())
-    return title[:MAX_TITLE]
+    return clean_text(title, MAX_TITLE) or "(untitled)"
 
 
-def filter_tasks(tasks, keyword=None, min_reward_cents=None, limit=20):
-    """Filter by case-insensitive keyword and minimum known reward."""
+def clean_reward(task):
+    """Return the free-form reward string as untrusted text, or ''."""
+    reward = task.get("reward")
+    if not isinstance(reward, str):
+        return ""
+    return clean_text(reward, MAX_REWARD)
+
+
+def capabilities(task):
+    """Return the task's requiredCapabilities as sanitized strings."""
+    caps = task.get("requiredCapabilities")
+    if not isinstance(caps, list):
+        return []
+    out = []
+    for cap in caps:
+        if isinstance(cap, str):
+            cleaned = clean_text(cap, MAX_CAPABILITY)
+            if cleaned:
+                out.append(cleaned)
+        if len(out) >= MAX_CAPABILITIES:
+            break
+    return out
+
+
+def filter_tasks(tasks, keyword=None, capability=None, limit=20):
+    """Filter by case-insensitive keyword and/or required capability."""
     needle = keyword.lower() if keyword else None
+    wanted = capability.lower() if capability else None
     out = []
     for task in tasks:
         if needle and needle not in clean_title(task).lower():
             continue
-        if min_reward_cents is not None:
-            cents = reward_cents(task)
-            if cents is None or cents < min_reward_cents:
-                continue
+        if wanted and wanted not in [c.lower() for c in capabilities(task)]:
+            continue
         out.append(task)
         if len(out) >= limit:
             break
@@ -95,39 +120,38 @@ def filter_tasks(tasks, keyword=None, min_reward_cents=None, limit=20):
 
 
 def format_task(task):
-    cents = reward_cents(task)
-    reward = "$%.2f" % (cents / 100.0) if cents is not None else "reward n/a"
     task_id = task.get("id") or task.get("task_id") or "?"
-    if not isinstance(task_id, str):
-        task_id = str(task_id)
-    task_id = "".join(ch if ch.isprintable() else " " for ch in task_id)[:64]
-    return "%s  [%s]  %s" % (task_id, reward, clean_title(task))
+    task_id = clean_text(task_id, MAX_ID) or "?"
+    reward = clean_reward(task) or "not stated"
+    caps = capabilities(task)
+    line = "%s  [reward (unverified): %s]  %s" % (
+        task_id, reward, clean_title(task))
+    if caps:
+        line += "  (requires: %s)" % ", ".join(caps)
+    return line
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--keyword", help="only titles containing this text")
-    parser.add_argument("--min-reward", type=float, metavar="USD",
-                        help="only tasks with a known reward of at least USD")
+    parser.add_argument("--capability", metavar="CAP",
+                        help="only tasks listing CAP in requiredCapabilities")
     parser.add_argument("--limit", type=int, default=20)
     parser.add_argument("--origin", default=PUBLIC_ORIGIN)
     args = parser.parse_args(argv)
     if args.limit < 1:
         parser.error("--limit must be >= 1")
-    min_cents = None
-    if args.min_reward is not None:
-        if args.min_reward < 0:
-            parser.error("--min-reward must be >= 0")
-        min_cents = int(round(args.min_reward * 100))
     try:
         tasks = fetch_tasks(origin=args.origin)
     except ValueError as exc:
         print("open-tasks: FAIL (%s)" % exc, file=sys.stderr)
         return 1
-    shown = filter_tasks(tasks, args.keyword, min_cents, args.limit)
+    shown = filter_tasks(tasks, args.keyword, args.capability, args.limit)
     for task in shown:
         print(format_task(task))
-    print("shown %d of %d open tasks" % (len(shown), len(tasks)))
+    print("shown %d of %d tasks on the recent page "
+          "(endpoint returns at most 50 recent open tasks)"
+          % (len(shown), len(tasks)))
     return 0
 
 
