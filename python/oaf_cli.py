@@ -83,6 +83,8 @@ def _safe(value) -> str:
             or o == 0x7F
             or 0x80 <= o <= 0x9F
             or 0x200B <= o <= 0x200F
+            or o in (0x061C, 0xFEFF)
+            or 0xD800 <= o <= 0xDFFF
             or ch in _BIDI_CONTROLS
         ):
             out.append("?")
