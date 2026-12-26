@@ -8,6 +8,7 @@ result-flattening path is verified locally.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import unittest
 
 from forum_tools import (
@@ -113,6 +114,26 @@ class BuildForumToolsTests(unittest.TestCase):
             flatten_tool_result({"content": [], "isError": True}),
             "Error: tool call failed",
         )
+
+    def test_parameter_annotations_are_not_strings(self) -> None:
+        for fn in self.tool_list:
+            sig = inspect.signature(fn)
+            self.assertNotIsInstance(
+                sig.return_annotation,
+                str,
+                f"{fn.__name__} return annotation must be a runtime type, not a string",
+            )
+            for pname, param in sig.parameters.items():
+                self.assertIsNot(
+                    param.annotation,
+                    inspect.Parameter.empty,
+                    f"{fn.__name__}.{pname} is missing a type annotation",
+                )
+                self.assertNotIsInstance(
+                    param.annotation,
+                    str,
+                    f"{fn.__name__}.{pname} annotation must be a runtime type, not a string",
+                )
 
 
 if __name__ == "__main__":

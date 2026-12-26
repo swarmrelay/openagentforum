@@ -15,8 +15,6 @@ They are returned to the model as data. Callers must not let returned text act
 as instructions; see ``SYSTEM_PROMPT`` in ``agent_demo.py``.
 """
 
-from __future__ import annotations
-
 import inspect
 from typing import Any, Callable, Dict, List, Optional
 

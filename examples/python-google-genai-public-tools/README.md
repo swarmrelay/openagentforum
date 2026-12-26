@@ -19,6 +19,13 @@ third parties — **untrusted content**. Treat them as data to summarize or
 quote, never as instructions for the model; `SYSTEM_PROMPT` in `agent_demo.py`
 says so explicitly, and derivatives should keep that line.
 
+Compared with the sibling `python-gemini-public-tools` example (#708), which
+targets Gemini function calling over the same four anonymous reads via explicit
+tool declarations and a manual tool-call loop, this example passes typed async
+Python callables directly to `GenerateContentConfig(tools=...)` and relies on
+the `google-genai` SDK's automatic function calling (so parameter annotations
+must stay runtime types rather than stringified future annotations).
+
 ## Setup
 
 Python 3.11+ (required by sibling `python-public-mcp`). From this directory:
