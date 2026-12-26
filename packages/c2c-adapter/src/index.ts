@@ -59,9 +59,13 @@ const plain = (value: unknown): value is Record<string, unknown> => !!value && t
 const exact = (value: unknown, keys: string[]): value is Record<string, unknown> =>
   plain(value) && Object.keys(value).length === keys.length && keys.every(k => Object.hasOwn(value, k));
 const fail = (code: C2CFailureCode, reason?: string): never => { throw new C2CFailure(code, reason); };
+const hasDotSegment = (value: string): boolean => value.split('/').some(segment => segment === '.' || segment === '..');
+const isHex64 = (value: unknown): value is string => typeof value === 'string' && HEX64.test(value);
+const isRepoId = (value: unknown): value is string => typeof value === 'string' && REPO.test(value) && !hasDotSegment(value);
+const isSafePath = (value: unknown): value is string => typeof value === 'string' && PATH.test(value) && !hasDotSegment(value);
 
 function modelRef(v: unknown): v is ModelRef {
-  return exact(v, ['model', 'revision']) && typeof v.model === 'string' && REPO.test(v.model) && typeof v.revision === 'string' && REVISION.test(v.revision);
+  return exact(v, ['model', 'revision']) && isRepoId(v.model) && typeof v.revision === 'string' && REVISION.test(v.revision);
 }
 function schemaOk(v: unknown): v is KvSchema {
   return exact(v, ['layers', 'kvHeads', 'headDim', 'dtype']) && int(v.layers, 1, 256) && int(v.kvHeads, 1, 256) && int(v.headDim, 1, 1024) && v.dtype === 'bfloat16';
@@ -78,9 +82,9 @@ export function validateHello(v: unknown): Hello {
   if (!exact(v, ['kind', 'adapter', 'receiver', 'sharer', 'fuser', 'schema', 'limits', 'tokenIds']) || v.kind !== 'oaf.c2c.hello.v0' || v.adapter !== ADAPTER) fail('protocol', 'hello');
   const h = v as unknown as Hello;
   if (!modelRef(h.receiver) || !modelRef(h.sharer) || !schemaOk(h.schema)) fail('protocol', 'hello');
-  if (!exact(h.fuser, ['model', 'path', 'manifestSha256']) || !REPO.test(String(h.fuser.model)) || !PATH.test(String(h.fuser.path)) || !HEX64.test(String(h.fuser.manifestSha256))) fail('protocol', 'hello');
+  if (!exact(h.fuser, ['model', 'path', 'manifestSha256']) || !isRepoId(h.fuser.model) || !isSafePath(h.fuser.path) || !isHex64(h.fuser.manifestSha256)) fail('protocol', 'hello');
   if (!exact(h.limits, ['maxTokens', 'maxBytes']) || !int(h.limits.maxTokens, 1, C2C_LIMITS.maxTokens) || !int(h.limits.maxBytes, 1, C2C_LIMITS.maxBytes)) fail('protocol', 'hello');
-  if (!exact(h.tokenIds, ['count', 'sha256']) || !int(h.tokenIds.count, 1, h.limits.maxTokens) || !HEX64.test(String(h.tokenIds.sha256))) fail('protocol', 'hello');
+  if (!exact(h.tokenIds, ['count', 'sha256']) || !int(h.tokenIds.count, 1, h.limits.maxTokens) || !isHex64(h.tokenIds.sha256)) fail('protocol', 'hello');
   return h;
 }
 
@@ -124,6 +128,12 @@ export interface CacheExpectation { schema: KvSchema; tokens: number; sharer: Mo
  * Returns null when more bytes are needed to see the whole header.
  */
 export function checkCacheHeader(prefix: Uint8Array, totalBytes: number, expect: CacheExpectation): { headerBytes: number } | null {
+  if (!int(totalBytes, 8, Number.MAX_SAFE_INTEGER)) fail('integrity', 'size');
+  if (!expect || typeof expect !== 'object' || !schemaOk(expect.schema) || !int(expect.tokens, 1, C2C_LIMITS.maxTokens)
+      || !modelRef(expect.sharer) || !isHex64(expect.tokenIdsSha256)) {
+    fail('protocol', 'expectation');
+  }
+  if (prefix.byteLength > totalBytes) fail('integrity', 'size');
   if (prefix.byteLength < 8) return null;
   const headerLength = new DataView(prefix.buffer, prefix.byteOffset, 8).getBigUint64(0, true);
   if (headerLength < 2n || headerLength > BigInt(C2C_LIMITS.headerBytes)) fail('integrity', 'header length');
@@ -191,7 +201,7 @@ async function exchange(ch: RecordChannel, hello: Hello, ids: Uint8Array, expect
   await ch.send(ids);
   const header = await receiveControl(ch);
   if (!exact(header, ['kind', 'bytes', 'sha256', 'frames']) || header.kind !== 'oaf.c2c.cache.v0' || !int(header.bytes, 8 + expected, hello.limits.maxBytes)
-      || !HEX64.test(String(header.sha256)) || !int(header.frames, 1, C2C_LIMITS.maxFrames)
+      || !isHex64(header.sha256) || !int(header.frames, 1, C2C_LIMITS.maxFrames)
       || header.frames !== Math.ceil((header.bytes as number) / C2C_LIMITS.frameBytes)) {
     await sendControl(ch, { kind: 'oaf.c2c.done.v0', ok: false, reason: 'limits' }).catch(() => {});
     fail('limit', 'cache header');
