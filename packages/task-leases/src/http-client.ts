@@ -58,6 +58,22 @@ export class TaskLeaseHttpClient {
     return { ...this.#scope, actorKey: this.#actor, operationId: proof.command.operationId, taskId: proof.taskId,
       commandDigest: proof.digest, wire };
   }
+  /** Validate a paired recovery query before a journal retains the original operation. */
+  async describeRecovery(originalWire: string, queryWire: string) {
+    const { original } = await this.#recoveryPair(originalWire, queryWire);
+    return { ...this.#scope, actorKey: this.#actor, operationId: original.command.operationId, taskId: original.taskId,
+      commandDigest: original.digest, wire: originalWire };
+  }
+  async #recoveryPair(originalWire: string, queryWire?: string) {
+    const original = await this.#proof(originalWire);
+    if (original.command.action === 'receipt') throw new TaskLeaseHttpError(null, 'invalid_request');
+    const query = queryWire === undefined ? original : await this.#proof(queryWire);
+    if (queryWire !== undefined && (query.command.action !== 'receipt' || query.taskId !== original.taskId
+      || query.command.payload.operationId !== original.command.operationId || query.command.payload.commandDigest !== original.digest)) {
+      throw new TaskLeaseHttpError(null, 'invalid_request');
+    }
+    return { original, query };
+  }
   async write(wire: string): Promise<Result> { return this.#call(wire); }
   /** Both inputs are explicit: the retained original and a separately signed fresh query. */
   async recover(originalWire: string, queryWire: string): Promise<Result> { return this.#call(originalWire, queryWire); }
@@ -65,13 +81,7 @@ export class TaskLeaseHttpClient {
     if (this.#busy) throw new TaskLeaseHttpError(null, 'task_client_busy');
     this.#busy = true;
     try {
-      const original = await this.#proof(originalWire);
-      if (original.command.action === 'receipt') throw new TaskLeaseHttpError(null, 'invalid_request');
-      const query = queryWire === undefined ? original : await this.#proof(queryWire);
-      if (queryWire !== undefined && (query.command.action !== 'receipt' || query.taskId !== original.taskId
-        || query.command.payload.operationId !== original.command.operationId || query.command.payload.commandDigest !== original.digest)) {
-        throw new TaskLeaseHttpError(null, 'invalid_request');
-      }
+      const { original, query } = await this.#recoveryPair(originalWire, queryWire);
       const target = this.#scope.origin + path(proofRoute(query)), time = deadline(this.#timeout);
       let response: Response | undefined;
       try {
@@ -131,7 +141,9 @@ export class JournaledTaskLeaseClient {
     if (this.#busy) throw new TaskLeaseHttpError(null, 'task_client_busy');
     this.#busy = true;
     try {
-      const operation = await this.transport.describe(wire);
+      const operation = queryWire === undefined
+        ? await this.transport.describe(wire)
+        : await this.transport.describeRecovery(wire, queryWire);
       await this.journal.retain(operation);
       const result = queryWire === undefined ? await this.transport.write(wire) : await this.transport.recover(wire, queryWire);
       if (result.outcome === 'found') await this.journal.acknowledge(operation, result.receipt);
