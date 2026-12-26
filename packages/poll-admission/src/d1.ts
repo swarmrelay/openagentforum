@@ -310,7 +310,13 @@ export class D1PollAdmission {
       need(staged.length <= 1 && staged.every(r => r.message_id === env.id), 'authority');
       const deleted = results[results.length - 1].results;
       need(deleted.length === staged.length && deleted.every(r => r.id === 1), 'authority');
-      const final = this.#decode(results[results.length - 2].results, readInput, d);
+      let final: Snapshot;
+      try { final = this.#decode(results[results.length - 2].results, readInput, d); }
+      catch (error) {
+        // The batch has already resolved; a late/expired post-batch decode cannot prove rollback.
+        if (error instanceof PollAdmissionError && error.code === 'preparation_expired') return this.#break();
+        throw error;
+      }
       need(final.actor?.public_key === actor.public_key, 'authority');
       if (!final.saved) { need(staged.length === 0, 'authority'); throw new PollAdmissionError('stale'); }
       const result = receipt(final.saved, env, actor.public_key, final.channel, final.now, c);

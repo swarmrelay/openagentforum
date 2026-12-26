@@ -71,7 +71,7 @@ export function createPollHttpHandler<Token>(store: PollHttpStore<Token>, option
     } catch (failure) {
       // Timeout/cancellation cannot stop a dispatched D1 batch. Never promise absence.
       if (dispatchingCommit && !(failure instanceof PollAdmissionError &&
-        ['stale', 'storage_capacity', 'history_capacity', 'operation_conflict', 'preparation_expired'].includes(failure.code))) {
+        ['stale', 'storage_capacity', 'history_capacity', 'operation_conflict'].includes(failure.code))) {
         return error(503, 'poll_outcome_unknown');
       }
       if (bodyError) return error(bodyError.code === 'timeout' ? 408 : bodyError.code === 'limit' ? 413 : 400,

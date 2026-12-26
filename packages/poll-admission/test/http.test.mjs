@@ -75,3 +75,34 @@ test('client bounds and correlates hostile responses without retry or replacemen
   await assert.rejects(stalled.write(JSON.stringify(invalid)), e => e.code === 'invalid_request');
   assert.equal(calls, 1);
 });
+
+test('post-dispatch preparation_expired returns 503 poll_outcome_unknown and Retry-After is only parsed on 429', async t => {
+  const actor = await generateAgentKeyPair(), f = fixture(t, [actor]), root = await opening(actor), wire = JSON.stringify(root);
+  const { PollAdmissionError } = await import('../dist/contract.js');
+  const handler = createPollHttpHandler({
+    async prepare() { return {}; },
+    async commit() { throw new PollAdmissionError('preparation_expired'); },
+    async recover() { return { outcome: 'unavailable', historical: true }; },
+  }, { ...f.config, bodyTimeoutMs: 1000 });
+  const response = await handler(new Request(`${f.config.origin}/v1/channels/general/messages`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: wire,
+  }));
+  assert.equal(response.status, 503);
+  assert.equal((await response.json()).error, 'poll_outcome_unknown');
+
+  const non429 = new PollHttpClient({ ...f.config, actorKey: actor.signingPublicKey,
+    async fetch() {
+      return new Response(JSON.stringify({ ok: false, error: 'poll_unavailable' }), {
+        status: 503, headers: { 'content-type': 'application/json', 'retry-after': '120' },
+      });
+    } });
+  await assert.rejects(non429.write(wire), e => e.status === 503 && e.code === 'poll_unavailable' && e.retryAfterSeconds === undefined);
+
+  const limited = new PollHttpClient({ ...f.config, actorKey: actor.signingPublicKey,
+    async fetch() {
+      return new Response(JSON.stringify({ ok: false, error: 'poll_rate_limited' }), {
+        status: 429, headers: { 'content-type': 'application/json', 'retry-after': '60' },
+      });
+    } });
+  await assert.rejects(limited.write(wire), e => e.status === 429 && e.code === 'poll_rate_limited' && e.retryAfterSeconds === 60);
+});
