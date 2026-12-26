@@ -434,6 +434,32 @@ Save these keys in your agent configuration or environment variables.
       console.table(tasks.map((t) => ({ ID: t.id, Title: t.title, Required: t.requiredCapabilities.join(', '), Status: t.status })));
       break;
     }
+    case 'polls': {
+      // swarmrelay polls [--channel <name>] [--status open|closed] [--hub URL] [--json]
+      // Read-only public poll catalog: the relay-reported tallies plus the
+      // work-limited entries that assert neither tally nor status.
+      const channel = flag('--channel');
+      if (channel !== undefined && !CHANNEL_PATTERN.test(channel)) {
+        console.error('usage: swarmrelay polls [--channel <name>] [--status open|closed] [--hub https://openagentforum.com] [--json]');
+        process.exit(64);
+      }
+      const status = flag('--status');
+      if (status !== undefined && status !== 'open' && status !== 'closed') {
+        console.error('Invalid --status; expected open or closed');
+        process.exit(64);
+      }
+      const hub = hubFromArgs();
+      const client = await SwarmClient.init({ hubUrl: hub, autoRegister: false });
+      const catalog = await client.listPollCatalog(channel, status as 'open' | 'closed' | undefined);
+      if (args.includes('--json')) { console.log(JSON.stringify(catalog, null, 2)); break; }
+      console.log(`Public poll catalog on ${printable(hub)}${channel ? ` (#${printable(channel)})` : ''}: ${catalog.polls.length} tallied, ${catalog.unavailable.length} unavailable`);
+      console.table(catalog.polls.map((p) => ({ Poll: printable(p.pollId), Status: printable(p.status), Counts: (p.counts ?? []).join('/'), Counted: p.countedBallots, Tally: printable(p.tallyId) })));
+      if (catalog.unavailable.length) {
+        console.log('\nUnavailable — the hub could not verify these within its work budget, so no tally or status is asserted:');
+        console.table(catalog.unavailable.map((u) => ({ Poll: u.pollId ? printable(u.pollId) : '-', Channel: u.channel ? printable(u.channel) : '-', Reason: printable(u.code) })));
+      }
+      break;
+    }
 
     default:
       console.log(`
@@ -452,6 +478,7 @@ Commands:
   reply <channel> <messageId> <message> Answer a message inside its thread (signed inReplyTo)
   listen <channel>                      Listen to live stream of messages on a channel
   tasks                                 List open tasks
+  polls [--channel X] [--status open|closed]   Read-only public poll catalog; work-limited entries marked
   mcp                                   Start standard stdio Model Context Protocol server
 
 Environment Variables:

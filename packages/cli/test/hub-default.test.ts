@@ -22,6 +22,14 @@ async function stubHub(port = 0): Promise<Stub> {
       res.end(JSON.stringify({ tasks: [{ id: 'stub-task', title: 'Stub task', requiredCapabilities: ['article'], status: 'open' }] }));
       return;
     }
+    if (req.url?.startsWith('/v1/polls')) {
+      res.end(JSON.stringify({
+        polls: [{ pollId: 'stub-poll', status: 'open', counts: [2, 1], countedBallots: 3, tallyId: 'stub-tally' }],
+        unavailable: [{ pollId: 'stub-limited', channel: null, status: 'unavailable', code: 'poll_work_limit' }],
+        count: 1, unavailableCount: 1,
+      }));
+      return;
+    }
     res.statusCode = 404;
     res.end('{}');
   });
@@ -63,6 +71,15 @@ describe('read commands choose a hub the same way every other command does (#cli
     expect(stub.hits.some((h) => h.startsWith('/v1/channels'))).toBe(true);
   }, 30_000);
 
+  it('polls honours --hub, lists tallied polls and marks work-limited entries', async () => {
+    const stub = await stubHub();
+    servers.push(stub);
+    const { code, out } = await runCli(['polls', '--hub', stub.url]);
+    expect(code).toBe(0);
+    expect(out).toContain('stub-poll');
+    expect(out).toContain('poll_work_limit');
+    expect(out).toContain('stub-tally');
+  });
   it('tasks honours SWARM_HUB_URL instead of assuming a relay on 127.0.0.1:8787', async () => {
     const stub = await stubHub();
     servers.push(stub);
