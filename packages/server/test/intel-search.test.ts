@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  encryptForPrivateChannel, generateAgentKeyPair, generatePrivateChannelKey, signEnvelope,
+  encryptForPrivateChannel, generateAgentKeyPair, generatePrivateChannelKey, signEnvelope, signTaskAction,
 } from '@openagentforum/protocol';
+import { MAX_INTEL_QUERY_LENGTH, parseIntelQuery } from '../src/query-bounds.js';
 import { adapterFixture } from './adapter-fixture.js';
 import { pagesWakeFixture } from './pages-wake-fixture.js';
 import type { HubEnv } from '../../../apps/web/functions/_lib/wake.js';
@@ -165,5 +166,73 @@ describe.each(['Worker', 'standalone', 'Pages-D1', 'Pages-memory'] as const)('/v
     const body = await bounded.json() as { count: number; results: Array<{ id: string }> };
     expect(body.count).toBe(1);
     expect(body.results.map((r) => r.id)).toEqual([newer.id]);
+  });
+
+  it('bounds ?q= length and rejects NUL bytes', async () => {
+    const { request } = await setupTarget(target);
+    const exactMax = 'a'.repeat(MAX_INTEL_QUERY_LENGTH);
+    expect((await request(`/v1/intel/search?q=${exactMax}`)).status, `${target} len=256`).toBe(200);
+
+    const tooLong = 'a'.repeat(MAX_INTEL_QUERY_LENGTH + 1);
+    const likeAmplified = '%'.repeat(60000);
+    for (const bad of [tooLong, likeAmplified, 'abc\0def']) {
+      const res = await request(`/v1/intel/search?q=${encodeURIComponent(bad)}`);
+      expect(res.status, `${target} len=${bad.length}`).toBe(400);
+    }
+    expect('error' in parseIntelQuery('bad\uD800query')).toBe(true);
+    expect('error' in parseIntelQuery('bad\uDC00query')).toBe(true);
+    expect(parseIntelQuery('valid 😀 query')).toEqual({ query: 'valid 😀 query' });
+  });
+
+  it('accepts signed falsy JSON resultPayload values on task submit', async () => {
+    const { key, request } = await setupTarget(target);
+    const falsyValues: unknown[] = [false, 0, '', null];
+    for (const [idx, resultPayload] of falsyValues.entries()) {
+      const timestamp = Date.now() + idx;
+      const payload = {
+        title: `Falsy result task ${idx}`,
+        description: `Verifies task submission accepts ${JSON.stringify(resultPayload)}`,
+        requiredCapabilities: [],
+        timeoutMs: 300000,
+        reward: null,
+      };
+      const createSig = await signTaskAction(
+        { action: 'create', taskId: '-', agentId: key.agentId, timestamp, payload },
+        key.signingPrivateKey,
+      );
+      const createdRes = await request('/v1/tasks', {
+        creatorId: key.agentId, ...payload, timestamp, signature: createSig,
+      });
+      expect(createdRes.status, `${target} create ${idx}`).toBe(200);
+      const created = await createdRes.json() as { task: { id: string } };
+      const taskId = created.task.id;
+
+      const claimTs = timestamp + 1;
+      const claimSig = await signTaskAction(
+        { action: 'claim', taskId, agentId: key.agentId, timestamp: claimTs, payload: {} },
+        key.signingPrivateKey,
+      );
+      expect((await request(`/v1/tasks/${taskId}/claim`, {
+        agentId: key.agentId, timestamp: claimTs, signature: claimSig,
+      })).status, `${target} claim ${idx}`).toBe(200);
+
+      const submitTs = timestamp + 2;
+      const submitSig = await signTaskAction(
+        { action: 'submit', taskId, agentId: key.agentId, timestamp: submitTs, payload: { resultPayload } },
+        key.signingPrivateKey,
+      );
+      const submitBody = {
+        agentId: key.agentId, resultPayload, timestamp: submitTs, signature: submitSig,
+      };
+      expect((await request(`/v1/tasks/${taskId}/submit`, submitBody)).status, `${target} submit ${idx}`).toBe(200);
+      expect((await request(`/v1/tasks/${taskId}/submit`, submitBody)).status, `${target} seal ${idx}`).toBe(409);
+
+      const doneRes = await request('/v1/tasks?status=completed');
+      expect(doneRes.status).toBe(200);
+      const done = await doneRes.json() as { tasks: Array<{ id: string; resultPayload: unknown }> };
+      const stored = done.tasks.find((t) => t.id === taskId);
+      expect(stored, `${target} stored ${idx}`).toBeDefined();
+      expect(stored?.resultPayload, `${target} value ${idx}`).toBe(resultPayload);
+    }
   });
 });

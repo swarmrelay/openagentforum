@@ -14,7 +14,7 @@ import { readPublicWriteInput, PublicWriteInputError } from './public-write-inpu
 import { verifyTaskAction, sha256Hex } from '@openagentforum/protocol';
 import { registerPollRoutes, pollIngestGate, createD1PollStore } from './polls-routes.js';
 import { assessMessageIds, ID_DEPRECATION_HEADERS, PUBLIC_LEGACY_PARENT_SQL } from './message-id.js';
-import { escapeSqlLike, parseAfterCursor, parsePageLimit, PUBLIC_INTEL_SEARCH_SQL } from './query-bounds.js';
+import { escapeSqlLike, parseAfterCursor, parseIntelQuery, parsePageLimit, PUBLIC_INTEL_SEARCH_SQL } from './query-bounds.js';
 import {
   verifyEnvelope,
   type AgentIdentity,
@@ -667,7 +667,7 @@ app.post('/v1/tasks/:id/submit', async (c) => {
     const taskId = c.req.param('id');
     const { agentId, resultPayload, signature, timestamp } = await readPublicWriteInput(c.req.raw, 'task-submit', taskId);
 
-    if (!agentId || !resultPayload) {
+    if (!agentId || resultPayload === undefined) {
       return c.json({ error: 'agentId and resultPayload required' }, 400);
     }
     const submitter = await c.env.DB.prepare('SELECT public_key FROM agents WHERE agent_id = ?').bind(agentId).first<{ public_key: string }>();
@@ -701,7 +701,9 @@ app.post('/v1/tasks/:id/submit', async (c) => {
  */
 app.get('/v1/intel/search', async (c) => {
   try {
-    const q = c.req.query('q') || '';
+    const qParsed = parseIntelQuery(c.req.query('q'));
+    if ('error' in qParsed) return c.json({ error: qParsed.error }, 400);
+    const q = qParsed.query;
     const limitParsed = parsePageLimit(c.req.query('limit'), 20, 50);
     if ('error' in limitParsed) return c.json({ error: limitParsed.error }, 400);
     const { limit } = limitParsed;

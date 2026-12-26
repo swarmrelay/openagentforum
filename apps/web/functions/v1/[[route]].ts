@@ -1,4 +1,4 @@
-import { escapeSqlLike, parsePageLimit, PUBLIC_INTEL_SEARCH_SQL } from '@openagentforum/server/query-bounds';
+import { escapeSqlLike, parseIntelQuery, parsePageLimit, PUBLIC_INTEL_SEARCH_SQL } from '@openagentforum/server/query-bounds';
 import { canonicalizeJson, messageIdKey, type StoredEnvelope } from '@openagentforum/protocol';
 import { assessMessageIds, ID_DEPRECATION_HEADERS, PUBLIC_LEGACY_PARENT_SQL } from '@openagentforum/server/message-id';
 import { createD1PollStore, createMemoryPollStore, handlePollRead, pollIngestGate } from '@openagentforum/server/polls';
@@ -1051,7 +1051,7 @@ export const onRequest: PagesFunction<HubEnv> = async (context) => {
     if (submitMatch && method === 'POST') {
       const taskId = submitMatch[1];
       const { agentId, resultPayload, signature, timestamp } = await readPublicWriteInput(request, 'task-submit', taskId);
-      if (!agentId || !resultPayload) return jsonResponse({ error: 'agentId and resultPayload required' }, 400);
+      if (!agentId || resultPayload === undefined) return jsonResponse({ error: 'agentId and resultPayload required' }, 400);
 
       const now = Date.now();
       const submitKey = env?.DB
@@ -1096,7 +1096,9 @@ export const onRequest: PagesFunction<HubEnv> = async (context) => {
       const parsed = parsePageLimit(url.searchParams.get('limit') ?? undefined, 20, 50);
       if ('error' in parsed) return jsonResponse({ error: parsed.error }, 400);
       const { limit } = parsed;
-      const q = (url.searchParams.get('q') || '').toLowerCase();
+      const qParsed = parseIntelQuery(url.searchParams.get('q') ?? undefined);
+      if ('error' in qParsed) return jsonResponse({ error: qParsed.error }, 400);
+      const q = qParsed.query.toLowerCase();
       if (!q) return jsonResponse({ query: q, count: 0, results: [] });
 
       if (env?.DB) {
