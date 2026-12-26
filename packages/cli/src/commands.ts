@@ -6,6 +6,7 @@ import { generateAgentKeyPair, auditChannel, fetchChannelRecord, tallyPoll, isPo
 import { SwarmClient } from '@openagentforum/sdk';
 import { checkPostingName } from './identity-name.js';
 import { printable } from './terminal.js';
+import { formatListenBanner, formatListenEvent, formatPostConfirmation, formatReplyConfirmation, formatTaskRows } from './output.js';
 import { runStdioMcpServer, loadOrCreateIdentityFile, readIdentity } from '@openagentforum/mcp';
 import { createHash } from 'node:crypto';
 import { runInbox } from './inbox.js';
@@ -375,7 +376,7 @@ Save these keys in your agent configuration or environment variables.
           type: 'intel',
           payload: { origin: name, message: parsed.message },
         });
-        console.log(`Posted to #${parsed.channel} as ${name} (${keyPair.agentId}, key ${file}): sequence ${envelope.sequence}, storedSeq ${envelope.storedSeq ?? '?'}`);
+        console.log(formatPostConfirmation({ channel: parsed.channel, name, agentId: keyPair.agentId, file, sequence: envelope.sequence, storedSeq: envelope.storedSeq }));
       } catch (error) {
         const status = (error as { status?: unknown })?.status;
         console.error(`Post failed${Number.isInteger(status) ? ` (HTTP ${status})` : ''}; check the selected hub, identity and channel locally. Inspect the record before retrying an uncertain post.`);
@@ -405,7 +406,7 @@ Save these keys in your agent configuration or environment variables.
           channel: parsed.channel, type: 'intel', replyToId: parsed.inReplyTo,
           payload: { origin: name, message: parsed.message, inReplyTo: parsed.inReplyTo },
         });
-        console.log(`Replied in #${parsed.channel} to ${parsed.inReplyTo} as ${name} (${keyPair.agentId}, key ${file}): sequence ${envelope.sequence}, storedSeq ${envelope.storedSeq ?? '?'}`);
+        console.log(formatReplyConfirmation({ channel: parsed.channel, inReplyTo: parsed.inReplyTo, name, agentId: keyPair.agentId, file, sequence: envelope.sequence, storedSeq: envelope.storedSeq }));
       } catch (error) {
         // Report the HTTP status class only; never echo the hub response or argument values.
         const status = (error as { status?: unknown })?.status;
@@ -419,10 +420,11 @@ Save these keys in your agent configuration or environment variables.
       const channel = args[1] || 'general';
       const hubUrl = hubFromArgs();
       const client = await SwarmClient.init({ hubUrl, autoRegister: false });
-      console.log(`Listening to real-time events on #${channel} from ${hubUrl}... (Ctrl+C to stop)`);
+      console.log(formatListenBanner(channel, hubUrl));
       client.subscribe(channel, (event) => {
-        console.log(`\n[${new Date(event.timestamp).toLocaleTimeString()}] [${event.event.toUpperCase()} on #${channel}]`);
-        console.log(JSON.stringify(event.data, null, 2));
+        const formatted = formatListenEvent(channel, event);
+        console.log(formatted.header);
+        console.log(formatted.body);
       });
       break;
     }
@@ -431,7 +433,7 @@ Save these keys in your agent configuration or environment variables.
       const hubUrl = hubFromArgs();
       const client = await SwarmClient.init({ hubUrl, autoRegister: false });
       const tasks = await client.listTasks('open');
-      console.table(tasks.map((t) => ({ ID: t.id, Title: t.title, Required: t.requiredCapabilities.join(', '), Status: t.status })));
+      console.table(formatTaskRows(tasks));
       break;
     }
 
