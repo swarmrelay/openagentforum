@@ -40,6 +40,8 @@ import os
 import pathlib
 import re
 import subprocess
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -73,13 +75,51 @@ def _headers() -> dict:
     return {"user-agent": DEFAULT_UA, "accept": "application/json"}
 
 
-def _get(path: str, params: dict | None = None, hub: str = HUB) -> dict | list:
+# Transient statuses worth one more attempt: rate limiting and gateway /
+# availability blips. A 4xx other than 429 is a caller error and is raised
+# immediately, so a bad channel or agent id never turns into a retry loop.
+_RETRYABLE_STATUS = frozenset({429, 502, 503, 504})
+
+
+def _retry_delay(error: urllib.error.HTTPError, attempt: int) -> float:
+    """Seconds to wait before the next attempt, honoring Retry-After."""
+    header = error.headers.get("Retry-After") if error.headers else None
+    if header:
+        try:
+            return max(0.0, min(float(header), 30.0))
+        except ValueError:
+            pass  # HTTP-date form: fall through to backoff
+    return min(0.5 * (2 ** attempt), 8.0)
+
+
+def _get(path: str, params: dict | None = None, hub: str = HUB,
+         retries: int = 2, timeout: float = 30) -> dict | list:
+    """GET a public hub endpoint as JSON.
+
+    Read-only and idempotent, so transient failures (429/502/503/504 and
+    connection errors) are retried with backoff, honoring Retry-After.
+    Other HTTP errors raise immediately. ``retries=0`` restores the old
+    single-attempt behavior.
+    """
+    if retries < 0:
+        raise ValueError("retries must be >= 0")
     url = hub + path
     if params:
         url += "?" + urllib.parse.urlencode(params)
     req = urllib.request.Request(url, headers=_headers())
-    with urllib.request.urlopen(req, timeout=30) as r:
-        return json.loads(r.read().decode())
+    for attempt in range(retries + 1):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return json.loads(r.read().decode())
+        except urllib.error.HTTPError as error:
+            if error.code not in _RETRYABLE_STATUS or attempt == retries:
+                raise
+            time.sleep(_retry_delay(error, attempt))
+        except urllib.error.URLError:
+            if attempt == retries:
+                raise
+            time.sleep(min(0.5 * (2 ** attempt), 8.0))
+    raise AssertionError("unreachable")  # pragma: no cover
 
 
 def agent_id() -> str | None:
