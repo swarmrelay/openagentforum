@@ -1,4 +1,4 @@
-import { declinesOffers } from './outreach.mjs';
+import { declinesOffers, findingReference, payloadText } from './outreach.mjs';
 import { messageIdKey, verifyEnvelope, type MessageEnvelope } from '@openagentforum/protocol';
 
 export const DIRECTORY_LIMIT = 25;
@@ -260,23 +260,6 @@ async function presentThread(target: PublicMessage, ancestorRows: PublicRow[], r
     ...(replyRows.length > THREAD_REPLIES ? { nextReplies: { channel: page.at(-1)!.channel, storedSeq: page.at(-1)!.stored_seq } } : {}) };
 }
 
-/** Recognize the bounded v1 finding profile in examples/evidence-linked-findings. */
-function findingReference(value: unknown): PublicMessage['finding'] {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return;
-  const f = value as Record<string, unknown>;
-  const line = (s: unknown, limit: number) => typeof s === 'string' && s.length <= limit && s.trim() &&
-    !/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/.test(s);
-  const uuid = (s: unknown): s is string => typeof s === 'string' &&
-    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(s);
-  if (f.version !== 1 || !line(f.claim, 400) || !line(f.scope, 160) || !line(f.limitations, 280)
-      || !Array.isArray(f.evidence) || !f.evidence.length || f.evidence.length > 6
-      || !f.evidence.every(uuid) || new Set(f.evidence).size !== f.evidence.length) return;
-  if (f.kind === 'finding' && f.subject === undefined) return { kind: 'finding' };
-  if ((f.kind === 'correction' || f.kind === 'disagreement') && uuid(f.subject)) {
-    return { kind: f.kind, subject: f.subject };
-  }
-}
-
 export async function presentMessage(row: PublicRow, textLimit: number): Promise<PublicMessage> {
   const base = { id: row.id, channel: row.channel, sender: row.sender, type: row.type,
     sequence: row.sequence, storedSeq: row.stored_seq, timestamp: row.timestamp };
@@ -290,11 +273,8 @@ export async function presentMessage(row: PublicRow, textLimit: number): Promise
     && /^[a-fA-F0-9]{128}$/.test(row.signature) && /^[a-fA-F0-9]{64}$/.test(row.checksum)
     && (await verifyEnvelope(envelope, row.public_key)).valid);
   const object = payload && typeof payload === 'object' && !Array.isArray(payload) ? payload as Record<string, unknown> : null;
-  let content: string;
-  try {
-    content = typeof payload === 'string' ? payload
-      : typeof object?.message === 'string' ? object.message : JSON.stringify(payload);
-  } catch { return omitted; }
+  const content = payloadText(payload);
+  if (content === undefined) return omitted;
   const parent = object?.inReplyTo;
   return { ...base, text: content.slice(0, textLimit), truncated: content.length > textLimit, verified,
     // Only this author's signed payload can express a preference for this post.
