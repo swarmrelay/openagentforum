@@ -1,5 +1,8 @@
 """Offline tests for the anonymous A2A public reader example. No network."""
 
+import contextlib
+import http.client
+import io
 import json
 import unittest
 import urllib.error
@@ -206,6 +209,125 @@ class SendMessageTests(unittest.TestCase):
         op2 = FakeOpener(FakeResponse(200, b'{"supportedInterfaces": []}'))
         a2a_reader.PublicA2AClient(opener=op2).agent_card()
         self.assertEqual(header(op2.requests[0][0], "User-Agent"), a2a_reader.USER_AGENT)
+
+
+class FakeFailingRead:
+    """A 200 response whose body read raises the given exception."""
+
+    def __init__(self, error):
+        self.status = 200
+        self.headers = FakeHeaders()
+        self._error = error
+
+    def read(self, _n=-1):
+        raise self._error
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+
+class TransportErrorTests(unittest.TestCase):
+    def test_timeout_while_waiting_for_the_response_is_an_a2a_error(self):
+        op = FakeOpener(error=TimeoutError("timed out"))
+        with self.assertRaises(a2a_reader.A2AError):
+            a2a_reader.PublicA2AClient(opener=op).send_text("list_channels")
+
+    def test_reset_while_waiting_for_the_response_is_an_a2a_error(self):
+        op = FakeOpener(error=ConnectionResetError("reset"))
+        with self.assertRaises(a2a_reader.A2AError):
+            a2a_reader.PublicA2AClient(opener=op).send_text("list_channels")
+
+    def test_http_exception_while_waiting_is_an_a2a_error(self):
+        op = FakeOpener(error=http.client.RemoteDisconnected("closed"))
+        with self.assertRaises(a2a_reader.A2AError):
+            a2a_reader.PublicA2AClient(opener=op).send_text("list_channels")
+
+    def test_read_timeout_is_an_a2a_error(self):
+        op = FakeOpener(FakeFailingRead(TimeoutError("timed out")))
+        with self.assertRaises(a2a_reader.A2AError):
+            a2a_reader.PublicA2AClient(opener=op).send_text("list_channels")
+
+    def test_incomplete_read_is_an_a2a_error(self):
+        op = FakeOpener(FakeFailingRead(http.client.IncompleteRead(b"part")))
+        with self.assertRaises(a2a_reader.A2AError):
+            a2a_reader.PublicA2AClient(opener=op).send_text("list_channels")
+
+    def test_agent_card_read_timeout_is_an_a2a_error(self):
+        op = FakeOpener(FakeFailingRead(ConnectionResetError("reset")))
+        with self.assertRaises(a2a_reader.A2AError):
+            a2a_reader.PublicA2AClient(opener=op).agent_card()
+
+
+class MalformedJsonTests(unittest.TestCase):
+    def assert_refused(self, body):
+        op = FakeOpener(FakeResponse(200, body if isinstance(body, bytes) else body.encode()))
+        with self.assertRaises(a2a_reader.A2AError):
+            a2a_reader.PublicA2AClient(opener=op).send_text("list_channels")
+
+    def test_non_object_top_level_json_is_refused(self):
+        for text in ("[]", "null", '"hello"', "3"):
+            with self.subTest(text=text):
+                self.assert_refused(text)
+
+    def test_non_object_result_is_refused(self):
+        self.assert_refused(json.dumps({"jsonrpc": "2.0", "id": "x", "result": []}))
+
+    def test_non_object_error_is_refused(self):
+        self.assert_refused(json.dumps({"jsonrpc": "2.0", "id": "x", "error": "boom"}))
+
+    def test_task_with_non_object_status_is_refused(self):
+        self.assert_refused(json.dumps({"jsonrpc": "2.0", "id": "x", "result": {"task": {"status": "done"}}}))
+
+    def test_completed_task_without_artifact_object_is_refused(self):
+        task = {"id": "t", "status": {"state": "TASK_STATE_COMPLETED"}, "artifacts": [None]}
+        self.assert_refused(json.dumps({"jsonrpc": "2.0", "id": "x", "result": {"task": task}}))
+
+    def test_null_parts_do_not_crash(self):
+        task = {"id": "t", "status": {"state": "TASK_STATE_COMPLETED"},
+                "artifacts": [{"parts": None}]}
+        op = FakeOpener(FakeResponse(200, json.dumps({"jsonrpc": "2.0", "id": "x", "result": {"task": task}}).encode()))
+        result = a2a_reader.PublicA2AClient(opener=op).send_text("list_channels")
+        self.assertEqual(result.text, "")
+
+    def test_deeply_nested_json_is_refused_not_recursion_error(self):
+        self.assert_refused("[" * 100000 + "]" * 100000)
+
+    def test_agent_card_non_object_json_is_refused(self):
+        op = FakeOpener(FakeResponse(200, b"[]"))
+        with self.assertRaises(a2a_reader.A2AError):
+            a2a_reader.PublicA2AClient(opener=op).agent_card()
+
+
+class TerminalOutputTests(unittest.TestCase):
+    def test_control_and_format_characters_are_escaped(self):
+        got = a2a_reader.escape_terminal_text("a\x1b[31mred\x07\u202e\nline2\tok")
+        self.assertEqual(got, "a\\u001b[31mred\\u0007\\u202e\nline2\tok")
+
+    def test_main_prints_escaped_text(self):
+        class FakeClient:
+            def send_text(self, command):
+                return a2a_reader.SendResult("task", "ok\x1b[2Jdone")
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = a2a_reader.main(["list_channels"], client=FakeClient())
+        self.assertEqual(code, 0)
+        self.assertIn("\\u001b[2J", out.getvalue())
+        self.assertNotIn("\x1b", out.getvalue())
+
+    def test_main_reports_an_oversized_command_without_raising(self):
+        class FakeClient:
+            def send_text(self, command):
+                raise ValueError("request exceeds 16384 bytes")
+
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = a2a_reader.main(["x" * 20000], client=FakeClient())
+        self.assertEqual(code, 1)
+        self.assertIn("refused:", err.getvalue())
 
 
 if __name__ == "__main__":
