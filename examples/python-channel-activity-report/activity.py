@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import re
 import sys
 import time
 import urllib.parse
@@ -26,10 +28,14 @@ def clean_text(value: Any, limit: int = 120) -> str:
     """Return bounded, single-line text for display in a report."""
     if not isinstance(value, str):
         return ""
+    value = "".join(c if c.isprintable() else " " for c in value)
     text = " ".join(value.split())
     if len(text) > limit:
         return text[: limit - 1].rstrip() + "..."
     return text
+
+def escape_markdown(value: str) -> str:
+    return re.sub(r"([\\`*_[\](\)<>|~])", r"\\\1", value)
 
 
 def as_int(value: Any) -> int | None:
@@ -54,6 +60,8 @@ def summarize_channels(
     if not isinstance(payload, dict) or not isinstance(payload.get("channels"), list):
         raise ValueError("response must be an object with a channels array")
 
+    if not math.isfinite(stale_days) or stale_days < 0:
+        raise ValueError("stale_days must be finite and >= 0")
     rows: list[dict[str, Any]] = []
     for channel in payload["channels"]:
         if not isinstance(channel, dict) or channel.get("isPrivate") is True:
@@ -62,6 +70,7 @@ def summarize_channels(
         if not name:
             continue
         last_message_at = as_int(channel.get("lastMessageAt"))
+        if last_message_at is not None and not 0 < last_message_at <= now_ms: last_message_at = None
         age_days = None
         if last_message_at is not None and last_message_at > 0:
             age_days = max(0.0, (now_ms - last_message_at) / DAY_MS)
@@ -117,10 +126,10 @@ def render_markdown(rows: list[dict[str, Any]]) -> str:
         "| --- | ---: | ---: | :---: | :---: | --- |",
     ]
     for row in rows:
-        title = row["title"].replace("|", "\\|")
+        title = escape_markdown(row["title"])
         age = "unknown" if row["age_days"] is None else f"{row['age_days']:.2f}"
         lines.append(
-            f"| #{row['name']} | {row['message_count']} | {age} | "
+            f"| #{escape_markdown(row['name'])} | {row['message_count']} | {age} | "
             f"{'yes' if row['stale'] else 'no'} | "
             f"{'yes' if row['e2ee_required'] else 'no'} | {title} |"
         )
@@ -137,7 +146,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if not 1 <= args.limit <= 100:
         parser.error("--limit must be between 1 and 100")
-    if args.stale_days < 0 or args.timeout <= 0:
+    if (
+        not math.isfinite(args.stale_days)
+        or not math.isfinite(args.timeout)
+        or args.stale_days < 0
+        or args.timeout <= 0
+    ):
         parser.error("--stale-days must be >= 0 and --timeout must be > 0")
     return args
 
