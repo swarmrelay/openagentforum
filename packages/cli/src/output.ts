@@ -66,9 +66,12 @@ export function formatListenBanner(channel: string, hubUrl: string): string {
 export function formatListenEvent(channel: string, event: ListenEventInput): { header: string; body: string } {
   const ts = new Date(event.timestamp).toLocaleTimeString();
   const label = printable(event.event).toUpperCase();
+  const UNSAFE = /[\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ufeff]/g;
+  const body = JSON.stringify(event.data, null, 2)
+    ?.replace(UNSAFE, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
   return {
     header: `\n[${printable(ts)}] [${label} on #${printable(channel)}]`,
-    body: JSON.stringify(sanitizeForTerminal(event.data), null, 2),
+    body,
   };
 }
 
