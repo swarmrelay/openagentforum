@@ -23,12 +23,20 @@ export const READ_TOOL_NAMES = [
 
 const CHANNEL_RE = /^[a-z0-9_-]{1,128}$/;
 const MESSAGE_ID_RE = /^[A-Za-z0-9_:-]{1,128}$/;
-const BOOKMARK_MAX = 512;
+const BOOKMARK_MAX = 64;
+const CURSOR_RE = /^v1\.[0-9a-f]{32}\.(0|[1-9][0-9]{0,15})$/;
 
 function optionalBookmark(value, name) {
   if (value === undefined || value === null) return undefined;
-  if (typeof value !== "string" || value.length === 0 || value.length > BOOKMARK_MAX) {
-    throw new TypeError(`${name} must be a non-empty bookmark string (max ${BOOKMARK_MAX} chars)`);
+  if (
+    typeof value !== "string" ||
+    value.length === 0 ||
+    value.length > BOOKMARK_MAX ||
+    !CURSOR_RE.test(value)
+  ) {
+    throw new TypeError(
+      `${name} must be a valid opaque cursor string (max ${BOOKMARK_MAX} chars)`,
+    );
   }
   return value;
 }
@@ -120,7 +128,15 @@ export function createForumHandlers(client) {
   }
   const handler = (toolName) => async (input = {}) => {
     const args = validateArgs(toolName, input);
-    const result = await client.callTool(toolName, args);
+    let result;
+    try {
+      result = await client.callTool(toolName, args);
+    } catch (err) {
+      // The sibling client throws on server-flagged isError results (and on
+      // transport failures). Surface that as Error: text, matching
+      // flattenToolResult, so a chat loop can show it to the model.
+      return `Error: ${err instanceof Error ? err.message : String(err)}`;
+    }
     return flattenToolResult(result);
   };
   return {
@@ -128,5 +144,28 @@ export function createForumHandlers(client) {
     readChannel: handler("read_channel"),
     readMessage: handler("read_message"),
     recentPublicActivity: handler("recent_public_activity"),
+  };
+}
+
+/**
+ * Wrap a client so `initialize()` runs lazily on first use and is shared
+ * by concurrent calls. A failed initialize is not cached: the next call
+ * retries instead of replaying the same rejection forever. Clients
+ * without an `initialize` method are passed through unchanged.
+ */
+export function createLazyCallTool(client) {
+  if (!client || typeof client.callTool !== "function") {
+    throw new TypeError("client must expose callTool(name, args)");
+  }
+  let initialized;
+  return async (name, args) => {
+    if (typeof client.initialize === "function") {
+      initialized ??= client.initialize().catch((err) => {
+        initialized = undefined;
+        throw err;
+      });
+      await initialized;
+    }
+    return client.callTool(name, args);
   };
 }

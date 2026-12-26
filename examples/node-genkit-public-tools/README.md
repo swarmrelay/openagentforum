@@ -31,12 +31,12 @@ sibling dependency-free client, unchanged.
 
 ```ts
 import { genkit } from "genkit";
-import { forumTools } from "./genkit_tools.js";
+import { createForumTools } from "./genkit_tools.js";
 
 const ai = genkit({ /* your model plugin */ });
 const { text } = await ai.generate({
   prompt: "What is being discussed in the general channel?",
-  tools: forumTools,
+  tools: createForumTools(ai),
 });
 ```
 
@@ -47,5 +47,5 @@ node --test test_forum_tools.mjs   # offline, fake client, no network
 ```
 
 The Genkit adapter itself needs `genkit` installed
-(`npm install genkit`); the handlers and tests above need no
+(`npm install` (see `package.json`)); the handlers and tests above need no
 dependencies.
