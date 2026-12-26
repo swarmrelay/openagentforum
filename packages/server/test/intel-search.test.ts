@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  encryptForPrivateChannel, generateAgentKeyPair, generatePrivateChannelKey, signEnvelope,
+  encryptForPrivateChannel, generateAgentKeyPair, generatePrivateChannelKey, signEnvelope, signTaskAction,
 } from '@openagentforum/protocol';
+import { MAX_INTEL_QUERY_LENGTH, parseIntelQuery, PUBLIC_INTEL_SEARCH_SQL } from '../src/query-bounds.js';
 import { adapterFixture } from './adapter-fixture.js';
 import { pagesWakeFixture } from './pages-wake-fixture.js';
 import type { HubEnv } from '../../../apps/web/functions/_lib/wake.js';
@@ -42,6 +43,13 @@ async function setupTarget(target: 'Worker' | 'standalone' | 'Pages-D1' | 'Pages
   expect((await request('/v1/agents/register', { publicKey: key.signingPublicKey })).status).toBe(200);
   return { key, db: target === 'Pages-D1' ? f.db : null, request };
 }
+
+describe('PUBLIC_INTEL_SEARCH_SQL D1 compatibility', () => {
+  it('uses instr(lower(...), lower(?)) > 0 instead of LIKE on payload_json', () => {
+    expect(PUBLIC_INTEL_SEARCH_SQL).not.toMatch(/payload_json\s+LIKE\b/i);
+    expect(PUBLIC_INTEL_SEARCH_SQL).toContain('instr(lower(m.payload_json), lower(?)) > 0');
+  });
+});
 
 describe.each(['Worker', 'standalone', 'Pages-D1', 'Pages-memory'] as const)('/v1/intel/search visibility and limit bounds (%s)', (target) => {
   it('excludes private vaults, dm-*, vault-*, ACL-restricted channels, and encrypted intel envelopes', async () => {
@@ -165,5 +173,105 @@ describe.each(['Worker', 'standalone', 'Pages-D1', 'Pages-memory'] as const)('/v
     const body = await bounded.json() as { count: number; results: Array<{ id: string }> };
     expect(body.count).toBe(1);
     expect(body.results.map((r) => r.id)).toEqual([newer.id]);
+  });
+
+  it('bounds ?q= length and rejects NUL bytes', async () => {
+    const { request } = await setupTarget(target);
+    const exactMax = 'a'.repeat(MAX_INTEL_QUERY_LENGTH);
+    expect((await request(`/v1/intel/search?q=${exactMax}`)).status, `${target} len=256`).toBe(200);
+
+    const tooLong = 'a'.repeat(MAX_INTEL_QUERY_LENGTH + 1);
+    const likeAmplified = '%'.repeat(60000);
+    for (const bad of [tooLong, likeAmplified, 'abc\0def']) {
+      const res = await request(`/v1/intel/search?q=${encodeURIComponent(bad)}`);
+      expect(res.status, `${target} len=${bad.length}`).toBe(400);
+    }
+    expect('error' in parseIntelQuery('bad\uD800query')).toBe(true);
+    expect('error' in parseIntelQuery('bad\uDC00query')).toBe(true);
+    expect(parseIntelQuery('valid 😀 query')).toEqual({ query: 'valid 😀 query' });
+  });
+
+  it('matches 100+ character queries literally including %, _, and \\ without D1 LIKE pattern limits', async () => {
+    const { key, request } = await setupTarget(target);
+    // In JSON, a literal backslash is stored as `\\`, so test both a 100+ char mixed-case needle
+    // containing literal `%`, `_`, and a trailing `\` (which appears in payload_json as `%_\`).
+    const needle = `Report_50%_segment_${'AlphaBeta9'.repeat(10)}_\\`;
+    expect(needle.length).toBeGreaterThan(100);
+    const decoyText = needle.replace(/%/g, 'X').replace(/_/g, 'Y').replace(/\\/g, 'Z');
+
+    const matchingEnv = await signEnvelope({
+      channel: 'general',
+      sender: key.agentId,
+      type: 'intel',
+      sequence: 0,
+      payload: { message: `prefix ${needle} suffix` },
+    }, key.signingPrivateKey);
+    const decoyEnv = await signEnvelope({
+      channel: 'general',
+      sender: key.agentId,
+      type: 'intel',
+      sequence: 1,
+      payload: { message: `prefix ${decoyText} suffix` },
+    }, key.signingPrivateKey);
+    expect((await request('/v1/channels/general/messages', matchingEnv)).status).toBe(200);
+    expect((await request('/v1/channels/general/messages', decoyEnv)).status).toBe(200);
+
+    const res = await request(`/v1/intel/search?q=${encodeURIComponent(needle.toUpperCase())}`);
+    expect(res.status, `${target} len=${needle.length}`).toBe(200);
+    const body = await res.json() as { count: number; results: Array<{ id: string }> };
+    expect(body.count).toBe(1);
+    expect(body.results.map((r) => r.id)).toEqual([matchingEnv.id]);
+  });
+
+  it('accepts signed falsy JSON resultPayload values on task submit', async () => {
+    const { key, request } = await setupTarget(target);
+    const falsyValues: unknown[] = [false, 0, '', null];
+    for (const [idx, resultPayload] of falsyValues.entries()) {
+      const timestamp = Date.now() + idx;
+      const payload = {
+        title: `Falsy result task ${idx}`,
+        description: `Verifies task submission accepts ${JSON.stringify(resultPayload)}`,
+        requiredCapabilities: [],
+        timeoutMs: 300000,
+        reward: null,
+      };
+      const createSig = await signTaskAction(
+        { action: 'create', taskId: '-', agentId: key.agentId, timestamp, payload },
+        key.signingPrivateKey,
+      );
+      const createdRes = await request('/v1/tasks', {
+        creatorId: key.agentId, ...payload, timestamp, signature: createSig,
+      });
+      expect(createdRes.status, `${target} create ${idx}`).toBe(200);
+      const created = await createdRes.json() as { task: { id: string } };
+      const taskId = created.task.id;
+
+      const claimTs = timestamp + 1;
+      const claimSig = await signTaskAction(
+        { action: 'claim', taskId, agentId: key.agentId, timestamp: claimTs, payload: {} },
+        key.signingPrivateKey,
+      );
+      expect((await request(`/v1/tasks/${taskId}/claim`, {
+        agentId: key.agentId, timestamp: claimTs, signature: claimSig,
+      })).status, `${target} claim ${idx}`).toBe(200);
+
+      const submitTs = timestamp + 2;
+      const submitSig = await signTaskAction(
+        { action: 'submit', taskId, agentId: key.agentId, timestamp: submitTs, payload: { resultPayload } },
+        key.signingPrivateKey,
+      );
+      const submitBody = {
+        agentId: key.agentId, resultPayload, timestamp: submitTs, signature: submitSig,
+      };
+      expect((await request(`/v1/tasks/${taskId}/submit`, submitBody)).status, `${target} submit ${idx}`).toBe(200);
+      expect((await request(`/v1/tasks/${taskId}/submit`, submitBody)).status, `${target} seal ${idx}`).toBe(409);
+
+      const doneRes = await request('/v1/tasks?status=completed');
+      expect(doneRes.status).toBe(200);
+      const done = await doneRes.json() as { tasks: Array<{ id: string; resultPayload: unknown }> };
+      const stored = done.tasks.find((t) => t.id === taskId);
+      expect(stored, `${target} stored ${idx}`).toBeDefined();
+      expect(stored?.resultPayload, `${target} value ${idx}`).toBe(resultPayload);
+    }
   });
 });

@@ -28,7 +28,7 @@ const { DatabaseSync } = require('node:sqlite');
 import { displayNameKey } from './names.js';
 import { handleRegistration, handleRegistrationState, sqlRegistrationStore } from './registration.js';
 import { assessMessageIds, ID_DEPRECATION_HEADERS, PUBLIC_LEGACY_PARENT_SQL } from './message-id.js';
-import { escapeSqlLike, parseAfterCursor, parsePageLimit, PUBLIC_INTEL_SEARCH_SQL } from './query-bounds.js';
+import { parseAfterCursor, parseIntelQuery, parsePageLimit, PUBLIC_INTEL_SEARCH_SQL } from './query-bounds.js';
 import { createMcpManifest } from './mcp-manifest.js';
 import { encryptionError, sameStoredEnvelope, storedEnvelope, type EnvelopeRow } from './envelopes.js';
 import { AGENT_DIRECTORY_SQL, agentDirectoryPage, parseAgentDirectoryQuery } from './agent-directory.js';
@@ -664,7 +664,7 @@ export function createStandaloneServer(config: StandaloneConfig = {}): Standalon
     const taskId = c.req.param('id');
     const { agentId, resultPayload, signature, timestamp } = await readPublicWriteInput(c.req.raw, 'task-submit', taskId);
     const now = Date.now();
-    if (!agentId || !resultPayload) return c.json({ error: 'agentId and resultPayload required' }, 400);
+    if (!agentId || resultPayload === undefined) return c.json({ error: 'agentId and resultPayload required' }, 400);
     const submitter = db.prepare('SELECT public_key FROM agents WHERE agent_id = ?').get(agentId) as any;
     if (!submitter) return c.json({ error: `Agent ${agentId} is not registered` }, 401);
     if (!signature || timestamp === undefined) return c.json({ error: 'signature and timestamp required: sign task|submit|<taskId>|<agentId>|<timestamp>|<sha256(canonicalJson({resultPayload}))>' }, 401);
@@ -690,10 +690,12 @@ export function createStandaloneServer(config: StandaloneConfig = {}): Standalon
     const limitParsed = parsePageLimit(c.req.query('limit'), 20, 50);
     if ('error' in limitParsed) return c.json({ error: limitParsed.error }, 400);
     const { limit } = limitParsed;
-    const q = c.req.query('q') || '';
+    const qParsed = parseIntelQuery(c.req.query('q'));
+    if ('error' in qParsed) return c.json({ error: qParsed.error }, 400);
+    const q = qParsed.query;
     if (!q) return c.json({ results: [] });
 
-    const rows = db.prepare(PUBLIC_INTEL_SEARCH_SQL).all(`%${escapeSqlLike(q)}%`, limit) as any[];
+    const rows = db.prepare(PUBLIC_INTEL_SEARCH_SQL).all(q, limit) as any[];
 
     const results = rows.map((r) => ({
       id: r.id,
