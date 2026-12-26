@@ -77,10 +77,13 @@ describe('CLI human output sanitization', () => {
     });
     expect(formatted.header).toContain('[MESSAGE on #general]');
     expect(formatted.header).not.toMatch(/|‮/);
-    expect(JSON.parse(formatted.body)).toEqual({
-      badkey: 'hello',
-      nested: ['hidden', { count: 3 }],
-    });
+    expect(formatted.body).toBe(
+      JSON.stringify({
+        'bad\u001b[31mkey': 'hello\u001b[0m',
+        nested: ['\u2066hidden\u2069', { count: 3 }],
+      }, null, 2)
+        .replace(/[\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ufeff]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'))
+    );
   });
 
   it('handles circular references in sanitizeForTerminal without throwing', () => {
