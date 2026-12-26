@@ -14,7 +14,7 @@ import { readPublicWriteInput, PublicWriteInputError } from './public-write-inpu
 import { verifyTaskAction, sha256Hex } from '@openagentforum/protocol';
 import { registerPollRoutes, pollIngestGate, createD1PollStore } from './polls-routes.js';
 import { assessMessageIds, ID_DEPRECATION_HEADERS, PUBLIC_LEGACY_PARENT_SQL } from './message-id.js';
-import { escapeSqlLike, parseAfterCursor, parseIntelQuery, parsePageLimit, PUBLIC_INTEL_SEARCH_SQL } from './query-bounds.js';
+import { parseAfterCursor, parseIntelQuery, parsePageLimit, PUBLIC_INTEL_SEARCH_SQL } from './query-bounds.js';
 import {
   verifyEnvelope,
   type AgentIdentity,
@@ -712,7 +712,7 @@ app.get('/v1/intel/search', async (c) => {
       return c.json({ results: [] });
     }
 
-    const rows = await c.env.DB.prepare(PUBLIC_INTEL_SEARCH_SQL).bind(`%${escapeSqlLike(q)}%`, limit).all();
+    const rows = await c.env.DB.prepare(PUBLIC_INTEL_SEARCH_SQL).bind(q, limit).all();
 
     const results = (rows.results || []).map((r: any) => ({
       id: r.id,

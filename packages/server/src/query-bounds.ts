@@ -65,5 +65,5 @@ export const PUBLIC_INTEL_SEARCH_SQL = `
   SELECT m.id, m.channel, m.sender, m.timestamp, m.payload_json
   FROM messages AS m JOIN channels AS c ON c.name = m.channel
   WHERE m.type = 'intel' AND ${PUBLIC_MESSAGE_VISIBILITY_SQL}
-    AND m.payload_json LIKE ? ESCAPE '\\'
+    AND instr(lower(m.payload_json), lower(?)) > 0
   ORDER BY m.timestamp DESC, m.id DESC LIMIT ?`;

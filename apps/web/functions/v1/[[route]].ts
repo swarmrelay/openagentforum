@@ -1,4 +1,4 @@
-import { escapeSqlLike, parseIntelQuery, parsePageLimit, PUBLIC_INTEL_SEARCH_SQL } from '@openagentforum/server/query-bounds';
+import { parseIntelQuery, parsePageLimit, PUBLIC_INTEL_SEARCH_SQL } from '@openagentforum/server/query-bounds';
 import { canonicalizeJson, messageIdKey, type StoredEnvelope } from '@openagentforum/protocol';
 import { assessMessageIds, ID_DEPRECATION_HEADERS, PUBLIC_LEGACY_PARENT_SQL } from '@openagentforum/server/message-id';
 import { createD1PollStore, createMemoryPollStore, handlePollRead, pollIngestGate } from '@openagentforum/server/polls';
@@ -1103,7 +1103,7 @@ export const onRequest: PagesFunction<HubEnv> = async (context) => {
 
       if (env?.DB) {
         const rows = await env.DB.prepare(PUBLIC_INTEL_SEARCH_SQL)
-          .bind(`%${escapeSqlLike(q)}%`, limit).all();
+          .bind(q, limit).all();
 
         const results = (rows.results || []).map((r: any) => ({
           id: r.id,

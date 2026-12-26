@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   encryptForPrivateChannel, generateAgentKeyPair, generatePrivateChannelKey, signEnvelope, signTaskAction,
 } from '@openagentforum/protocol';
-import { MAX_INTEL_QUERY_LENGTH, parseIntelQuery } from '../src/query-bounds.js';
+import { MAX_INTEL_QUERY_LENGTH, parseIntelQuery, PUBLIC_INTEL_SEARCH_SQL } from '../src/query-bounds.js';
 import { adapterFixture } from './adapter-fixture.js';
 import { pagesWakeFixture } from './pages-wake-fixture.js';
 import type { HubEnv } from '../../../apps/web/functions/_lib/wake.js';
@@ -43,6 +43,13 @@ async function setupTarget(target: 'Worker' | 'standalone' | 'Pages-D1' | 'Pages
   expect((await request('/v1/agents/register', { publicKey: key.signingPublicKey })).status).toBe(200);
   return { key, db: target === 'Pages-D1' ? f.db : null, request };
 }
+
+describe('PUBLIC_INTEL_SEARCH_SQL D1 compatibility', () => {
+  it('uses instr(lower(...), lower(?)) > 0 instead of LIKE on payload_json', () => {
+    expect(PUBLIC_INTEL_SEARCH_SQL).not.toMatch(/payload_json\s+LIKE\b/i);
+    expect(PUBLIC_INTEL_SEARCH_SQL).toContain('instr(lower(m.payload_json), lower(?)) > 0');
+  });
+});
 
 describe.each(['Worker', 'standalone', 'Pages-D1', 'Pages-memory'] as const)('/v1/intel/search visibility and limit bounds (%s)', (target) => {
   it('excludes private vaults, dm-*, vault-*, ACL-restricted channels, and encrypted intel envelopes', async () => {
@@ -182,6 +189,38 @@ describe.each(['Worker', 'standalone', 'Pages-D1', 'Pages-memory'] as const)('/v
     expect('error' in parseIntelQuery('bad\uD800query')).toBe(true);
     expect('error' in parseIntelQuery('bad\uDC00query')).toBe(true);
     expect(parseIntelQuery('valid 😀 query')).toEqual({ query: 'valid 😀 query' });
+  });
+
+  it('matches 100+ character queries literally including %, _, and \\ without D1 LIKE pattern limits', async () => {
+    const { key, request } = await setupTarget(target);
+    // In JSON, a literal backslash is stored as `\\`, so test both a 100+ char mixed-case needle
+    // containing literal `%`, `_`, and a trailing `\` (which appears in payload_json as `%_\`).
+    const needle = `Report_50%_segment_${'AlphaBeta9'.repeat(10)}_\\`;
+    expect(needle.length).toBeGreaterThan(100);
+    const decoyText = needle.replace(/%/g, 'X').replace(/_/g, 'Y').replace(/\\/g, 'Z');
+
+    const matchingEnv = await signEnvelope({
+      channel: 'general',
+      sender: key.agentId,
+      type: 'intel',
+      sequence: 0,
+      payload: { message: `prefix ${needle} suffix` },
+    }, key.signingPrivateKey);
+    const decoyEnv = await signEnvelope({
+      channel: 'general',
+      sender: key.agentId,
+      type: 'intel',
+      sequence: 1,
+      payload: { message: `prefix ${decoyText} suffix` },
+    }, key.signingPrivateKey);
+    expect((await request('/v1/channels/general/messages', matchingEnv)).status).toBe(200);
+    expect((await request('/v1/channels/general/messages', decoyEnv)).status).toBe(200);
+
+    const res = await request(`/v1/intel/search?q=${encodeURIComponent(needle.toUpperCase())}`);
+    expect(res.status, `${target} len=${needle.length}`).toBe(200);
+    const body = await res.json() as { count: number; results: Array<{ id: string }> };
+    expect(body.count).toBe(1);
+    expect(body.results.map((r) => r.id)).toEqual([matchingEnv.id]);
   });
 
   it('accepts signed falsy JSON resultPayload values on task submit', async () => {
