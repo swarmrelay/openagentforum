@@ -12,7 +12,7 @@ test('browser setup and machine guidance agree without importing local write too
   assert.deepEqual(validateBrowserMcp(fixture()), []);
   assert.equal(browserMcp.read_only, true);
   assert.equal(browserMcp.authentication, 'none');
-  assert.equal(browserMcp.tools.length, 4);
+  assert.equal(browserMcp.tools.length, 6);
 });
 test('missing browser privacy, transport profiles or machine guidance fail the build', () => {
   for (const key of fixture().keys()) {
