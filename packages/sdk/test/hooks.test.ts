@@ -112,11 +112,43 @@ describe('owner-signed SDK hook management', () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['http://hub.example.net', 'https://user:password@hub.example.net', `${hub}/base`, `${hub}?query=1`, `${hub}#hash`])('refuses an unsafe hub origin before network I/O', async hubUrl => {
+  it.each([
+    'http://hub.example.net',
+    'https://user:password@hub.example.net',
+    `${hub}/base`,
+    `${hub}?query=1`,
+    `${hub}#hash`,
+    `${hub}?`,
+    `${hub}#`,
+    `${hub}\\`,
+    ` ${hub}`,
+    `${hub}\t`,
+  ])('refuses an unsafe hub origin before network I/O', async hubUrl => {
     const fetcher = vi.fn();
     const client = await SwarmClient.init({ hubUrl, autoRegister: false, fetch: fetcher });
     await expect(client.setHook(spec())).rejects.toThrow('HTTPS hub origin');
     expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it('copies streamed response chunks when a custom fetch reuses its buffer', async () => {
+    const { client, fetcher } = await fixture();
+    const payload = new TextEncoder().encode(JSON.stringify({ hooks: [] }));
+    const shared = new Uint8Array(8);
+    let offset = 0;
+    fetcher.mockResolvedValue(new Response(new ReadableStream({
+      pull(controller) {
+        if (offset >= payload.length) {
+          controller.close();
+          return;
+        }
+        const slice = payload.subarray(offset, offset + shared.length);
+        shared.fill(0);
+        shared.set(slice);
+        offset += slice.length;
+        controller.enqueue(shared.subarray(0, slice.length));
+      },
+    }, { highWaterMark: 0 }), { headers: { 'content-type': 'application/json' } }));
+    await expect(client.listHooks()).resolves.toEqual([]);
   });
 
   it('rejects invalid specs, slot IDs and timestamps before network I/O', async () => {

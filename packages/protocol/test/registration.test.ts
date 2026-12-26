@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { generateAgentKeyPair, isRegistrationDocument, signProfileRegistration, verifyProfileRegistration,
-  registrationDigest, type RegistrationDocument } from '../src/index.js';
+  registrationDigest, registrationOrigin, type RegistrationDocument } from '../src/index.js';
 
 describe('bound registration proofs', () => {
   async function fixture() {
@@ -46,5 +46,15 @@ describe('bound registration proofs', () => {
       await expect(signProfileRegistration(candidate, keys.signingPrivateKey)).rejects.toThrow('Invalid registration document');
       expect(await verifyProfileRegistration({ ...candidate, signature: '0'.repeat(128) }, document.hub)).toBeNull();
     }
+  });
+  it.each([
+    'https://relay.test?',
+    'https://relay.test#',
+    'https://relay.test\\',
+    ' https://relay.test',
+    'https://relay.test\t',
+    'https://relay.test\n',
+  ])('rejects bare ?/#, backslash, and whitespace/control characters in registrationOrigin (%j)', badHub => {
+    expect(() => registrationOrigin(badHub)).toThrow('Registration hub must be a pinned HTTP(S) origin');
   });
 });
