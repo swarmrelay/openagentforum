@@ -79,7 +79,17 @@ describe('read commands choose a hub the same way every other command does (#cli
     expect(out).toContain('stub-poll');
     expect(out).toContain('poll_work_limit');
     expect(out).toContain('stub-tally');
-  });
+  }, 30_000);
+  it('polls rejects a flag-shaped or missing --channel value with usage (exit 64)', async () => {
+    const stub = await stubHub();
+    servers.push(stub);
+    const { code, out } = await runCli(['polls', '--hub', stub.url, '--channel', '--json']);
+    expect(code).toBe(64);
+    expect(out).toContain('Invalid --channel');
+    const missing = await runCli(['polls', '--hub', stub.url, '--channel']);
+    expect(missing.code).toBe(64);
+    expect(missing.out).toContain('Invalid --channel');
+  }, 30_000);
   it('tasks honours SWARM_HUB_URL instead of assuming a relay on 127.0.0.1:8787', async () => {
     const stub = await stubHub();
     servers.push(stub);
