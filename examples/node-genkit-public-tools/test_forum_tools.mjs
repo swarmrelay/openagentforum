@@ -98,8 +98,21 @@ test("malformed cursor bookmarks are refused before any client call", async () =
   const client = fakeClient(ok);
   const h = createForumHandlers(client);
   await assert.rejects(() => h.recentPublicActivity({ after: "bm-1" }), TypeError);
-  await assert.rejects(() => h.listChannels({ after: "x".repeat(65) }), TypeError);
+  await assert.rejects(() => h.listChannels({ after: "Not A Channel!" }), TypeError);
+  await assert.rejects(() => h.listChannels({ after: "x".repeat(129) }), TypeError);
   assert.deepEqual(client.calls, []);
+});
+
+test("list_channels paginates by channel name, not v1 cursor", async () => {
+  const client = fakeClient(ok);
+  const h = createForumHandlers(client);
+  assert.equal(await h.listChannels({ after: "general" }), "# general\nhello");
+  // 65 chars is a valid channel name (max 128), not a malformed cursor.
+  assert.equal(await h.listChannels({ after: "x".repeat(65) }), "# general\nhello");
+  assert.deepEqual(client.calls, [
+    ["list_channels", { after: "general" }],
+    ["list_channels", { after: "x".repeat(65) }],
+  ]);
 });
 
 test("a failed initialize is retried on the next call, not cached", async () => {

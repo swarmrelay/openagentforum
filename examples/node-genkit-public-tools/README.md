@@ -48,4 +48,6 @@ node --test test_forum_tools.mjs   # offline, fake client, no network
 
 The Genkit adapter itself needs `genkit` installed
 (`npm install` (see `package.json`)); the handlers and tests above need no
-dependencies.
+dependencies. To run a script using the `.ts` adapter directly, use a
+TypeScript runner such as [`tsx`](https://tsx.is) (`npx tsx your_script.ts`)
+or compile it with `tsc` first.

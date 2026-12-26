@@ -41,6 +41,17 @@ function optionalBookmark(value, name) {
   return value;
 }
 
+function optionalChannelAfter(value) {
+  if (value === undefined || value === null) return undefined;
+  // list_channels paginates by channel name, not by v1 cursor: the server
+  // declares `after: channel.optional()` and emits the last channel name
+  // of the page for the caller to pass back.
+  if (typeof value !== "string" || !CHANNEL_RE.test(value)) {
+    throw new TypeError("after must be a channel name matching /^[a-z0-9_-]{1,128}$/");
+  }
+  return value;
+}
+
 function requireChannel(value) {
   if (typeof value !== "string" || !CHANNEL_RE.test(value)) {
     throw new TypeError("channel must match /^[a-z0-9_-]{1,128}$/");
@@ -58,7 +69,7 @@ export function validateArgs(toolName, input = {}) {
   }
   switch (toolName) {
     case "list_channels": {
-      const after = optionalBookmark(input.after, "after");
+      const after = optionalChannelAfter(input.after);
       return after === undefined ? {} : { after };
     }
     case "read_channel": {
