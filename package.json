@@ -52,12 +52,13 @@
       "braces@3.0.3": "file:vendor/braces",
       "css-select@6.0.0>css-what": "8.1.0",
       "svgo@4.1.0>css-what": "8.1.0",
+      "css-select@6.0.0>domutils": "4.1.2",
       "miniflare@5.20260926.1-alpha>undici": "7.30.1",
       "miniflare@5.20260926.1-alpha>ws": "8.23.1",
-      "postcss-selector-parser@6.1.4": "7.1.6",
+      "postcss-selector-parser@6.1.4": "7.1.8",
       "sharp@0.35.4": "0.35.5",
       "astro@7.4.7>http-cache-semantics": "-",
-      "hono": "4.13.17"
+      "hono": "4.13.27"
     },
     "patchedDependencies": {
       "astro@7.4.7": "patches/astro@7.4.7.patch"

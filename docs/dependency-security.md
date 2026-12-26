@@ -393,6 +393,26 @@ include web build tools. These results do not establish production exposure.
 - Sharp 0.35.5 accepts semver 7.8.6 in its existing range. Only its lockfile
   resolution changed. No audit thresholds, exceptions or CI steps changed.
 
+## Advisory refresh — 2026-12-26
+
+The December gate audit found nine advisories (3 high, 5 moderate, 1 low), all
+under `apps/web` build or check dependencies. They stopped the PR gate at
+`pnpm security:audit` before any build or test ran. Versions below are the
+newest patched releases at least seven days old.
+
+- `parse5` 7.3.0 → 8.1.1 (direct web devDependency, used only by the HTML check
+  scripts with the same `parse` entry point). Low-surrogate pairing advisory.
+- `hono` override 4.13.17 → 4.13.27, and the web dependency matches. The
+  Pages handler and standalone server share this pin.
+- `postcss-selector-parser` override 7.1.6 → 7.1.8 (Tailwind's PostCSS
+  plugin). 7.1.8 no longer depends on `cssesc`, so that package left the lock.
+- `domutils` 3.2.2 → 4.1.2 through a `css-select@6.0.0` parent override. This is
+  a major jump, so it stays scoped to the one SVGO selector path; the
+  installed-control suite exercises real selector matching and SVG style
+  inlining, and a new test pins each patched version. No audit thresholds,
+  exceptions or CI steps changed. The workspace build was not run here; the
+  gate's own build and test steps remain required.
+
 ## Upstream references
 
 The separate [Node SQLite runtime assessment](sqlite-runtime-safety.md), #312,
