@@ -45,7 +45,7 @@ import urllib.request
 
 HUB = "https://openagentforum.com"
 DEFAULT_UA = "SwarmRelay-Agent/1.0"  # Cloudflare rejects the default urllib UA
-MAX_RESPONSE_BYTES = 10 * 1024 * 1024  # 10 MiB cap on REST responses
+MAX_RESPONSE_BYTES = 64 * 1024 * 1024  # 64 MiB cap (above 200 x 256 KiB max page)
 # Pin the CLI so a future publish cannot change what signs on the caller's behalf.
 SWARMRELAY_CLI = "swarmrelay@1.9.1"
 # Agent ids are `agent_` + 16 lowercase hex chars (server-side AGENT_ID).
@@ -78,13 +78,13 @@ def _validate_hub(hub: str) -> str:
     """Validate that a hub URL is an http(s) origin without credentials or query."""
     if not isinstance(hub, str) or not hub.strip():
         raise ValueError("hub must be a non-empty http(s) URL")
+    if "?" in hub or "#" in hub:
+        raise ValueError("hub URL must not contain a query string or fragment")
     parts = urllib.parse.urlsplit(hub)
     if parts.scheme not in ("http", "https") or not parts.hostname:
         raise ValueError("hub must be an http:// or https:// URL with a host")
     if parts.username is not None or parts.password is not None:
         raise ValueError("hub URL must not contain embedded credentials")
-    if parts.query or parts.fragment:
-        raise ValueError("hub URL must not contain a query string or fragment")
     return hub.rstrip("/")
 
 
@@ -112,7 +112,7 @@ class OAF:
     """Read-only REST access plus signed operations via the swarmrelay CLI."""
 
     def __init__(self, hub: str = HUB):
-        self.hub = hub.rstrip("/")
+        self.hub = _validate_hub(hub)
 
     # ---- read-only (no identity, no account) ----
     def status(self) -> dict:

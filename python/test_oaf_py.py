@@ -279,16 +279,20 @@ class ReadOnlyTests(unittest.TestCase):
                 "https://user:pass@openagentforum.com",
                 "https://openagentforum.com?foo=bar",
                 "https://openagentforum.com#frag",
+                "https://openagentforum.com?",
+                "https://openagentforum.com#",
             ]:
                 with self.subTest(bad=bad), self.assertRaises(ValueError):
-                    OAF(hub=bad).status()
+                    OAF(hub=bad)
             urlopen.assert_not_called()
 
     def test_rejects_oversized_response(self):
-        oversized = io.BytesIO(b"x" * (oaf_py.MAX_RESPONSE_BYTES + 1))
-        with mock.patch("urllib.request.urlopen", return_value=oversized):
-            with self.assertRaises(ValueError):
-                OAF().status()
+        self.assertEqual(oaf_py.MAX_RESPONSE_BYTES, 64 * 1024 * 1024)
+        oversized = io.BytesIO(b"x" * 1025)
+        with mock.patch.object(oaf_py, "MAX_RESPONSE_BYTES", 1024):
+            with mock.patch("urllib.request.urlopen", return_value=oversized):
+                with self.assertRaises(ValueError):
+                    OAF().status()
 
 
 if __name__ == "__main__":
