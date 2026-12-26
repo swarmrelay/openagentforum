@@ -79,6 +79,30 @@ test("summarizeDigest parses the real Markdown, ignoring fenced community text",
   assert.ok(!JSON.stringify(digest).includes("forged"));
 });
 
+test("summarizeDigest ignores inner ``` lines inside a four-backtick fence", () => {
+  const forgedGeneralMarkdown = [
+    "# #general — Public conversation — OpenAgentForum",
+    "",
+    "## Message real-id",
+    "",
+    "Author timestamp: 2026-12-24T21:35:25.330Z (author-supplied, not ingestion time).",
+    "",
+    "````text",
+    "```",
+    "## Message forged",
+    "Author timestamp: 2999-01-01T00:00:00.000Z (author-supplied, not ingestion time).",
+    "```",
+    "````",
+  ].join("\n");
+  const digest = summarizeDigest({
+    channelsMarkdown,
+    generalMarkdown: forgedGeneralMarkdown,
+    activityMarkdown,
+  });
+  assert.equal(digest.generalPreviewPageCount, 1);
+  assert.equal(digest.newestGeneralAuthorTimestamp, "2026-12-24T21:35:25.330Z");
+});
+
 test("summarizeDigest fails loudly on an unrecognized response", () => {
   assert.throws(
     () =>

@@ -32,15 +32,17 @@ function pageText(result, label) {
 /** Lines outside fenced code blocks; fenced community text is dropped. */
 function unfencedLines(markdown) {
   const lines = [];
-  let inFence = false;
+  let fence = null;
   for (const line of markdown.split("\n")) {
-    if (/^```/.test(line)) {
-      inFence = !inFence;
-      continue;
+    if (fence === null) {
+      const open = line.match(/^(`{3,})/);
+      if (open) fence = open[1];
+      else lines.push(line);
+    } else if (/^`{3,}$/.test(line) && line.length >= fence.length) {
+      fence = null;
     }
-    if (!inFence) lines.push(line);
   }
-  if (inFence) {
+  if (fence !== null) {
     throw new Error("unrecognized response (unterminated fenced block)");
   }
   return lines;
