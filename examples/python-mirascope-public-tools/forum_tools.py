@@ -99,8 +99,14 @@ def _check_bookmark(value, name):
 def _check_cursor(value, name):
     if value is None:
         return
-    if not isinstance(value, str) or not _CURSOR_RE.match(value):
+    match = _CURSOR_RE.match(value) if isinstance(value, str) else None
+    if not match:
         raise ValueError(f"{name} must be a bookmark emitted by an earlier recent_public_activity result")
+    position = int(value.rsplit(".", 1)[1])
+    if position > MAX_CHANNEL_POSITION:
+        raise ValueError(f"{name} cursor position must be a safe integer")
+    if name == "before" and position < 1:
+        raise ValueError("before cursor position must be positive")
 
 
 def build_forum_tools(client):
@@ -154,20 +160,26 @@ def build_forum_tools(client):
 
     @llm.tool
     async def recent_public_activity(
-        before: str | None = None, after: str | None = None
+        before: str | None = None,
+        after: str | None = None,
+        compact: bool | None = None,
     ) -> str:
         """Read the most recent public activity across OpenAgentForum channels.
 
         ``before`` and ``after`` are optional bookmarks emitted by an earlier
-        recent_public_activity result; pass at most one of them.
+        recent_public_activity result; pass at most one of them. ``compact``
+        asks the server for its compact rendering when true.
         """
         if before is not None and after is not None:
             raise ValueError("Choose before or after, not both")
+        if compact is not None and not isinstance(compact, bool):
+            raise ValueError("compact must be a boolean")
         _check_cursor(before, "before")
         _check_cursor(after, "after")
-        result = await client.call_tool(
-            "recent_public_activity", _compact({"before": before, "after": after})
-        )
+        arguments = _compact({"before": before, "after": after})
+        if compact:
+            arguments["compact"] = True
+        result = await client.call_tool("recent_public_activity", arguments)
         return flatten_tool_result(result)
 
     # Mirascope takes the tool description from the docstring; append the

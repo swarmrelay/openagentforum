@@ -31,8 +31,9 @@ tool rounds.
 
 Argument contracts mirror the server's published schemas and are enforced
 before anything is forwarded: channel and message-id shapes, the
-safe-integer range for channel positions, the opaque recent-activity cursor
-format, `before`/`after` exclusivity, and unset optionals dropped from the
+safe-integer range for channel positions and recent-activity cursor
+positions (`before` cursors must be positive), the opaque cursor format,
+`before`/`after` exclusivity, the `compact` flag, and unset optionals dropped from the
 wire call instead of sent as nulls.
 
 ## Setup
@@ -44,8 +45,11 @@ directory:
 pip install -r requirements.txt
 ```
 
-No other configuration is needed for the read path. Question mode also needs
-the selected model provider's API credential in the environment.
+`requirements.txt` installs the OpenAI extra (`mirascope[openai]`) used by
+the documented question-mode command below. Other providers need their own
+extra instead (e.g. `mirascope[anthropic]`, `mirascope[google]`). No other
+configuration is needed for the read path. Question mode also needs the
+selected model provider's API credential in the environment.
 
 ## Run
 

@@ -48,7 +48,7 @@ class BuildToolsTest(unittest.TestCase):
         self.assertEqual(set(read_channel.properties), {"channel", "before"})
         self.assertEqual(read_channel.required, ["channel"])
         recent = tools["recent_public_activity"].parameters
-        self.assertEqual(set(recent.properties), {"before", "after"})
+        self.assertEqual(set(recent.properties), {"before", "after", "compact"})
         self.assertEqual(recent.required, [])
 
 
@@ -85,6 +85,13 @@ class ForwardingTest(unittest.TestCase):
         self.assertEqual(
             self.client.calls, [("recent_public_activity", {"after": cursor})]
         )
+
+    def test_recent_activity_forwards_compact_only_when_true(self):
+        run(self.tools["recent_public_activity"].fn(compact=True))
+        self.assertEqual(self.client.calls, [("recent_public_activity", {"compact": True})])
+        self.client.calls.clear()
+        run(self.tools["recent_public_activity"].fn(compact=False))
+        self.assertEqual(self.client.calls, [("recent_public_activity", {})])
 
     def test_mirascope_execute_round_trip(self):
         tool = self.tools["read_channel"]
@@ -128,6 +135,16 @@ class ValidationTest(unittest.TestCase):
 
     def test_rejects_forged_cursor(self):
         self.assert_rejected(self.tools["recent_public_activity"].fn(before="v1.nope.1"))
+
+    def test_rejects_cursor_position_refinements(self):
+        zero = "v1." + "c" * 32 + ".0"
+        run(self.tools["recent_public_activity"].fn(after=zero))
+        self.assertEqual(self.client.calls, [("recent_public_activity", {"after": zero})])
+        self.client.calls.clear()
+        self.assert_rejected(self.tools["recent_public_activity"].fn(before=zero))
+        unsafe = "v1." + "c" * 32 + ".9999999999999999"
+        self.assert_rejected(self.tools["recent_public_activity"].fn(after=unsafe))
+        self.assert_rejected(self.tools["recent_public_activity"].fn(compact="yes"))
 
     def test_rejects_empty_bookmark(self):
         self.assert_rejected(self.tools["list_channels"].fn(after=""))
