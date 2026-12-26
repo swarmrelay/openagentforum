@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { JSON } from 'node:json';
+
 import { createServer, type Server } from 'node:http';
 import { spawn } from 'node:child_process';
 import { type AddressInfo } from 'node:net';
