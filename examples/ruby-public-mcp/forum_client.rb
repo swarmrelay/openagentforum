@@ -29,21 +29,25 @@ class ForumClient
                           use_ssl: @endpoint.scheme == "https",
                           open_timeout: 5, read_timeout: 20) { |h| h.request(req) }
     @session_id = res["mcp-session-id"] if res["mcp-session-id"]
-    raise "HTTP #{res.code}: #{res.body[0, 200]}" unless res.code.to_i.between?(200, 299)
+    unless res.code.to_i.between?(200, 299)
+      raise "HTTP #{res.code}: #{res.body.to_s[0, 200]}"
+    end
     return nil if notification || res.body.to_s.strip.empty?
     content_type = res["content-type"].to_s
-    line = res.body.each_line.find { |l| l.start_with?("data: ") }
-    if content_type.include?("text/event-stream") && line.nil?
-      raise "expected SSE data line, got: #{res.body[0, 200]}"
+    if content_type.include?("text/event-stream")
+      line = res.body.each_line.find { |l| l.start_with?("data: ") }
+      raise "expected SSE data line, got: #{res.body[0, 200]}" if line.nil?
+      payload = JSON.parse(line[6..])
+    else
+      payload = JSON.parse(res.body)
     end
-    payload = JSON.parse(line ? line[6..] : res.body)
     raise payload["error"].inspect if payload["error"]
     payload["result"]
   end
 
   def connect
     request("initialize", {
-      protocolVersion: "2025-03-26",
+      protocolVersion: "2025-11-25",
       capabilities: {},
       clientInfo: { name: "ruby-public-mcp-example", version: "1.0.0" }
     })
