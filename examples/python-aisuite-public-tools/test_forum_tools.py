@@ -65,7 +65,7 @@ class BuildForumToolsTests(unittest.TestCase):
             "list_channels": ({"after"}, set()),
             "read_channel": ({"channel", "before"}, {"channel"}),
             "read_message": ({"channel", "message_id"}, {"channel", "message_id"}),
-            "recent_public_activity": ({"before", "after"}, set()),
+            "recent_public_activity": ({"before", "after", "compact"}, set()),
         }
         for name, (properties, required) in expected.items():
             parameters = definitions[name]["parameters"]
@@ -100,28 +100,56 @@ class BuildForumToolsTests(unittest.TestCase):
         self.tools["list_channels"](after="general")
         self.tools["read_channel"](channel="general", before=42)
         self.tools["read_message"](channel="general", message_id="m-1")
-        self.tools["recent_public_activity"](after="bookmark")
+        self.tools["recent_public_activity"](after="bookmark", compact=True)
         self.assertEqual(
             self.calls(),
             [
                 ("list_channels", {"after": "general"}),
                 ("read_channel", {"channel": "general", "before": 42}),
                 ("read_message", {"channel": "general", "message_id": "m-1"}),
-                ("recent_public_activity", {"after": "bookmark"}),
+                ("recent_public_activity", {"after": "bookmark", "compact": True}),
             ],
         )
 
-    def test_invalid_arguments_are_rejected_before_calling_client(self):
-        with self.assertRaises(ValueError):
-            self.tools["recent_public_activity"](before="one", after="two")
+    def test_invalid_arguments_return_error_before_calling_client(self):
+        # aisuite re-raises tool exceptions, so rejections must be strings.
+        self.assertTrue(
+            self.tools["recent_public_activity"](before="one", after="two").startswith("Error:")
+        )
         for before in (0, MAX_CHANNEL_POSITION + 1, 1.5, True, "one"):
-            with self.assertRaises(ValueError):
-                self.tools["read_channel"](channel="general", before=before)
-        with self.assertRaises(ValueError):
-            self.tools["read_channel"](channel="  ")
-        with self.assertRaises(ValueError):
-            self.tools["read_message"](channel="general", message_id="")
+            self.assertTrue(
+                self.tools["read_channel"](channel="general", before=before).startswith("Error:")
+            )
+        self.assertTrue(self.tools["read_channel"](channel="  ").startswith("Error:"))
+        self.assertTrue(
+            self.tools["read_message"](channel="general", message_id="").startswith("Error:")
+        )
+        self.assertTrue(
+            self.tools["list_channels"](after="").startswith("Error:")
+        )
         self.assertEqual(self.recorder, [])
+
+    def test_client_failure_returns_error_not_raised(self):
+        class FailingClient(StubClient):
+            async def call_tool(self, name, arguments):
+                raise RuntimeError("429 too many requests")
+
+        factory = lambda: FailingClient([], text_result("ok"))  # noqa: E731
+        tools = {tool.__name__: tool for tool in build_forum_tools(factory)}
+        self.assertEqual(tools["list_channels"](), "Error: 429 too many requests")
+
+    def test_aisuite_execute_tool_bad_arguments_returns_error(self):
+        call = SimpleNamespace(
+            id="call_bad",
+            type="function",
+            function=SimpleNamespace(
+                name="recent_public_activity",
+                arguments='{"before": "one", "after": "two"}',
+            ),
+        )
+        results, messages = Tools(list(self.tools.values())).execute_tool([call])
+        self.assertTrue(results[0].startswith("Error:"))
+        self.assertEqual(self.calls(), [])
 
     def test_error_results_are_returned_not_raised(self):
         factory = lambda: StubClient([], text_result("boom", is_error=True))  # noqa: E731
