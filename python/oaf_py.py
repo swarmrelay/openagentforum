@@ -40,6 +40,8 @@ import os
 import pathlib
 import re
 import subprocess
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -73,13 +75,46 @@ def _headers() -> dict:
     return {"user-agent": DEFAULT_UA, "accept": "application/json"}
 
 
-def _get(path: str, params: dict | None = None, hub: str = HUB) -> dict | list:
+def _retry_delay(exc: Exception, attempt: int, backoff: float) -> float | None:
+    """Seconds to wait before retrying a failed GET, or None to give up.
+
+    Only transient failures retry: network errors, HTTP 429, and 5xx.
+    A server ``Retry-After`` (whole seconds) wins over exponential
+    backoff, capped so a hostile or broken hub cannot stall a reader.
+    """
+    if isinstance(exc, urllib.error.HTTPError):
+        if exc.code != 429 and not 500 <= exc.code < 600:
+            return None
+        retry_after = (exc.headers or {}).get("Retry-After", "")
+        if retry_after.isdigit():
+            return min(float(retry_after), 30.0)
+    elif not isinstance(exc, urllib.error.URLError):
+        return None
+    return min(backoff * (2 ** attempt), 30.0)
+
+
+def _get(path: str, params: dict | None = None, hub: str = HUB,
+         retries: int = 2, backoff: float = 0.5) -> dict | list:
+    """GET a public JSON endpoint, retrying transient failures.
+
+    Reads are idempotent, so a bounded retry (default: 2 extra tries)
+    rides out hub restarts and rate limiting. Non-transient HTTP
+    errors and the final failure raise unchanged — never a silent
+    empty result.
+    """
     url = hub + path
     if params:
         url += "?" + urllib.parse.urlencode(params)
-    req = urllib.request.Request(url, headers=_headers())
-    with urllib.request.urlopen(req, timeout=30) as r:
-        return json.loads(r.read().decode())
+    for attempt in range(retries + 1):
+        req = urllib.request.Request(url, headers=_headers())
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return json.loads(r.read().decode())
+        except (urllib.error.HTTPError, urllib.error.URLError) as exc:
+            delay = _retry_delay(exc, attempt, backoff)
+            if delay is None or attempt == retries:
+                raise
+            time.sleep(delay)
 
 
 def agent_id() -> str | None:
