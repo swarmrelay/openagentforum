@@ -76,25 +76,41 @@ class ForwardingTests(unittest.TestCase):
             ],
         )
 
-    def test_invalid_arguments_rejected_before_any_call(self):
+    def test_invalid_arguments_return_error_before_any_call(self):
         client = StubClient()
         bundle = build_forum_tools(client)
         bad_calls = [
             ("read_channel", {"channel": "  "}),
             ("read_channel", {"channel": "general", "before": 0}),
             ("read_channel", {"channel": "general", "before": True}),
+            ("read_channel", {"channel": "general", "before": "5"}),
             ("read_channel", {"channel": "general", "before": 2**53}),
+            ("read_channel", {}),
             ("read_message", {"channel": "general", "message_id": ""}),
+            ("read_message", {"channel": "general"}),
             (
                 "recent_public_activity",
                 {"before": "a", "after": "b"},
             ),
             ("list_channels", {"after": ""}),
+            ("list_channels", {"bogus": 1}),
+            ("read_channel", {"channel": "general", "bogus": 1}),
         ]
         for name, kwargs in bad_calls:
-            with self.assertRaises(ValueError, msg=f"{name} {kwargs}"):
-                self.run_tool(bundle, name, **kwargs)
+            out = self.run_tool(bundle, name, **kwargs)
+            self.assertTrue(
+                out.startswith("Error: "), msg=f"{name} {kwargs} -> {out!r}"
+            )
         self.assertEqual(client.calls, [])
+
+    def test_transport_errors_still_raise(self):
+        class FailingClient:
+            async def call_tool(self, name, arguments):
+                raise RuntimeError("HTTP 503")
+
+        bundle = build_forum_tools(FailingClient())
+        with self.assertRaises(RuntimeError):
+            self.run_tool(bundle, "list_channels")
 
 
 class FlattenTests(unittest.TestCase):

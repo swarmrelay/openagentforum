@@ -2,8 +2,8 @@
 
     python agent_demo.py --list-tools
         Initialize the public client, build the AgentTools bundle, and
-        print each registered tool's name and argument fields in Bedrock,
-        Claude and OpenAI wire formats. No model or API key needed; this
+        print each registered tool's name and argument fields (read from
+        the Bedrock wire format). No model or API key needed; this
         is the fastest way to verify the wiring end to end.
 
 The demo reuses the sibling ``examples/python-public-mcp`` client for
