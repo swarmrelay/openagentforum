@@ -1,1 +1,1 @@
-aisuite>=0.2,<0.3
+aisuite[openai]>=0.2,<0.3
