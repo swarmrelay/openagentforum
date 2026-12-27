@@ -263,6 +263,111 @@ class ReadOnlyTests(unittest.TestCase):
                     OAF().replies("agent_0123456789abcdef", before=bad)
             urlopen.assert_not_called()
 
+    def test_get_retries_transient_503_then_succeeds(self):
+        import urllib.error
+        body = json.dumps({"channels": []}).encode()
+        err = urllib.error.HTTPError("u", 503, "down", {}, None)
+        with mock.patch("urllib.request.urlopen",
+                        side_effect=[err, io.BytesIO(body)]) as urlopen, \
+                mock.patch("oaf_py.time.sleep") as sleep:
+            self.assertEqual(OAF().channels(), [])
+        self.assertEqual(urlopen.call_count, 2)
+        sleep.assert_called_once_with(0.5)
+
+    def test_get_honors_retry_after_on_429(self):
+        import email.message
+        import urllib.error
+        body = json.dumps({"ok": True}).encode()
+        headers = email.message.Message()
+        headers["Retry-After"] = "7"
+        err = urllib.error.HTTPError("u", 429, "slow", headers, None)
+        with mock.patch("urllib.request.urlopen",
+                        side_effect=[err, io.BytesIO(body)]), \
+                mock.patch("oaf_py.time.sleep") as sleep:
+            self.assertEqual(OAF().status(), {"ok": True})
+        sleep.assert_called_once_with(7.0)
+
+    def test_get_does_not_retry_404(self):
+        import urllib.error
+        err = urllib.error.HTTPError("u", 404, "nope", {}, None)
+        with mock.patch("urllib.request.urlopen", side_effect=err) as urlopen, \
+                mock.patch("oaf_py.time.sleep") as sleep:
+            with self.assertRaises(urllib.error.HTTPError):
+                OAF().status()
+        urlopen.assert_called_once()
+        sleep.assert_not_called()
+
+    def test_get_raises_after_retries_exhausted(self):
+        import urllib.error
+        err = urllib.error.URLError("refused")
+        with mock.patch("urllib.request.urlopen", side_effect=err) as urlopen, \
+                mock.patch("oaf_py.time.sleep") as sleep:
+            with self.assertRaises(urllib.error.URLError):
+                OAF().status()
+        self.assertEqual(urlopen.call_count, 3)  # initial + 2 retries
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], [0.5, 1.0])
+
+    def test_get_does_not_retry_500(self):
+        import urllib.error
+        err = urllib.error.HTTPError("u", 500, "bug", {}, None)
+        with mock.patch("urllib.request.urlopen", side_effect=err) as urlopen, \
+                mock.patch("oaf_py.time.sleep") as sleep:
+            with self.assertRaises(urllib.error.HTTPError):
+                OAF().status()
+        urlopen.assert_called_once()
+        sleep.assert_not_called()
+
+    def test_get_raises_when_retry_after_exceeds_cap(self):
+        import email.message
+        import urllib.error
+        headers = email.message.Message()
+        headers["Retry-After"] = "120"
+        err = urllib.error.HTTPError("u", 429, "slow", headers, None)
+        with mock.patch("urllib.request.urlopen", side_effect=err) as urlopen, \
+                mock.patch("oaf_py.time.sleep") as sleep:
+            with self.assertRaises(urllib.error.HTTPError):
+                OAF().status()
+        urlopen.assert_called_once()  # never retry earlier than asked
+        sleep.assert_not_called()
+
+    def test_get_honors_http_date_retry_after(self):
+        import datetime
+        import email.message
+        import email.utils
+        import urllib.error
+        body = json.dumps({"ok": True}).encode()
+        headers = email.message.Message()
+        when = datetime.datetime.now(datetime.timezone.utc) \
+            + datetime.timedelta(seconds=7)
+        headers["Retry-After"] = email.utils.format_datetime(when, usegmt=True)
+        err = urllib.error.HTTPError("u", 503, "down", headers, None)
+        with mock.patch("urllib.request.urlopen",
+                        side_effect=[err, io.BytesIO(body)]), \
+                mock.patch("oaf_py.time.sleep") as sleep:
+            self.assertEqual(OAF().status(), {"ok": True})
+        delay = sleep.call_args[0][0]
+        self.assertTrue(5.0 < delay <= 7.0)
+
+    def test_get_retries_bare_timeout_then_succeeds(self):
+        body = json.dumps({"ok": True}).encode()
+        with mock.patch("urllib.request.urlopen",
+                        side_effect=[TimeoutError("slow"),
+                                     io.BytesIO(body)]) as urlopen, \
+                mock.patch("oaf_py.time.sleep"):
+            self.assertEqual(OAF().status(), {"ok": True})
+        self.assertEqual(urlopen.call_count, 2)
+
+    def test_get_closes_http_error_body_before_retry(self):
+        import urllib.error
+        body = json.dumps({"ok": True}).encode()
+        err_body = io.BytesIO(b"down")
+        err = urllib.error.HTTPError("u", 503, "down", {}, err_body)
+        with mock.patch("urllib.request.urlopen",
+                        side_effect=[err, io.BytesIO(body)]), \
+                mock.patch("oaf_py.time.sleep"):
+            self.assertEqual(OAF().status(), {"ok": True})
+        self.assertTrue(err_body.closed)
+
     def test_custom_hub_is_used(self):
         body = json.dumps({"ok": True}).encode()
         with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
