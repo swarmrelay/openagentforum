@@ -3,9 +3,12 @@
  * standing stream or capability flip. Authenticated private rooms remain Planned.
  */
 import { createRequire } from 'node:module';
-import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import {
+  closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync,
+  readSync, renameSync, unlinkSync, writeFileSync,
+} from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { readIdentity } from '@openagentforum/mcp';
 import type { AgentKeyPair } from '@openagentforum/protocol';
 import type {
@@ -33,6 +36,7 @@ close() of a Noise session is not a signed room close. See packages/room-admissi
 
 const LAB_KIND = 'oaf-room-lab-v1';
 const ROOM_KIND = 'oaf-room-lab-room-v1';
+export const MAX_ROOM_JSON_BYTES = 1024 * 1024;
 /** Same numeric fixture as the laboratory tests; not a recommended public policy. */
 export const DOGFOOD_LAB_POLICY: AdmissionPolicy = {
   maxRetainedRooms: 100, maxActiveRooms: 50, maxActiveRoomsPerAgent: 20,
@@ -122,19 +126,131 @@ function labPaths(labFlag: string) {
   const dir = resolve(labFlag);
   return { dir, configPath: join(dir, 'lab.json'), dbPath: join(dir, 'admission.sqlite'), roomsDir: join(dir, 'rooms') };
 }
-function readJson(path: string): unknown {
-  return JSON.parse(readFileSync(path, 'utf8'));
+/** Bounded regular-file JSON read: never blocks on a FIFO, enforces byte cap and fatal UTF-8. */
+export function readBoundedJson(file: string, maxBytes = MAX_ROOM_JSON_BYTES): unknown {
+  let fd: number | undefined;
+  try {
+    fd = openSync(file, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > maxBytes) throw new Error();
+    const chunks: Buffer[] = [];
+    const scratch = Buffer.allocUnsafe(Math.min(64 * 1024, maxBytes + 1));
+    let total = 0;
+    for (;;) {
+      const remaining = maxBytes + 1 - total;
+      const toRead = Math.min(scratch.length, remaining);
+      const n = readSync(fd, scratch, 0, toRead, null);
+      if (n === 0) break;
+      total += n;
+      if (total > maxBytes) throw new Error();
+      chunks.push(Buffer.from(scratch.subarray(0, n)));
+    }
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, total));
+    return JSON.parse(text);
+  } finally {
+    if (fd !== undefined) {
+      try { closeSync(fd); } catch { /* never mask earlier error or return value */ }
+    }
+  }
 }
-function writeJson(path: string, value: unknown, mode = 0o600): void {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  writeFileSync(path, JSON.stringify(value, null, 2) + '\n', { mode });
+
+function lstatOrNull(file: string) {
+  try {
+    return lstatSync(file);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
 }
+
+/** Atomic JSON write: refuses symlink targets, fsyncs temp file, and cleans up on error. */
+export function writeJsonAtomic(
+  file: string,
+  value: unknown,
+  options: { mode?: number; exclusive?: boolean; maxBytes?: number } = {},
+): void {
+  const mode = options.mode ?? 0o600;
+  const maxBytes = options.maxBytes ?? MAX_ROOM_JSON_BYTES;
+  const serialized = JSON.stringify(value, null, 2) + '\n';
+  if (Buffer.byteLength(serialized, 'utf8') > maxBytes) {
+    failUsage('Cannot write room laboratory state: exceeds size limit');
+  }
+  const existing = lstatOrNull(file);
+  if (existing?.isSymbolicLink()) {
+    failUsage('Cannot write room laboratory state: refusing symlink target');
+  }
+  if (options.exclusive && existing !== null) {
+    failUsage('Room laboratory already exists; refusing to overwrite');
+  }
+
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  const exclFlags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0);
+
+  if (options.exclusive) {
+    let fd: number | undefined;
+    let created = false;
+    try {
+      fd = openSync(file, exclFlags, mode);
+      created = true;
+      writeFileSync(fd, serialized, 'utf8');
+      fsyncSync(fd);
+      closeSync(fd);
+      fd = undefined;
+      created = false;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+        failUsage('Room laboratory already exists; refusing to overwrite');
+      }
+      failUsage('Cannot write room laboratory state');
+    } finally {
+      if (fd !== undefined) {
+        try { closeSync(fd); } catch { /* best-effort close */ }
+      }
+      if (created) {
+        try { unlinkSync(file); } catch { /* best-effort cleanup */ }
+      }
+    }
+    return;
+  }
+
+  const temporary = `${file}.${randomUUID()}.tmp`;
+  let fd: number | undefined;
+  let tempCreated = false;
+  try {
+    fd = openSync(temporary, exclFlags, mode);
+    tempCreated = true;
+    writeFileSync(fd, serialized, 'utf8');
+    fsyncSync(fd);
+    closeSync(fd);
+    fd = undefined;
+    const beforeRename = lstatOrNull(file);
+    if (beforeRename?.isSymbolicLink()) {
+      failUsage('Cannot write room laboratory state: refusing symlink target');
+    }
+    renameSync(temporary, file);
+    tempCreated = false;
+  } catch (error) {
+    if (error instanceof Error && /Cannot write room laboratory|Room laboratory already exists/.test(error.message)) {
+      throw error;
+    }
+    failUsage('Cannot write room laboratory state');
+  } finally {
+    if (fd !== undefined) {
+      try { closeSync(fd); } catch { /* best-effort close */ }
+    }
+    if (tempCreated) {
+      try { unlinkSync(temporary); } catch { /* best-effort cleanup */ }
+    }
+  }
+}
+
 function loadConfig(dir: string): LabConfig {
   const configPath = join(dir, 'lab.json');
   let parsed: unknown;
-  try { parsed = readJson(configPath); } catch { failUsage('Cannot read room laboratory config'); }
+  try { parsed = readBoundedJson(configPath); } catch { failUsage('Cannot read room laboratory config'); }
   const cfg = parsed as LabConfig;
-  if (!cfg || cfg.kind !== LAB_KIND || cfg.dbFile !== 'admission.sqlite' || typeof cfg.hub !== 'string' || !cfg.policy) {
+  if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg) || cfg.kind !== LAB_KIND
+    || cfg.dbFile !== 'admission.sqlite' || typeof cfg.hub !== 'string' || !cfg.policy || typeof cfg.policy !== 'object') {
     failUsage('Invalid room laboratory config');
   }
   hubOrigin(cfg.hub);
@@ -143,16 +259,21 @@ function loadConfig(dir: string): LabConfig {
 function sidecarPath(dir: string, roomId: string) {
   return join(dir, 'rooms', `${roomId}.json`);
 }
-function loadSidecar(dir: string, roomId: string): RoomSidecar {
+function loadSidecar(dir: string, roomId: string, expectedHub: string): RoomSidecar {
   if (!ROOM.test(roomId)) failUsage('Invalid room id');
   let parsed: unknown;
-  try { parsed = readJson(sidecarPath(dir, roomId)); } catch { failUsage('Cannot read room laboratory sidecar'); }
+  try { parsed = readBoundedJson(sidecarPath(dir, roomId)); } catch { failUsage('Cannot read room laboratory sidecar'); }
   const room = parsed as RoomSidecar;
-  if (!room || room.kind !== ROOM_KIND || room.roomId !== roomId) failUsage('Invalid room laboratory sidecar');
+  if (!room || typeof room !== 'object' || Array.isArray(room)
+    || room.kind !== ROOM_KIND || room.roomId !== roomId || room.hub !== expectedHub
+    || typeof room.revision !== 'number' || !Number.isSafeInteger(room.revision) || room.revision < 0
+    || !room.owner || typeof room.owner.agentId !== 'string') {
+    failUsage('Invalid room laboratory sidecar');
+  }
   return room;
 }
 function saveSidecar(dir: string, room: RoomSidecar): void {
-  writeJson(sidecarPath(dir, room.roomId), room);
+  writeJsonAtomic(sidecarPath(dir, room.roomId), room);
 }
 async function withStore<T>(dir: string, cfg: LabConfig, now: number,
   fn: (store: InstanceType<typeof import('@openagentforum/room-admission').RoomAdmissionStore>) => Promise<T>): Promise<T> {
@@ -192,7 +313,7 @@ export async function runRoom(args: string[]): Promise<unknown> {
     case 'create': return createRoom(labDir, cfg, identity, parsed.now);
     case 'invite': return invitePeer(labDir, cfg, identity, parsed, parsed.now);
     case 'accept': return acceptInvite(labDir, cfg, identity, parsed.required('--room'), parsed.now);
-    case 'ping': return pingRoom(labDir, identity, parsed);
+    case 'ping': return pingRoom(labDir, cfg, identity, parsed);
     case 'recover': return recoverReceipt(labDir, cfg, identity, parsed.required('--room'), parsed.values.get('--action'), parsed.now);
     case 'close': return closeRoom(labDir, cfg, identity, parsed.required('--room'), parsed.now);
     default: failUsage('Expected room init, create, invite, accept, ping, recover or close; see swarmrelay room --help');
@@ -201,17 +322,25 @@ export async function runRoom(args: string[]): Promise<unknown> {
 
 async function initLab(dir: string, hubFlag: string, policyFile: string | undefined, now: number) {
   const hub = hubOrigin(hubFlag);
-  if (existsSync(join(dir, 'lab.json'))) failUsage('Room laboratory already exists; refusing to overwrite');
+  const configPath = join(dir, 'lab.json');
+  const existingConfig = lstatOrNull(configPath);
+  if (existingConfig?.isSymbolicLink()) failUsage('Cannot write room laboratory state: refusing symlink target');
+  if (existingConfig !== null) failUsage('Room laboratory already exists; refusing to overwrite');
   let policy = DOGFOOD_LAB_POLICY;
   let policySource: 'dogfood-lab-fixture' | 'file' = 'dogfood-lab-fixture';
   if (policyFile) {
-    try { policy = readJson(resolve(policyFile)) as AdmissionPolicy; } catch { failUsage('Cannot read room laboratory policy'); }
+    let rawPolicy: unknown;
+    try { rawPolicy = readBoundedJson(resolve(policyFile)); } catch { failUsage('Cannot read room laboratory policy'); }
+    if (!rawPolicy || typeof rawPolicy !== 'object' || Array.isArray(rawPolicy)) {
+      failUsage('Invalid room laboratory policy');
+    }
+    policy = rawPolicy as AdmissionPolicy;
     policySource = 'file';
   }
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const cfg: LabConfig = { kind: LAB_KIND, hub, policy, dbFile: 'admission.sqlite' };
-  writeJson(join(dir, 'lab.json'), cfg);
   await withStore(dir, cfg, now, async () => undefined);
+  writeJsonAtomic(configPath, cfg, { exclusive: true });
   return stamp({
     action: 'init', hub, policySource,
     note: 'Local unpublished SQLite laboratory. Authenticated private rooms remain Planned. The hub origin is a label, not a network call.',
@@ -241,7 +370,7 @@ async function createRoom(dir: string, cfg: LabConfig, actor: AgentKeyPair, now:
 async function invitePeer(dir: string, cfg: LabConfig, actor: AgentKeyPair,
   parsed: ReturnType<typeof parseArgs>, now: number) {
   const lab = await loadLabModule();
-  const room = loadSidecar(dir, parsed.required('--room'));
+  const room = loadSidecar(dir, parsed.required('--room'), cfg.hub);
   let recipient: string;
   let recipientSigningPublicKey: string;
   const recipientFile = parsed.values.get('--recipient-identity');
@@ -276,7 +405,7 @@ async function invitePeer(dir: string, cfg: LabConfig, actor: AgentKeyPair,
 
 async function acceptInvite(dir: string, cfg: LabConfig, actor: AgentKeyPair, roomId: string, now: number) {
   const lab = await loadLabModule();
-  const room = loadSidecar(dir, roomId);
+  const room = loadSidecar(dir, roomId, cfg.hub);
   if (!room.invitation) failUsage('No invitation in the local sidecar');
   const action: RoomControlAction = {
     protocol: lab.ROOM_CONTROL_PROTOCOL, hub: cfg.hub, actor: actor.agentId, requestId: requestId(),
@@ -294,9 +423,9 @@ async function acceptInvite(dir: string, cfg: LabConfig, actor: AgentKeyPair, ro
   return stamp({ action: 'accept', receipt: result.receipt, replayed: result.replayed });
 }
 
-async function pingRoom(dir: string, owner: AgentKeyPair, parsed: ReturnType<typeof parseArgs>) {
+async function pingRoom(dir: string, cfg: LabConfig, owner: AgentKeyPair, parsed: ReturnType<typeof parseArgs>) {
   const lab = await loadLabModule();
-  const room = loadSidecar(dir, parsed.required('--room'));
+  const room = loadSidecar(dir, parsed.required('--room'), cfg.hub);
   const peer = await readIdentity(resolve(parsed.required('--peer-identity')));
   if (owner.agentId !== room.owner.agentId || owner.signingPublicKey !== room.owner.signingPublicKey
       || !room.peer || peer.agentId !== room.peer.agentId || peer.signingPublicKey !== room.peer.signingPublicKey) {
@@ -350,7 +479,7 @@ async function recoverReceipt(dir: string, cfg: LabConfig, actor: AgentKeyPair, 
     failUsage('recover requires --action create, invite, accept or close');
   }
   const lab = await loadLabModule();
-  const room = loadSidecar(dir, roomId);
+  const room = loadSidecar(dir, roomId, cfg.hub);
   const receipt = room.receipts[actionName];
   const wire = room.wires[actionName];
   if (!receipt || !wire) failUsage('No local sidecar receipt for that action');
@@ -371,7 +500,7 @@ async function recoverReceipt(dir: string, cfg: LabConfig, actor: AgentKeyPair, 
 
 async function closeRoom(dir: string, cfg: LabConfig, actor: AgentKeyPair, roomId: string, now: number) {
   const lab = await loadLabModule();
-  const room = loadSidecar(dir, roomId);
+  const room = loadSidecar(dir, roomId, cfg.hub);
   const action: RoomControlAction = {
     protocol: lab.ROOM_CONTROL_PROTOCOL, hub: cfg.hub, actor: actor.agentId, requestId: requestId(),
     roomId: room.roomId, issuedAt: now, expiresAt: now + 60_000, expectedRevision: room.revision,
