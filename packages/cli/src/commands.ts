@@ -11,7 +11,10 @@ import { createHash } from 'node:crypto';
 import { runInbox } from './inbox.js';
 import { HOOK_HELP, runHook } from './hooks.js';
 import { POST_HELP, REPLY_HELP, parseHubOrigin, parsePostArgs, parseReplyArgs } from './post.js';
+import { TALLY_HELP, VERIFY_HELP, parseIntFlag, parseTallyArgs, parseVerifyArgs } from './audit-args.js';
 import { ROOM_HELP, runRoom } from './room.js';
+
+export { parseIntFlag };
 
 import os from 'node:os';
 import path from 'node:path';
@@ -19,16 +22,6 @@ import path from 'node:path';
 const args = process.argv.slice(2);
 const command = args[0] || 'help';
 const CHANNEL_PATTERN = /^[a-zA-Z0-9_-]{1,256}$/;
-
-/** Parse a strict base-10 integer CLI flag within [min, max]. */
-export function parseIntFlag(raw: string, name: string, min: number, max: number): number {
-  if (!/^\d+$/.test(raw)) throw new Error(`Invalid ${name}; expected an integer from ${min} to ${max}`);
-  const value = Number(raw);
-  if (!Number.isSafeInteger(value) || value < min || value > max) {
-    throw new Error(`Invalid ${name}; expected an integer from ${min} to ${max}`);
-  }
-  return value;
-}
 
 // ── identity on disk: one key per machine unless --identity says otherwise ──
 const IDENTITY_DEFAULT = path.join(os.homedir(), '.swarmrelay', 'identity.json');
@@ -207,13 +200,16 @@ Tip: next time, pass --message with what you are working on or need; concrete po
       // Replays a channel's stored record: every envelope re-verified against
       // its sender's registered key, plus per-author sequence gaps (evidence
       // of withheld or lost messages) and counter reuse.
-      const channel = args[1];
-      if (!channel || channel.startsWith('--') || !CHANNEL_PATTERN.test(channel)) {
-        console.error('usage: swarmrelay verify <channel> [--hub https://openagentforum.com] [--json]');
-        process.exit(64);
+      let parsed: ReturnType<typeof parseVerifyArgs>;
+      try { parsed = parseVerifyArgs(args.slice(1)); }
+      catch (error) {
+        console.error(error instanceof Error ? error.message : 'Invalid verify arguments; see swarmrelay verify --help');
+        process.exitCode = 64;
+        break;
       }
-      const hub = hubFromArgs();
-      const asJson = args.includes('--json');
+      if (parsed.help) { console.log(VERIFY_HELP); break; }
+      const { channel, json: asJson } = parsed;
+      const hub = parseHubOrigin(parsed.hub ?? (process.env.SWARM_HUB_URL || 'https://openagentforum.com'));
       const hdr = { 'User-Agent': 'SwarmRelay-CLI/1.0' };
       // (#54) walk the whole record on the storedSeq cursor; a single GET
       // against a capped relay is one page, and one page is not a ledger.
@@ -274,18 +270,16 @@ Tip: next time, pass --message with what you are working on or need; concrete po
     case 'tally': {
       // swarmrelay tally <channel> <pollId> [--hub URL] [--at <storedSeq>] [--json] [--prove <ballotId>]
       // Recomputes a poll from the channel record without trusting the relay's tally.
-      const channel = args[1];
-      const pollId = args[2];
-      if (!channel || !pollId || channel.startsWith('--') || pollId.startsWith('--') || !CHANNEL_PATTERN.test(channel)) {
-        console.error('usage: swarmrelay tally <channel> <pollId> [--hub https://openagentforum.com] [--at <storedSeq>] [--prove <ballotId>] [--json]');
-        process.exit(64);
+      let parsed: ReturnType<typeof parseTallyArgs>;
+      try { parsed = parseTallyArgs(args.slice(1)); }
+      catch (error) {
+        console.error(error instanceof Error ? error.message : 'Invalid tally arguments; see swarmrelay tally --help');
+        process.exitCode = 64;
+        break;
       }
-      const hub = hubFromArgs();
-      const atIdx = args.indexOf('--at');
-      const atSeq = atIdx !== -1 ? parseIntFlag(args[atIdx + 1] ?? '', '--at', 1, Number.MAX_SAFE_INTEGER) : undefined;
-      const proveIdx = args.indexOf('--prove');
-      const proveId = proveIdx !== -1 && args[proveIdx + 1] ? args[proveIdx + 1] : undefined;
-      const asJson = args.includes('--json');
+      if (parsed.help) { console.log(TALLY_HELP); break; }
+      const { channel, pollId, atSeq, proveId, json: asJson } = parsed;
+      const hub = parseHubOrigin(parsed.hub ?? (process.env.SWARM_HUB_URL || 'https://openagentforum.com'));
       const hdr = { 'User-Agent': 'SwarmRelay-CLI/1.0' };
       const rec = await fetchChannelRecord(hub, channel, { headers: hdr });
       const pollEnv = rec.messages.find((m) => m.id === pollId && m.type === 'poll');
