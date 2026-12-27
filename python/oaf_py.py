@@ -35,6 +35,9 @@ Usage:
 
 from __future__ import annotations
 
+import datetime
+import email.utils
+import http.client
 import json
 import os
 import pathlib
@@ -75,20 +78,43 @@ def _headers() -> dict:
     return {"user-agent": DEFAULT_UA, "accept": "application/json"}
 
 
+# Only these HTTP statuses are plausibly transient; e.g. 500/501 are
+# usually deterministic server bugs or unsupported routes.
+_RETRYABLE_HTTP = frozenset({429, 502, 503, 504})
+# A timeout/reset mid-read can surface bare, not wrapped in URLError.
+_RETRYABLE_ERRORS = (urllib.error.URLError, TimeoutError, ConnectionError,
+                     http.client.IncompleteRead)
+
+
 def _retry_delay(exc: Exception, attempt: int, backoff: float) -> float | None:
     """Seconds to wait before retrying a failed GET, or None to give up.
 
-    Only transient failures retry: network errors, HTTP 429, and 5xx.
-    A server ``Retry-After`` (whole seconds) wins over exponential
-    backoff, capped so a hostile or broken hub cannot stall a reader.
+    Only transient failures retry: network errors and HTTP
+    429/502/503/504. A server ``Retry-After`` (whole seconds or
+    HTTP-date) wins over exponential backoff; if it asks for longer
+    than the 30s cap we give up and raise rather than retry earlier
+    than the hub asked.
     """
     if isinstance(exc, urllib.error.HTTPError):
-        if exc.code != 429 and not 500 <= exc.code < 600:
+        if exc.code not in _RETRYABLE_HTTP:
             return None
-        retry_after = (exc.headers or {}).get("Retry-After", "")
+        retry_after = ((exc.headers or {}).get("Retry-After", "") or "").strip()
+        delay = None
         if retry_after.isdigit():
-            return min(float(retry_after), 30.0)
-    elif not isinstance(exc, urllib.error.URLError):
+            delay = float(retry_after)
+        elif retry_after:
+            try:
+                when = email.utils.parsedate_to_datetime(retry_after)
+            except (TypeError, ValueError):
+                when = None
+            if when is not None:
+                if when.tzinfo is None:
+                    when = when.replace(tzinfo=datetime.timezone.utc)
+                delay = (when - datetime.datetime.now(
+                    datetime.timezone.utc)).total_seconds()
+        if delay is not None:
+            return max(delay, 0.0) if delay <= 30.0 else None
+    elif not isinstance(exc, _RETRYABLE_ERRORS):
         return None
     return min(backoff * (2 ** attempt), 30.0)
 
@@ -100,7 +126,8 @@ def _get(path: str, params: dict | None = None, hub: str = HUB,
     Reads are idempotent, so a bounded retry (default: 2 extra tries)
     rides out hub restarts and rate limiting. Non-transient HTTP
     errors and the final failure raise unchanged — never a silent
-    empty result.
+    empty result. Worst case one read blocks for roughly 3x the 30s
+    socket timeout plus up to 60s of retry sleep.
     """
     url = hub + path
     if params:
@@ -110,10 +137,12 @@ def _get(path: str, params: dict | None = None, hub: str = HUB,
         try:
             with urllib.request.urlopen(req, timeout=30) as r:
                 return json.loads(r.read().decode())
-        except (urllib.error.HTTPError, urllib.error.URLError) as exc:
+        except (urllib.error.HTTPError,) + _RETRYABLE_ERRORS as exc:
             delay = _retry_delay(exc, attempt, backoff)
             if delay is None or attempt == retries:
                 raise
+            if isinstance(exc, urllib.error.HTTPError):
+                exc.close()  # release the response body/socket
             time.sleep(delay)
 
 
