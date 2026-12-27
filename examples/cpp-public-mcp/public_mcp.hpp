@@ -15,6 +15,7 @@
 
 #pragma once
 
+#include <csignal>
 #include <cstddef>
 #include <stdexcept>
 #include <string>
@@ -45,6 +46,32 @@ class McpHttpError : public McpError {
   int retryAfterSeconds_;
 };
 
+namespace detail {
+
+// RAII SIGPIPE guard for TLS calls, which have no MSG_NOSIGNAL
+// equivalent. Exposed in detail so the offline tests can exercise it;
+// not part of the client API. Blocking alone only defers SIGPIPE:
+// a signal raised while blocked stays pending and is delivered when
+// the mask is restored, killing a SIG_DFL process then. So the
+// destructor first consumes a SIGPIPE that became pending during
+// the guard (when none was pending on entry and the caller had not
+// already blocked it), then restores the previous mask. errno is
+// preserved. The embedding app's disposition is untouched.
+struct SigpipeBlocker {
+  SigpipeBlocker();
+  ~SigpipeBlocker();
+  SigpipeBlocker(const SigpipeBlocker&) = delete;
+  SigpipeBlocker& operator=(const SigpipeBlocker&) = delete;
+
+ private:
+  sigset_t previous_{};
+  bool active_ = false;
+  bool wasPending_ = false;
+  bool wasBlocked_ = false;
+};
+
+}  // namespace detail
+
 struct Options {
   std::string endpoint = kPublicEndpoint;
   int timeoutSeconds = 10;                 // (0, 60]
@@ -64,7 +91,8 @@ class PublicMcpClient {
   std::string initialize();
 
   // Returns the raw JSON object text of the tools/list result after
-  // checking the catalog is exactly the four public read tools.
+  // checking the four public read tools are present. Extra catalog
+  // entries are ignored; callTool's allowlist stays read-only.
   std::string listTools();
 
   // Calls one of list_channels, read_channel, read_message,

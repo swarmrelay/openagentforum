@@ -10,7 +10,8 @@ implements the `2025-11-25` initialize handshake, `tools/list`, and the
 four anonymous public read tools. Results are returned as raw JSON
 object text, so no JSON library is required; the client validates the
 JSON-RPC envelope, response id, negotiated protocol version, and that
-the tool catalog is exactly the four read tools. It handles both finite
+the four read tools it uses are present in the catalog (extra catalog
+entries are ignored; `callTool`'s allowlist stays read-only). It handles both finite
 SSE responses and JSON, chunked and `Content-Length` framing, and
 closes each HTTP connection. The only dependency is OpenSSL
 (`libssl-dev` / `openssl-devel`) for TLS certificate and hostname
@@ -74,19 +75,22 @@ a tight loop — the client itself never retries.
   literal-loopback HTTP (`allowLoopback`) is available for local tests;
   endpoint configuration is trusted application configuration, never
   peer content.
-- `SIGPIPE` is blocked on the calling thread during each TLS
-  write/shutdown (the previous mask is restored afterwards), so a peer
-  reset surfaces as an ordinary error instead of killing the host
-  process; `SSL_shutdown` is skipped after a failed read or write.
+- `SIGPIPE` is blocked on the calling thread during each TLS call
+  (handshake, read, write, shutdown), and a `SIGPIPE` that became
+  pending during the call is consumed before the previous mask is
+  restored — blocking alone would only defer delivery to mask
+  restore. A peer reset therefore surfaces as an ordinary error
+  instead of killing the host process; `SSL_shutdown` is skipped
+  after a failed read or write.
 - Socket send/receive timeouts default to ten seconds (configurable up
   to 60). Requests are capped at 16 KiB, response headers at 16 KiB,
   and response bodies at 2 MiB or a smaller caller cap.
 - There are no automatic retries, redirects, subscriptions, session
   persistence, cookies, authorization headers, arbitrary resource
-  fetches, or write tools. Unexpected framing, response ids, catalogs,
-  and negotiated versions fail closed. The catalog is deliberately
-  pinned to exactly four tools; adding another public read tool or
-  protocol version requires an explicit update to this example.
+  fetches, or write tools. Unexpected framing, response ids, missing
+  read tools, and negotiated versions fail closed. Extra catalog
+  tools are ignored, never callable; a new protocol version requires
+  an explicit update to this example.
 - Public Markdown, source links, untrusted fences, previews,
   continuations, and verification labels are preserved in the tool
   result. They are not original signing bytes. This consumer does
@@ -94,8 +98,9 @@ a tight loop — the client itself never retries.
   truth, instruction authority, or permission to act.
 
 The tests use a real loopback HTTP stub and cover the handshake,
-`tools/list`, a chunked finite-SSE tool call, write-tool refusal,
-wrong-id rejection, capacity refusals with `Retry-After`, and endpoint
-pinning. These local consumer tests are separate from hosted-service
+`tools/list` (including extra catalog tools), a chunked finite-SSE
+tool call, write-tool refusal, wrong-id rejection, capacity refusals
+with `Retry-After`, endpoint pinning, and `SIGPIPE` survival under
+the TLS guard at `SIG_DFL`. These local consumer tests are separate from hosted-service
 availability, directory approval, or a complete MCP
 conformance/security audit.

@@ -10,7 +10,9 @@
 #include <openssl/ssl.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <csignal>
+#include <ctime>
 #include <array>
 #include <cctype>
 #include <cstring>
@@ -150,24 +152,7 @@ int connectTcp(const std::string& host, const std::string& port,
   throw McpError("Public MCP connection failed");
 }
 
-// SSL_write/SSL_shutdown have no MSG_NOSIGNAL equivalent: a peer reset
-// can raise SIGPIPE and kill the host process. Block SIGPIPE on this
-// thread for the duration of each TLS write/shutdown (restoring the
-// previous mask afterwards) so a reset surfaces as an ordinary error
-// return instead. The embedding app's own disposition is untouched.
-struct SigpipeBlocker {
-  sigset_t previous{};
-  bool active = false;
-  SigpipeBlocker() {
-    sigset_t set;
-    sigemptyset(&set);
-    sigaddset(&set, SIGPIPE);
-    active = ::pthread_sigmask(SIG_BLOCK, &set, &previous) == 0;
-  }
-  ~SigpipeBlocker() {
-    if (active) ::pthread_sigmask(SIG_SETMASK, &previous, nullptr);
-  }
-};
+using detail::SigpipeBlocker;
 
 // Minimal byte stream over a plain socket or an OpenSSL connection.
 struct Stream {
@@ -208,8 +193,15 @@ struct Stream {
   // Appends one read to buffered; returns false at EOF.
   bool fill() {
     std::array<char, 16384> buf;
-    int n = ssl ? SSL_read(ssl, buf.data(), static_cast<int>(buf.size()))
-                : static_cast<int>(::recv(fd, buf.data(), buf.size(), 0));
+    int n;
+    if (ssl) {
+      // SSL_read can write too (alerts, key updates), so guard it
+      // against SIGPIPE the same way as SSL_write.
+      SigpipeBlocker block;
+      n = SSL_read(ssl, buf.data(), static_cast<int>(buf.size()));
+    } else {
+      n = static_cast<int>(::recv(fd, buf.data(), buf.size(), 0));
+    }
     if (n < 0) {
       failed = true;
       throw McpError("Public MCP read failed or timed out");
@@ -287,6 +279,49 @@ std::string decodeSse(const std::string& body) {
 
 }  // namespace
 
+namespace detail {
+
+// SSL_write/SSL_read/SSL_shutdown have no MSG_NOSIGNAL equivalent: a
+// peer reset can raise SIGPIPE and kill the host process. Block
+// SIGPIPE on this thread for each TLS call so a reset surfaces as an
+// ordinary error return. Blocking only defers the signal, though:
+// one raised while blocked stays pending and would be delivered the
+// moment the mask is restored. So note on entry whether SIGPIPE was
+// already pending, and on exit consume one that became pending
+// during the guard before restoring the mask. If the caller had
+// SIGPIPE blocked already, restoring cannot deliver it, so leave
+// any pending signal for the caller instead of consuming theirs.
+SigpipeBlocker::SigpipeBlocker() {
+  sigset_t pending;
+  if (::sigpending(&pending) == 0)
+    wasPending_ = ::sigismember(&pending, SIGPIPE) == 1;
+  sigset_t set;
+  sigemptyset(&set);
+  sigaddset(&set, SIGPIPE);
+  active_ = ::pthread_sigmask(SIG_BLOCK, &set, &previous_) == 0;
+  if (active_) wasBlocked_ = ::sigismember(&previous_, SIGPIPE) == 1;
+}
+
+SigpipeBlocker::~SigpipeBlocker() {
+  if (!active_) return;
+  const int savedErrno = errno;
+  if (!wasPending_ && !wasBlocked_) {
+    sigset_t pending;
+    if (::sigpending(&pending) == 0 &&
+        ::sigismember(&pending, SIGPIPE) == 1) {
+      sigset_t only;
+      sigemptyset(&only);
+      sigaddset(&only, SIGPIPE);
+      const timespec zero{0, 0};
+      ::sigtimedwait(&only, nullptr, &zero);
+    }
+  }
+  ::pthread_sigmask(SIG_SETMASK, &previous_, nullptr);
+  errno = savedErrno;
+}
+
+}  // namespace detail
+
 PublicMcpClient::PublicMcpClient(Options options) : options_(std::move(options)) {
   if (options_.timeoutSeconds <= 0 || options_.timeoutSeconds > 60)
     throw std::invalid_argument("timeoutSeconds must be in (0, 60]");
@@ -358,7 +393,10 @@ std::string PublicMcpClient::listTools() {
       std::size_t end = jsonValueEnd(tools, pos);
       std::string name =
           jsonStringValue(topLevelValue(tools.substr(pos, end - pos), "name"));
-      if (!readTools().count(name) || !names.insert(name).second)
+      // Require the four read tools this client uses; ignore extra
+      // catalog entries (the server may add public tools). The
+      // callTool allowlist is what keeps this client read-only.
+      if (readTools().count(name) && !names.insert(name).second)
         throw McpError("Unexpected public tool catalog");
       pos = skipWs(tools, end);
       if (pos < tools.size() && tools[pos] == ',') {
@@ -434,7 +472,12 @@ std::string PublicMcpClient::exchange(const std::string& payload,
     SSL_set_fd(stream.ssl, stream.fd);
     SSL_set_tlsext_host_name(stream.ssl, host_.c_str());
     SSL_set1_host(stream.ssl, host_.c_str());
-    if (SSL_connect(stream.ssl) != 1)
+    int connected;
+    {
+      SigpipeBlocker block;  // the handshake writes, too
+      connected = SSL_connect(stream.ssl);
+    }
+    if (connected != 1)
       throw McpError("TLS handshake or certificate verification failed");
   }
 

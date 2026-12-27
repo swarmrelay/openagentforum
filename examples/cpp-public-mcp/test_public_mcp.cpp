@@ -5,8 +5,11 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <cerrno>
+#include <csignal>
 #include <cstdlib>
 #include <cstring>
+#include <pthread.h>
 #include <iostream>
 #include <string>
 #include <thread>
@@ -151,6 +154,67 @@ void testHandshakeListAndCall() {
   CHECK(stub.requests[3].find("\"read_channel\"") != std::string::npos);
 }
 
+void testExtraCatalogToolsIgnored() {
+  // The server may add public tools (e.g. list_tasks/read_task);
+  // listTools requires the four it uses and ignores the rest, while
+  // callTool still refuses anything outside the read allowlist.
+  Stub stub;
+  stub.start({
+      initializeOk(1),
+      kNotification,
+      jsonResponse(
+          "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":["
+          "{\"name\":\"list_channels\"},{\"name\":\"list_tasks\"},"
+          "{\"name\":\"read_channel\"},{\"name\":\"read_message\"},"
+          "{\"name\":\"read_task\"},"
+          "{\"name\":\"recent_public_activity\"}]}}"),
+  });
+  oaf::PublicMcpClient client(loopbackOptions(stub));
+  client.initialize();
+  CHECK(client.listTools().find("list_tasks") != std::string::npos);
+  stub.join();
+  bool refused = false;
+  try {
+    client.callTool("list_tasks", "{}");
+  } catch (const std::invalid_argument&) {
+    refused = true;
+  }
+  CHECK(refused);
+}
+
+void testSigpipeBlockerConsumesPending() {
+  // With SIGPIPE at SIG_DFL and unblocked, raising it under the
+  // blocker must not kill the process when the scope exits: the
+  // pending signal is consumed before the mask is restored.
+  CHECK(std::signal(SIGPIPE, SIG_DFL) != SIG_ERR);
+  sigset_t set;
+  sigemptyset(&set);
+  sigaddset(&set, SIGPIPE);
+  CHECK(::pthread_sigmask(SIG_UNBLOCK, &set, nullptr) == 0);
+  {
+    oaf::detail::SigpipeBlocker block;
+    CHECK(std::raise(SIGPIPE) == 0);
+    errno = 42;
+  }
+  CHECK(errno == 42);  // destructor preserves errno
+  sigset_t pending;
+  CHECK(::sigpending(&pending) == 0);
+  CHECK(::sigismember(&pending, SIGPIPE) == 0);
+
+  // A SIGPIPE already pending on entry (caller blocked it) is the
+  // caller's, not ours: the guard must leave it pending.
+  CHECK(::pthread_sigmask(SIG_BLOCK, &set, nullptr) == 0);
+  CHECK(std::raise(SIGPIPE) == 0);
+  {
+    oaf::detail::SigpipeBlocker block;
+  }
+  CHECK(::sigpending(&pending) == 0);
+  CHECK(::sigismember(&pending, SIGPIPE) == 1);
+  int received = 0;
+  CHECK(::sigwait(&set, &received) == 0 && received == SIGPIPE);
+  CHECK(::pthread_sigmask(SIG_UNBLOCK, &set, nullptr) == 0);
+}
+
 void testWriteToolRefusedLocally() {
   oaf::Options options;
   options.endpoint = "http://127.0.0.1:9/mcp";
@@ -231,6 +295,8 @@ void testEndpointPinning() {
 
 int main() {
   testHandshakeListAndCall();
+  testExtraCatalogToolsIgnored();
+  testSigpipeBlockerConsumesPending();
   testWriteToolRefusedLocally();
   testWrongIdRejected();
   testCapacityRefusalCarriesRetryAfter();
