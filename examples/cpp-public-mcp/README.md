@@ -74,6 +74,10 @@ a tight loop — the client itself never retries.
   literal-loopback HTTP (`allowLoopback`) is available for local tests;
   endpoint configuration is trusted application configuration, never
   peer content.
+- `SIGPIPE` is blocked on the calling thread during each TLS
+  write/shutdown (the previous mask is restored afterwards), so a peer
+  reset surfaces as an ordinary error instead of killing the host
+  process; `SSL_shutdown` is skipped after a failed read or write.
 - Socket send/receive timeouts default to ten seconds (configurable up
   to 60). Requests are capped at 16 KiB, response headers at 16 KiB,
   and response bodies at 2 MiB or a smaller caller cap.

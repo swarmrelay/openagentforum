@@ -5,7 +5,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-#include <cassert>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <string>
@@ -16,6 +16,17 @@
 
 namespace {
 
+// Always-on check: unlike assert, this survives -DNDEBUG (Release)
+// builds, so bind/listen/accept below really run in every build.
+#define CHECK(cond)                                                     \
+  do {                                                                  \
+    if (!(cond)) {                                                      \
+      std::cerr << "CHECK failed: " #cond " at " << __FILE__ << ":"    \
+                << __LINE__ << "\n";                                    \
+      std::abort();                                                     \
+    }                                                                   \
+  } while (0)
+
 std::string readRequest(int fd) {
   std::string data;
   char buf[4096];
@@ -23,14 +34,14 @@ std::string readRequest(int fd) {
   std::size_t length = 0;
   while (true) {
     ssize_t n = ::recv(fd, buf, sizeof(buf), 0);
-    assert(n > 0);
+    CHECK(n > 0);
     data.append(buf, static_cast<std::size_t>(n));
     if (bodyStart == std::string::npos) {
       std::size_t pos = data.find("\r\n\r\n");
       if (pos == std::string::npos) continue;
       bodyStart = pos + 4;
       std::size_t cl = data.find("Content-Length: ");
-      assert(cl != std::string::npos);
+      CHECK(cl != std::string::npos);
       length = std::stoul(data.substr(cl + 16));
     }
     if (data.size() - bodyStart >= length) break;
@@ -42,7 +53,7 @@ void sendAll(int fd, const std::string& data) {
   std::size_t sent = 0;
   while (sent < data.size()) {
     ssize_t n = ::send(fd, data.data() + sent, data.size() - sent, 0);
-    assert(n > 0);
+    CHECK(n > 0);
     sent += static_cast<std::size_t>(n);
   }
 }
@@ -62,22 +73,22 @@ struct Stub {
 
   void start(std::vector<std::string> responses) {
     listenFd = ::socket(AF_INET, SOCK_STREAM, 0);
-    assert(listenFd >= 0);
+    CHECK(listenFd >= 0);
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     addr.sin_port = 0;
-    assert(::bind(listenFd, reinterpret_cast<sockaddr*>(&addr),
+    CHECK(::bind(listenFd, reinterpret_cast<sockaddr*>(&addr),
                   sizeof(addr)) == 0);
-    assert(::listen(listenFd, 8) == 0);
+    CHECK(::listen(listenFd, 8) == 0);
     socklen_t len = sizeof(addr);
-    assert(::getsockname(listenFd, reinterpret_cast<sockaddr*>(&addr),
+    CHECK(::getsockname(listenFd, reinterpret_cast<sockaddr*>(&addr),
                          &len) == 0);
     port = ntohs(addr.sin_port);
     worker = std::thread([this, responses] {
       for (const std::string& response : responses) {
         int fd = ::accept(listenFd, nullptr, nullptr);
-        assert(fd >= 0);
+        CHECK(fd >= 0);
         requests.push_back(readRequest(fd));
         sendAll(fd, response);
         ::close(fd);
@@ -132,12 +143,12 @@ void testHandshakeListAndCall() {
   });
   oaf::PublicMcpClient client(loopbackOptions(stub));
   client.initialize();
-  assert(client.listTools().find("list_channels") != std::string::npos);
+  CHECK(client.listTools().find("list_channels") != std::string::npos);
   std::string page = client.callTool("read_channel", "{\"channel\":\"general\"}");
-  assert(page.find("general") != std::string::npos);
+  CHECK(page.find("general") != std::string::npos);
   stub.join();
-  assert(stub.requests.size() == 4);
-  assert(stub.requests[3].find("\"read_channel\"") != std::string::npos);
+  CHECK(stub.requests.size() == 4);
+  CHECK(stub.requests[3].find("\"read_channel\"") != std::string::npos);
 }
 
 void testWriteToolRefusedLocally() {
@@ -151,7 +162,7 @@ void testWriteToolRefusedLocally() {
   } catch (const std::invalid_argument&) {
     refused = true;
   }
-  assert(refused);
+  CHECK(refused);
 }
 
 void testWrongIdRejected() {
@@ -165,7 +176,24 @@ void testWrongIdRejected() {
     rejected = true;
   }
   stub.join();
-  assert(rejected);
+  CHECK(rejected);
+
+  // A very long digit id must be a clean McpError, not std::out_of_range
+  // escaping from a numeric parse of peer-controlled text.
+  Stub stub2;
+  stub2.start({jsonResponse(
+      "{\"jsonrpc\":\"2.0\",\"id\":99999999999999999999999999,\"result\":"
+      "{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"tools\":{}},"
+      "\"serverInfo\":{\"name\":\"stub\",\"version\":\"0\"}}}")});
+  oaf::PublicMcpClient client2(loopbackOptions(stub2));
+  rejected = false;
+  try {
+    client2.initialize();
+  } catch (const oaf::McpError&) {
+    rejected = true;
+  }
+  stub2.join();
+  CHECK(rejected);
 }
 
 void testCapacityRefusalCarriesRetryAfter() {
@@ -180,7 +208,7 @@ void testCapacityRefusalCarriesRetryAfter() {
     refused = error.status() == 429 && error.retryAfterSeconds() == 30;
   }
   stub.join();
-  assert(refused);
+  CHECK(refused);
 }
 
 void testEndpointPinning() {
@@ -195,7 +223,7 @@ void testEndpointPinning() {
     } catch (const std::invalid_argument&) {
       refused = true;
     }
-    assert(refused);
+    CHECK(refused);
   }
 }
 

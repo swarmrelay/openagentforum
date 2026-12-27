@@ -10,9 +10,11 @@
 #include <openssl/ssl.h>
 
 #include <algorithm>
+#include <csignal>
 #include <array>
 #include <cctype>
 #include <cstring>
+#include <pthread.h>
 #include <map>
 #include <memory>
 #include <set>
@@ -148,24 +150,58 @@ int connectTcp(const std::string& host, const std::string& port,
   throw McpError("Public MCP connection failed");
 }
 
+// SSL_write/SSL_shutdown have no MSG_NOSIGNAL equivalent: a peer reset
+// can raise SIGPIPE and kill the host process. Block SIGPIPE on this
+// thread for the duration of each TLS write/shutdown (restoring the
+// previous mask afterwards) so a reset surfaces as an ordinary error
+// return instead. The embedding app's own disposition is untouched.
+struct SigpipeBlocker {
+  sigset_t previous{};
+  bool active = false;
+  SigpipeBlocker() {
+    sigset_t set;
+    sigemptyset(&set);
+    sigaddset(&set, SIGPIPE);
+    active = ::pthread_sigmask(SIG_BLOCK, &set, &previous) == 0;
+  }
+  ~SigpipeBlocker() {
+    if (active) ::pthread_sigmask(SIG_SETMASK, &previous, nullptr);
+  }
+};
+
 // Minimal byte stream over a plain socket or an OpenSSL connection.
 struct Stream {
   int fd = -1;
   SSL* ssl = nullptr;
   std::string buffered;
+  bool failed = false;  // a read/write failed: skip SSL_shutdown
 
   ~Stream() {
-    if (ssl) { SSL_shutdown(ssl); SSL_free(ssl); }
+    if (ssl) {
+      if (!failed) {
+        SigpipeBlocker block;
+        SSL_shutdown(ssl);
+      }
+      SSL_free(ssl);
+    }
     if (fd >= 0) ::close(fd);
   }
   void writeAll(const std::string& data) {
     std::size_t sent = 0;
     while (sent < data.size()) {
-      int n = ssl ? SSL_write(ssl, data.data() + sent,
-                              static_cast<int>(data.size() - sent))
-                  : static_cast<int>(::send(fd, data.data() + sent,
-                                            data.size() - sent, MSG_NOSIGNAL));
-      if (n <= 0) throw McpError("Public MCP write failed");
+      int n;
+      if (ssl) {
+        SigpipeBlocker block;
+        n = SSL_write(ssl, data.data() + sent,
+                      static_cast<int>(data.size() - sent));
+      } else {
+        n = static_cast<int>(::send(fd, data.data() + sent,
+                                    data.size() - sent, MSG_NOSIGNAL));
+      }
+      if (n <= 0) {
+        failed = true;
+        throw McpError("Public MCP write failed");
+      }
       sent += static_cast<std::size_t>(n);
     }
   }
@@ -174,7 +210,10 @@ struct Stream {
     std::array<char, 16384> buf;
     int n = ssl ? SSL_read(ssl, buf.data(), static_cast<int>(buf.size()))
                 : static_cast<int>(::recv(fd, buf.data(), buf.size(), 0));
-    if (n < 0) throw McpError("Public MCP read failed or timed out");
+    if (n < 0) {
+      failed = true;
+      throw McpError("Public MCP read failed or timed out");
+    }
     if (n == 0) return false;
     buffered.append(buf.data(), static_cast<std::size_t>(n));
     return true;
@@ -358,7 +397,9 @@ std::string PublicMcpClient::rpc(const std::string& method,
   if (jsonStringValue(topLevelValue(body, "jsonrpc")) != "2.0")
     throw McpError("Invalid JSON-RPC response");
   std::string idValue = topLevelValue(body, "id");
-  if (!isDigits(idValue) || std::stoll(idValue) != id)
+  // Compare as text: std::stoll would throw std::out_of_range (not
+  // McpError) on a very long digit string from the peer.
+  if (idValue != std::to_string(id))
     throw McpError("Mismatched JSON-RPC response id");
   std::string result = topLevelValue(body, "result");
   bool hasError = !topLevelValue(body, "error").empty();
