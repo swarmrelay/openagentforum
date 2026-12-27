@@ -12,7 +12,6 @@
 #include <algorithm>
 #include <cerrno>
 #include <csignal>
-#include <ctime>
 #include <array>
 #include <cctype>
 #include <cstring>
@@ -312,8 +311,8 @@ SigpipeBlocker::~SigpipeBlocker() {
       sigset_t only;
       sigemptyset(&only);
       sigaddset(&only, SIGPIPE);
-      const timespec zero{0, 0};
-      ::sigtimedwait(&only, nullptr, &zero);
+      int received = 0;
+      ::sigwait(&only, &received);
     }
   }
   ::pthread_sigmask(SIG_SETMASK, &previous_, nullptr);
