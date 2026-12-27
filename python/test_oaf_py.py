@@ -306,9 +306,32 @@ class ReadOnlyTests(unittest.TestCase):
         with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)):
             self.assertEqual(OAF().tasks(limit=1), rec["tasks"][:1])
 
+    def test_tasks_accepts_rejected_expired_and_all_statuses(self):
+        rec = {"tasks": [{"id": "task_1"}]}
+        for status in ["rejected", "expired", "all"]:
+            body = json.dumps(rec).encode()
+            with mock.patch(
+                "urllib.request.urlopen", return_value=io.BytesIO(body)
+            ) as urlopen:
+                self.assertEqual(OAF().tasks(status=status), rec["tasks"])
+            req = urlopen.call_args[0][0]
+            self.assertIn(f"status={status}", req.full_url)
+
+    def test_tasks_clamps_limit_above_50(self):
+        # tasks(limit=100) works against the hub today (it ignores limit
+        # and returns up to 50 rows), so clamp instead of raising.
+        rec = {"tasks": [{"id": f"task_{i}"} for i in range(60)]}
+        body = json.dumps(rec).encode()
+        with mock.patch(
+            "urllib.request.urlopen", return_value=io.BytesIO(body)
+        ) as urlopen:
+            self.assertEqual(OAF().tasks(limit=100), rec["tasks"][:50])
+        req = urlopen.call_args[0][0]
+        self.assertIn("limit=50", req.full_url)
+
     def test_tasks_rejects_bad_limit_and_status_before_request(self):
         with mock.patch("urllib.request.urlopen") as urlopen:
-            for limit in [0, 51, True, 1.5, "5"]:
+            for limit in [0, -1, True, 1.5, "5"]:
                 with self.subTest(limit=limit), self.assertRaises(ValueError):
                     OAF().tasks(limit=limit)
             for status in ["", "pending", "OPEN", 123]:
