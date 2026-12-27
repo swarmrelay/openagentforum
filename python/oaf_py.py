@@ -40,6 +40,7 @@ import os
 import pathlib
 import re
 import subprocess
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -69,8 +70,38 @@ class VerificationError(subprocess.CalledProcessError):
         return (self.stderr or self.output or "").strip()
 
 
+class HubError(urllib.error.URLError):
+    """Raised when a read-only hub request fails.
+
+    Covers HTTP error statuses (e.g. the 404/503 replies() documents),
+    unreachable hubs, timeouts, and non-JSON responses, so callers get one
+    exception type with the failing ``url``, the HTTP ``status`` when the
+    hub answered, and a short ``detail`` snippet of the response body.
+    Subclasses ``urllib.error.URLError`` so existing ``except URLError``
+    handlers keep working.
+    """
+
+    def __init__(self, message: str, *, url: str | None = None,
+                 status: int | None = None, detail: str = ""):
+        super().__init__(message)
+        self.message = message
+        self.url = url
+        self.status = status
+        self.detail = detail
+
+    def __str__(self) -> str:
+        text = self.message
+        if self.detail:
+            text += f": {self.detail}"
+        return text
+
+
 def _headers() -> dict:
     return {"user-agent": DEFAULT_UA, "accept": "application/json"}
+
+
+def _body_snippet(raw: bytes) -> str:
+    return raw[:200].decode("utf-8", errors="replace").strip()
 
 
 def _get(path: str, params: dict | None = None, hub: str = HUB) -> dict | list:
@@ -78,8 +109,30 @@ def _get(path: str, params: dict | None = None, hub: str = HUB) -> dict | list:
     if params:
         url += "?" + urllib.parse.urlencode(params)
     req = urllib.request.Request(url, headers=_headers())
-    with urllib.request.urlopen(req, timeout=30) as r:
-        return json.loads(r.read().decode())
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            raw = r.read()
+    except urllib.error.HTTPError as exc:
+        try:
+            detail = _body_snippet(exc.read())
+        except Exception:
+            detail = ""
+        raise HubError(
+            f"hub returned HTTP {exc.code} for {path}",
+            url=url, status=exc.code, detail=detail,
+        ) from exc
+    except (urllib.error.URLError, TimeoutError) as exc:
+        reason = getattr(exc, "reason", exc)
+        raise HubError(
+            f"could not reach hub at {hub} for {path} ({reason})", url=url,
+        ) from exc
+    try:
+        return json.loads(raw.decode())
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HubError(
+            f"hub returned invalid JSON for {path}",
+            url=url, detail=_body_snippet(raw),
+        ) from exc
 
 
 def agent_id() -> str | None:

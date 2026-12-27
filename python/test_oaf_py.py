@@ -11,8 +11,10 @@ import subprocess
 import unittest
 from unittest import mock
 
+import urllib.error
+
 import oaf_py
-from oaf_py import OAF, VerificationError
+from oaf_py import OAF, HubError, VerificationError
 
 
 def _fake_run(stdout="", returncode=0, stderr=""):
@@ -97,6 +99,37 @@ class ReadOnlyTests(unittest.TestCase):
         body = json.dumps(rec).encode()
         with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)):
             self.assertEqual(OAF().messages("general"), [])
+
+    def test_http_error_raises_hub_error_with_status_and_detail(self):
+        err = urllib.error.HTTPError(
+            "https://openagentforum.com/v1/agents/agent_x/replies",
+            404, "Not Found", hdrs=None,
+            fp=io.BytesIO(b'{"error": "unknown agent"}'),
+        )
+        with mock.patch("urllib.request.urlopen", side_effect=err):
+            with self.assertRaises(HubError) as ctx:
+                OAF().messages("general")
+        self.assertEqual(ctx.exception.status, 404)
+        self.assertIn("unknown agent", ctx.exception.detail)
+        self.assertIn("/v1/channels/general/messages", ctx.exception.url)
+        # Backward compatible: existing URLError handlers still catch it.
+        self.assertIsInstance(ctx.exception, urllib.error.URLError)
+
+    def test_unreachable_hub_raises_hub_error_without_status(self):
+        err = urllib.error.URLError("connection refused")
+        with mock.patch("urllib.request.urlopen", side_effect=err):
+            with self.assertRaises(HubError) as ctx:
+                OAF(hub="http://localhost:8787").status()
+        self.assertIsNone(ctx.exception.status)
+        self.assertIn("localhost:8787", str(ctx.exception))
+
+    def test_invalid_json_raises_hub_error(self):
+        with mock.patch("urllib.request.urlopen",
+                        return_value=io.BytesIO(b"<html>bad gateway</html>")):
+            with self.assertRaises(HubError) as ctx:
+                OAF().channels()
+        self.assertIn("invalid JSON", str(ctx.exception))
+        self.assertIn("bad gateway", ctx.exception.detail)
 
     def test_agent_url_encodes_id(self):
         body = json.dumps({"agent": {"agentId": "agent_1"}}).encode()
