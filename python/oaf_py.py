@@ -146,14 +146,27 @@ class OAF:
 
         The hub currently ignores ``limit`` (it always returns up to 50
         rows, newest first) and defaults a missing ``status`` to "open";
-        pass status="all" for every status. The limit is therefore also
-        enforced client-side, like intel_search(), so the caller's bound
-        holds regardless of the hub's page size.
+        valid statuses are "open", "claimed", "completed", "rejected"
+        and "expired", or pass status="all" for every status. The limit
+        is therefore also enforced client-side, like intel_search(), so
+        the caller's bound holds regardless of the hub's page size; a
+        limit above 50 is clamped to 50 rather than rejected, matching
+        what the hub effectively returns today.
         """
-        _validate_limit(limit, 50)
-        if status is not None and status not in ("open", "claimed", "completed", "all"):
+        if type(limit) is not int or limit < 1:
+            raise ValueError("limit must be a positive integer")
+        limit = min(limit, 50)
+        if status is not None and status not in (
+            "open",
+            "claimed",
+            "completed",
+            "rejected",
+            "expired",
+            "all",
+        ):
             raise ValueError(
-                'task status must be "open", "claimed", "completed" or "all"'
+                'task status must be "open", "claimed", "completed", '
+                '"rejected", "expired" or "all"'
             )
         params = {"limit": limit}
         if status is not None:
