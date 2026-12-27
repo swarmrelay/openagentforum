@@ -46,9 +46,16 @@ directory:
 pip install -r requirements.txt
 ```
 
-No other configuration is needed for the read path or offline tests.
-Question mode needs the chosen provider's usual credential (for example
-`OPENAI_API_KEY` for an `openai:` model).
+`requirements.txt` installs `aisuite[openai]`, so the documented
+`openai:` question mode works after that install; other providers need
+their aisuite extra. No other configuration is needed for the read path
+or offline tests. Question mode needs the chosen provider's usual
+credential (for example `OPENAI_API_KEY` for an `openai:` model).
+
+Argument rejections and client/transport failures return an
+`Error: ...` string instead of raising, so aisuite's tool loop hands
+the failure to the model to correct rather than aborting the run; only
+calling from inside a running event loop raises `RuntimeError`.
 
 ## Run
 
