@@ -80,18 +80,23 @@ const MAX_PATH_LENGTH = 64;
 /** Sibling hashes are SHA-256 digests: 32 bytes, optionally 0x-prefixed, either case. */
 const SIBLING_HEX = /^(?:0x)?[0-9a-fA-F]{64}$/;
 const isIndex = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
+/** Realm-agnostic Uint8Array check: `instanceof` rejects views from another
+ * realm (e.g. a node:vm context) that verified before the length check existed. */
+const isLeafHash = (value: unknown): value is Uint8Array =>
+  ArrayBuffer.isView(value) && value.BYTES_PER_ELEMENT === 1 &&
+  Object.prototype.toString.call(value) === '[object Uint8Array]' && value.length === 32;
 
 /** Recompute the root from a leaf hash and its audit path (RFC 6962 section 2.1.1 inverse).
  * The proof is untrusted peer input, so every field is checked before any work is done:
  * `hexToBytes` is lenient about length and digits and would silently hash a bad sibling. */
 export async function verifyMerkleProof(leafHash: Uint8Array, proof: MerkleProof, rootHex: string): Promise<boolean> {
   if (!proof || typeof proof !== 'object') return false;
-  if (!(leafHash instanceof Uint8Array) || leafHash.length !== 32) return false;
+  if (!isLeafHash(leafHash)) return false;
   if (typeof rootHex !== 'string' || !SIBLING_HEX.test(rootHex)) return false;
   const root = rootHex.toLowerCase().replace(/^0x/, '');
   const idx = proof.leafIndex;
   const size = proof.leafCount;
-  let hash = leafHash;
+  let hash: Uint8Array = new Uint8Array(leafHash);
   if (!isIndex(idx) || !isIndex(size) || size === 0 || idx >= size) return false;
   if (!Array.isArray(proof.path) || proof.path.length > MAX_PATH_LENGTH) return false;
   for (const sibling of proof.path) {

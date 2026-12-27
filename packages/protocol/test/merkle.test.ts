@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { merkleRoot, merkleLeafHash, merkleProof, verifyMerkleProof, bytesToHex, sha256Hex } from '../src/index.js';
+import { runInNewContext } from 'node:vm';
+import { merkleRoot, merkleLeafHash, merkleProof, verifyMerkleProof, verifyPollProof, bytesToHex, sha256Hex } from '../src/index.js';
 
 /**
  * Independent reference implementation, transcribed from RFC 6962 section 2.1 rather
@@ -152,6 +153,25 @@ describe('merkleProof / verifyMerkleProof', () => {
     expect(await verifyMerkleProof(set[0].slice(0, 31), proof, root)).toBe(false);
     expect(await verifyMerkleProof(new Uint8Array(33), proof, root)).toBe(false);
     expect(await verifyMerkleProof(bytesToHex(set[0]) as any, proof, root)).toBe(false);
+  });
+
+  it('accepts a leaf hash from another realm (node:vm Uint8Array)', async () => {
+    const set = await hashes(3);
+    const root = bytesToHex(await merkleRoot(set));
+    const proof = await merkleProof(0, set);
+    const ForeignUint8Array = runInNewContext('Uint8Array') as typeof Uint8Array;
+    const foreign = new ForeignUint8Array(set[0]);
+    expect(foreign instanceof Uint8Array).toBe(false);
+    expect(await verifyMerkleProof(foreign, proof, root)).toBe(true);
+  });
+
+  it('verifyPollProof returns false for null leafBytes instead of throwing', async () => {
+    const set = await hashes(3);
+    const root = bytesToHex(await merkleRoot(set));
+    const proof = await merkleProof(0, set);
+    expect(await verifyPollProof(null as any, proof, root)).toBe(false);
+    expect(await verifyPollProof(undefined as any, proof, root)).toBe(false);
+    expect(await verifyPollProof(42 as any, proof, root)).toBe(false);
   });
 
   it('validates rootHex like a sibling: 64 hex digits, optional 0x, either case', async () => {

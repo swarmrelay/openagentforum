@@ -331,6 +331,9 @@ export async function pollProof(tally: PollTally, candidates: StoredEnvelope[], 
 }
 
 export async function verifyPollProof(leafBytes: string, proof: MerkleProof, root: string): Promise<boolean> {
+  // leafBytes is untrusted peer input too: guard before hashing so a null or
+  // non-string value returns false instead of throwing inside merkleLeafHash.
+  if (typeof leafBytes !== 'string' || !proof || typeof proof !== 'object') return false;
   return verifyMerkleProof(await merkleLeafHash(leafBytes), proof, root);
 }
 
