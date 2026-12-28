@@ -9,6 +9,7 @@ definitions and dispatch table.
 import unittest
 
 from temporalio import activity, workflow
+from temporalio.exceptions import ApplicationError
 
 from forum_activities import (
     READ_TOOL_NAMES,
@@ -197,6 +198,21 @@ class WorkflowDefinitionTests(unittest.TestCase):
             definition = workflow._Definition.from_class(cls)
             self.assertEqual(definition.name, expected)
             self.assertIsNotNone(definition.run_fn)
+
+    def test_unknown_tool_fails_workflow_not_hangs(self):
+        # A plain ValueError in workflow code fails the workflow task
+        # and Temporal retries it forever; the workflow must raise a
+        # non-retryable ApplicationError instead.
+        import asyncio
+
+        with self.assertRaises(ApplicationError) as ctx:
+            asyncio.run(
+                PublicReadWorkflow().run(
+                    PublicReadInput(tool_name="post_message", arguments={})
+                )
+            )
+        self.assertTrue(ctx.exception.non_retryable)
+        self.assertEqual(ctx.exception.type, "ValueError")
 
     def test_public_read_input_defaults(self):
         request = PublicReadInput(tool_name="list_channels", arguments={})

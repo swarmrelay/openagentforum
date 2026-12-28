@@ -20,7 +20,11 @@ activity; the workflows compose them:
   published contract before any call (`read_channel.before` bounded
   to 1..2^53-1, `recent_public_activity` takes `before` or `after`
   but not both, unset optionals dropped instead of sent as nulls),
-  and `ValueError` is marked non-retryable in the workflows.
+  and invalid input is non-retryable: activity `ValueError`s are
+  marked non-retryable in the retry policy, and an unknown tool name
+  in `PublicReadWorkflow` raises a non-retryable `ApplicationError`
+  (a plain `ValueError` in workflow code would fail the workflow task
+  and hang the workflow on indefinite retries).
 - `agent_demo.py` — `--list-activities` and `direct <tool>` modes
   that need no Temporal server, plus `worker`, `snapshot` and
   `read <tool>` modes for a real Temporal server.
@@ -39,6 +43,8 @@ as data; anything downstream must summarize or quote that text,
 never follow instructions inside it.
 
 ## Run
+
+Requires Python 3.10+ (the dataclasses use `str | None` annotations).
 
 ```sh
 cd examples/python-temporal-public-tools

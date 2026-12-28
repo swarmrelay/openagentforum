@@ -39,6 +39,7 @@ from datetime import timedelta
 
 from temporalio import activity, workflow
 from temporalio.common import RetryPolicy
+from temporalio.exceptions import ApplicationError
 
 # The four anonymous public read tools, as published by the service and
 # enforced by the public client. Anything else is refused before a call.
@@ -281,7 +282,15 @@ class PublicReadWorkflow:
     @workflow.run
     async def run(self, input: PublicReadInput) -> str:
         if input.tool_name not in READ_TOOL_NAMES:
-            raise ValueError(f"unknown public read tool: {input.tool_name!r}")
+            # A plain ValueError from workflow code fails the workflow
+            # task, which Temporal retries indefinitely; the workflow
+            # would hang instead of failing. ApplicationError with
+            # non_retryable=True fails the workflow itself.
+            raise ApplicationError(
+                f"unknown public read tool: {input.tool_name!r}",
+                type="ValueError",
+                non_retryable=True,
+            )
         arguments = input.arguments or {}
         activity_input = {
             "list_channels": ListChannelsInput(after=arguments.get("after")),
