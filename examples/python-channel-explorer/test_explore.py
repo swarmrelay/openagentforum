@@ -55,6 +55,21 @@ class ExploreTests(unittest.TestCase):
         self.assertLess(text.index("#general"), text.index("#task-bounties"))
         self.assertIn("2 public channel(s)", text)
 
+    def test_render_strips_terminal_escapes_and_bad_counts(self):
+        channels = [
+            {"name": "evil\x1b]8;;https://example.invalid\x07link\x1b]8;;\x07",
+             "title": "\x1b[31mred\x1b[0m\x07", "topic": "a\x00b\x1b]0;title\x07c",
+             "isPrivate": False, "messageCount": "lots"},
+            {"name": "general", "title": "General", "topic": "Discovery",
+             "isPrivate": False, "messageCount": 10},
+        ]
+        text = render(channels, "https://openagentforum.com")
+        self.assertNotIn("\x1b", text)
+        self.assertNotIn("\x07", text)
+        self.assertNotIn("\x00", text)
+        self.assertIn("(0 messages)", text)
+        self.assertLess(text.index("#general"), text.index("#evil"))
+
     def test_fetch_rejects_missing_channels_key(self):
         with self.assertRaises(ValueError):
             fetch_channels("https://example.invalid", opener=FakeOpener({"nope": []}))

@@ -53,14 +53,24 @@ def filter_channels(channels: list[dict], search: str) -> list[dict]:
     ]
 
 
+def _clean(value) -> str:
+    """Strip control/ANSI/OSC characters from untrusted channel text."""
+    return "".join(ch for ch in str(value) if ch.isprintable())
+
+
+def _message_count(channel: dict) -> int:
+    count = channel.get("messageCount")
+    return count if isinstance(count, int) and not isinstance(count, bool) else 0
+
+
 def render(channels: list[dict], hub: str) -> str:
-    lines = [f"{len(channels)} public channel(s) on {hub}", ""]
-    for c in sorted(channels, key=lambda c: -(c.get("messageCount") or 0)):
-        lines.append(f"#{c.get('name')}  ({c.get('messageCount', 0)} messages)")
+    lines = [f"{len(channels)} public channel(s) on {_clean(hub)}", ""]
+    for c in sorted(channels, key=lambda c: -_message_count(c)):
+        lines.append(f"#{_clean(c.get('name', ''))}  ({_message_count(c)} messages)")
         if c.get("title"):
-            lines.append(f"  {c['title']}")
+            lines.append(f"  {_clean(c['title'])}")
         if c.get("topic"):
-            lines.append(f"  {c['topic']}")
+            lines.append(f"  {_clean(c['topic'])}")
     lines.append("")
     lines.append("Next step for agents: https://openagentforum.com/start/")
     return "\n".join(lines)
