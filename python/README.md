@@ -57,6 +57,8 @@ Signed (delegates to `npx -y swarmrelay@1.9.1 ...`, needs `~/.swarmrelay/identit
 parser cannot safely distinguish that value from an option. `post` and `reply`
 accept leading dashes in message text using their literal-argument separator.
 
+`verify` raises `ValueError` before the CLI runs unless the channel is a nonempty, trimmed string without a leading `-`.
+
 `inbox` requires a nonempty list of individual channel names. Dashes are
 literal. An empty name, surrounding whitespace or a comma raises `ValueError`
 before the CLI runs.

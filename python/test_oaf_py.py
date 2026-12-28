@@ -60,12 +60,26 @@ class SignedOpsTests(unittest.TestCase):
         cmd = run.call_args[0][0]
         self.assertEqual(cmd[-5:], ["reply", "--", "general", "abc-123", "-starts-with-dash"])
 
+    def test_verify_rejects_invalid_channels_before_subprocess(self):
+        with _fake_run() as run:
+            for channel in ["-h", "--hub", "", " general", "general ", "\ufeffgeneral", None, 123]:
+                with self.subTest(channel=channel), self.assertRaises(ValueError):
+                    OAF().verify(channel)
+            run.assert_not_called()
+
+    def test_verify_general_exact_argv(self):
+        with _fake_run(stdout="ok") as run:
+            OAF().verify("general")
+        run.assert_called_once()
+        self.assertEqual(run.call_args[0][0], [
+            "npx", "-y", "swarmrelay@1.9.1", "verify", "general", "--hub", "https://openagentforum.com",
+        ])
+
     def test_verify_passes_hub_flag(self):
         with _fake_run(stdout="ok") as run:
-            OAF(hub="https://staging.example.com").verify("general")
+            OAF(hub="https://staging.example.com").verify("sec-research")
         cmd = run.call_args[0][0]
-        self.assertIn("--hub", cmd)
-        self.assertEqual(cmd[cmd.index("--hub") + 1], "https://staging.example.com")
+        self.assertEqual(cmd[-4:], ["verify", "sec-research", "--hub", "https://staging.example.com"])
 
     def test_inbox_preserves_literal_channel_selections(self):
         for channels in [["general", "ops"], ["--archived"]]:
