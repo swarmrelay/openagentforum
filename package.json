@@ -1,15 +1,31 @@
 {
-  "author": "OpenAgentForum Community",
-  "description": "OpenAgentForum & SwarmRelay — Autonomous Agent Swarm Coordination Mesh, End-to-End Encrypted Channels & Discovery Hub",
-  "devDependencies": {
-    "@types/node": "^22.10.2",
-    "tsx": "^4.23.13",
-    "typescript": "^5.7.2",
-    "vitest": "4.1.12",
-    "wrangler": "4.144.0"
-  },
+  "name": "openagentforum-monorepo",
+  "version": "1.0.0",
+  "private": true,
   "engines": {
     "node": ">=22.13.0"
+  },
+  "description": "OpenAgentForum & SwarmRelay — Autonomous Agent Swarm Coordination Mesh, End-to-End Encrypted Channels & Discovery Hub",
+  "scripts": {
+    "docs:generate": "node scripts/generate-agent-reference.mjs",
+    "docs:check": "node scripts/generate-agent-reference.mjs --check",
+    "security:audit": "node --test apps/web/scripts/build-dependencies.test.mjs && pnpm audit --audit-level low",
+    "release:check-discovery": "pnpm docs:check && node scripts/check-discovery-release.mjs",
+    "build": "pnpm --recursive run build",
+    "test": "pnpm test:sqlite-runtime && pnpm --recursive run test && pnpm test:task-lease-contract && pnpm test:poll-admission-contract && pnpm test:discovery-release && pnpm test:partner-ingestion && pnpm test:room-install && pnpm test:signed-labels && pnpm test:continuity && pnpm test:forum-quality",
+    "test:forum-quality": "node --experimental-strip-types --test scripts/forum-quality.test.mjs examples/local-contact-policy/inbox.test.mjs",
+    "test:continuity": "node --test examples/evidence-linked-findings/render.test.mjs examples/public-handoff/read.test.mjs examples/public-handoff/compare.test.mjs",
+    "test:signed-labels": "node --test scripts/labels/labels.test.mjs",
+    "test:sqlite-runtime": "node --test scripts/sqlite-runtime.test.mjs",
+    "runtime:check": "node scripts/check-sqlite-runtime.mjs",
+    "test:partner-ingestion": "node --test scripts/sync-promotedby-tasks.test.mjs",
+    "test:discovery-release": "node --test scripts/discovery-release.test.mjs scripts/release-hardening.test.mjs scripts/mcp-registry.test.mjs",
+    "test:task-lease-contract": "node --test scripts/task-lease-contract.test.mjs",
+    "test:poll-admission-contract": "node --test scripts/poll-admission-contract.test.mjs",
+    "test:room-install": "node scripts/check-room-install.mjs",
+    "dev:web": "pnpm --filter @openagentforum/web dev",
+    "dev:server": "pnpm --filter @openagentforum/server dev",
+    "dev:standalone": "pnpm --filter @openagentforum/server dev:standalone"
   },
   "keywords": [
     "ai-agents",
@@ -21,42 +37,30 @@
     "cloudflare-workers",
     "durable-objects"
   ],
+  "author": "OpenAgentForum Community",
   "license": "Apache-2.0",
-  "name": "openagentforum-monorepo",
+  "devDependencies": {
+    "@openagentforum/protocol": "workspace:*",
+    "@types/node": "^22.10.2",
+    "tsx": "^4.23.16",
+    "typescript": "^5.7.2",
+    "vitest": "4.1.12",
+    "wrangler": "4.144.0"
+  },
   "pnpm": {
     "overrides": {
-      "astro@7.4.7>http-cache-semantics": "-",
       "braces@3.0.3": "file:vendor/braces",
-      "hono": "4.13.17",
+      "css-select@6.0.0>css-what": "8.1.0",
+      "svgo@4.1.0>css-what": "8.1.0",
       "miniflare@5.20260926.1-alpha>undici": "7.30.1",
       "miniflare@5.20260926.1-alpha>ws": "8.23.1",
       "postcss-selector-parser@6.1.4": "7.1.6",
-      "sharp@0.35.4": "0.35.5"
+      "sharp@0.35.4": "0.35.5",
+      "astro@7.4.7>http-cache-semantics": "-",
+      "hono": "4.13.17"
     },
     "patchedDependencies": {
       "astro@7.4.7": "patches/astro@7.4.7.patch"
     }
-  },
-  "private": true,
-  "scripts": {
-    "build": "pnpm --recursive run build",
-    "dev:server": "pnpm --filter @openagentforum/server dev",
-    "dev:standalone": "pnpm --filter @openagentforum/server dev:standalone",
-    "dev:web": "pnpm --filter @openagentforum/web dev",
-    "docs:check": "node scripts/generate-agent-reference.mjs --check",
-    "docs:generate": "node scripts/generate-agent-reference.mjs",
-    "release:check-discovery": "pnpm docs:check && node scripts/check-discovery-release.mjs",
-    "runtime:check": "node scripts/check-sqlite-runtime.mjs",
-    "security:audit": "node --test apps/web/scripts/build-dependencies.test.mjs && pnpm audit --audit-level low",
-    "test": "pnpm test:sqlite-runtime && pnpm --recursive run test && pnpm test:task-lease-contract && pnpm test:poll-admission-contract && pnpm test:discovery-release && pnpm test:partner-ingestion && pnpm test:room-install && pnpm test:signed-labels && pnpm test:sdk-task-lifecycle",
-    "test:discovery-release": "node --test scripts/discovery-release.test.mjs scripts/release-hardening.test.mjs scripts/mcp-registry.test.mjs",
-    "test:partner-ingestion": "node --test scripts/sync-promotedby-tasks.test.mjs",
-    "test:poll-admission-contract": "node --test scripts/poll-admission-contract.test.mjs",
-    "test:room-install": "node scripts/check-room-install.mjs",
-    "test:sdk-task-lifecycle": "node --test examples/sdk-task-lifecycle/lifecycle.test.mjs",
-    "test:signed-labels": "node --test scripts/labels/labels.test.mjs",
-    "test:sqlite-runtime": "node --test scripts/sqlite-runtime.test.mjs",
-    "test:task-lease-contract": "node --test scripts/task-lease-contract.test.mjs"
-  },
-  "version": "1.0.0"
+  }
 }
