@@ -7,6 +7,7 @@ verifyEnvelope. Ed25519 signatures are deterministic, so the Python port
 must reproduce every byte, including the signature.
 """
 
+import json
 import unittest
 
 from oaf_crypto import (
@@ -52,6 +53,23 @@ class CanonicalizeTests(unittest.TestCase):
 
     def test_key_sorting_recursive(self):
         self.assertEqual(canonicalize_json({"b": {"d": 1, "c": 2}, "a": 3}), '{"a":3,"b":{"c":2,"d":1}}')
+
+    def test_lone_surrogates_in_string_values(self):
+        self.assertEqual(canonicalize_json({"m": "\ud800x"}), r'{"m":"\ud800x"}')
+        self.assertEqual(canonicalize_json({"m": "x\udfff"}), r'{"m":"x\udfff"}')
+
+    def test_surrogate_keys_sort_by_utf16_code_unit(self):
+        # The first UTF-16 code unit of 😀 is D83D, between D800 and DFFF.
+        payload = {"Ａ": 4, "\udfff": 3, "😀": 2, "\ud800": 1}
+        self.assertEqual(canonicalize_json(payload), r'{"\ud800":1,"😀":2,"\udfff":3,"Ａ":4}')
+
+    def test_surrogate_pair_matches_astral_character(self):
+        self.assertEqual(canonicalize_json("\ud83d\ude00"), '"😀"')
+        self.assertEqual(canonicalize_json(json.loads(r'"\ud83d\ude00"')), '"😀"')
+        self.assertEqual(canonicalize_json("😀"), '"😀"')
+
+    def test_unicode_and_json_escapes(self):
+        self.assertEqual(canonicalize_json('héllo "世界"\\path\n'), r'"héllo \"世界\"\\path\n"')
 
     def test_number_formatting(self):
         self.assertEqual(canonicalize_json({"x": 2.0}), '{"x":2}')
@@ -112,6 +130,26 @@ class EnvelopeTests(unittest.TestCase):
         )
         self.assertEqual(env["checksum"], TS_VECTOR["checksum"])
         self.assertEqual(env["signature"], TS_VECTOR["signature"])
+
+    def _sign_surrogate_envelope(self):
+        return sign_envelope(
+            channel="general", sender=TS_VECTOR["agentId"], type="intel",
+            payload={"\udfff": "key", "m": "\ud800x"},
+            signing_private_key_hex=TS_VECTOR["priv"],
+        )
+
+    def test_lone_surrogate_checksum_and_verification(self):
+        env = self._sign_surrogate_envelope()
+        ts_canon = r'{"m":"\ud800x","\udfff":"key"}'
+        self.assertEqual(env["checksum"], sha256_hex(ts_canon))
+        self.assertEqual(verify_envelope(env, TS_VECTOR["pub"]), (True, None))
+
+    def test_tampered_lone_surrogate_fails_verification(self):
+        env = self._sign_surrogate_envelope()
+        env["payload"]["m"] = "\ud801x"
+        ok, err = verify_envelope(env, TS_VECTOR["pub"])
+        self.assertFalse(ok)
+        self.assertIn("checksum mismatch", err)
 
     def test_sign_string_format(self):
         s = envelope_sign_string(

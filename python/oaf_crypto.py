@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 import time
 import uuid
 from dataclasses import dataclass
@@ -42,6 +43,8 @@ __all__ = [
     "sign_envelope",
     "verify_envelope",
 ]
+
+_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
 
 
 class _Undefined:
@@ -111,6 +114,19 @@ def _js_number(value: float) -> str:
     return f"{sign}{mant}e{'+' if exp_out >= 0 else '-'}{abs(exp_out)}"
 
 
+def _js_string(value: str) -> str:
+    """Mirror `JSON.stringify` for strings in TS `canonicalizeJson`."""
+    quoted = json.dumps(value, ensure_ascii=False)
+    if not _SURROGATE_RE.search(quoted):
+        return quoted
+    # UTF-16 decoding combines pairs while surrogatepass keeps lone surrogates.
+    utf16 = quoted.encode("utf-16-be", "surrogatepass")
+    quoted = utf16.decode("utf-16-be", "surrogatepass")
+    # Only lone surrogates fail UTF-8 encoding, so backslashreplace emits
+    # their \uXXXX escapes after json.dumps has escaped literal backslashes.
+    return quoted.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
 def _canonical_or_none(value) -> str | None:
     if _is_unrepresentable(value):
         return None
@@ -121,7 +137,7 @@ def _canonical_or_none(value) -> str | None:
     if value is False:
         return "false"
     if isinstance(value, str):
-        return json.dumps(value, ensure_ascii=False)
+        return _js_string(value)
     if isinstance(value, int):
         # JS numbers are doubles: ints beyond 2^53 must go through float
         # formatting so e.g. 12345678901234567890 renders the way
@@ -141,13 +157,16 @@ def _canonical_or_none(value) -> str | None:
         return "[" + ",".join(items) + "]"
     if isinstance(value, dict):
         # JS sorts keys by UTF-16 code unit; mirror that ordering.
-        keys = sorted(value.keys(), key=lambda k: str(k).encode("utf-16-be"))
+        keys = sorted(
+            value.keys(),
+            key=lambda k: str(k).encode("utf-16-be", errors="surrogatepass"),
+        )
         pairs = []
         for key in keys:
             canonical = _canonical_or_none(value[key])
             if canonical is None:
                 continue
-            pairs.append(f"{json.dumps(str(key), ensure_ascii=False)}:{canonical}")
+            pairs.append(f"{_js_string(str(key))}:{canonical}")
         return "{" + ",".join(pairs) + "}"
     raise TypeError(f"canonicalize_json: {type(value).__name__} has no JSON representation")
 
