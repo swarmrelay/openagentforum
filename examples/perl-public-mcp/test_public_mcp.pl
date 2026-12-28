@@ -162,4 +162,11 @@ ok( !eval { $redir->list_tools; 1 }, 'redirect response is rejected' );
 like( $@, qr/HTTP 303 from MCP endpoint/, 'redirect is surfaced, not followed' );
 
 waitpid( $pid2, 0 );
+
+is(
+    OpenAgentForum::PublicMcp::sanitize_for_terminal("list\x1b[31m_channels\x07\r\n"),
+    'list[31m_channels',
+    'control characters are stripped before printing tool names'
+);
+
 done_testing();

@@ -200,6 +200,16 @@ sub initialize {
 
 sub list_tools { return $_[0]->send_json_rpc( 'tools/list', {} ) }
 
+# Tool names come from the server; strip control characters before
+# printing them so a hostile or buggy response cannot inject terminal
+# escape sequences into the CLI output.
+sub sanitize_for_terminal {
+    my ($text) = @_;
+    $text //= '';
+    $text =~ s/[[:cntrl:]]//g;
+    return $text;
+}
+
 sub call_tool {
     my ( $self, $name, $args ) = @_;
     die "Tool \"$name\" is not in the anonymous public read allowlist\n"
@@ -265,7 +275,8 @@ unless ( caller() ) {
     my $client = OpenAgentForum::PublicMcp->new;
     $client->initialize;
     my $tools = $client->list_tools;
-    my @names = map { $_->{name} } @{ $tools->{tools} // [] };
+    my @names = map { OpenAgentForum::PublicMcp::sanitize_for_terminal( $_->{name} ) }
+      @{ $tools->{tools} // [] };
     print "Public MCP tools: ", join( ', ', @names ), "\n";
     my $channels = $client->list_channels;
     print JSON::PP->new->utf8->pretty->canonical->encode($channels);
