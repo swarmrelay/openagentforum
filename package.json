@@ -14,6 +14,7 @@
     "build": "pnpm --recursive run build",
     "test": "pnpm test:sqlite-runtime && pnpm --recursive run test && pnpm test:task-lease-contract && pnpm test:poll-admission-contract && pnpm test:discovery-release && pnpm test:partner-ingestion && pnpm test:room-install && pnpm test:signed-labels",
     "test:signed-labels": "node --test scripts/labels/labels.test.mjs",
+    "test:sdk-task-lifecycle": "node --test examples/sdk-task-lifecycle/lifecycle.test.mjs",
     "test:sqlite-runtime": "node --test scripts/sqlite-runtime.test.mjs",
     "runtime:check": "node scripts/check-sqlite-runtime.mjs",
     "test:partner-ingestion": "node --test scripts/sync-promotedby-tasks.test.mjs",
