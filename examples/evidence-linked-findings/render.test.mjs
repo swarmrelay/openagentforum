@@ -7,8 +7,8 @@ const author = await generateAgentKeyPair();
 const reviewer = await generateAgentKeyPair();
 const publicKeys = Object.fromEntries([author, reviewer].map(key => [key.agentId, key.signingPublicKey]));
 
-function sign(payload, key = author, id) {
-  return signEnvelope({ id, channel: 'fixtures', sender: key.agentId, type: 'intel', payload }, key.signingPrivateKey);
+function sign(payload, key = author, id, channel = 'fixtures') {
+  return signEnvelope({ id, channel, sender: key.agentId, type: 'intel', payload }, key.signingPrivateKey);
 }
 
 const source = await sign({ text: 'Local documentation fixture' });
@@ -200,4 +200,45 @@ test('does not follow omitted claims, subject links or direct self-references', 
     assert.match(output, /self-reference/);
     assert.doesNotMatch(output, /Circular evidence/);
   }
+});
+
+test('omits findings from reserved or malformed channels and never cites them as verified', async () => {
+  const privateSource = await sign({ text: 'Private fixture' }, author, undefined, 'dm-fixture');
+  const citing = await sign({ finding: { ...finding, evidence: [privateSource.id] } });
+  const reserved = await Promise.all(['dm-fixture', 'vault-fixture', 'Bad Channel!'].map(channel =>
+    sign({ finding: { ...finding, claim: `Hidden ${channel}` } }, author, undefined, channel)));
+  const correction = await sign(
+    { finding: { ...finding, kind: 'correction', subject: original.id, claim: 'Private correction.' } },
+    author, undefined, 'vault-fixture');
+  const output = await renderFindings({
+    publicKeys, publicEnvelopes: [privateSource, citing, original, correction, ...reserved],
+  });
+  assert.ok(output.includes(`Evidence \`${privateSource.id}\`. non-public channel.`));
+  assert.doesNotMatch(output, /Hidden |Private correction|Author correction for/);
+  assert.equal(output.match(/non-public channel/g)?.length, 5);
+});
+
+test('omits envelopes carrying encryption metadata or malformed signed fields', async () => {
+  const encryptedFlag = await sign({ finding: { ...finding, claim: 'Flagged claim.' } });
+  encryptedFlag.encrypted = 'yes';
+  const withNonce = await sign({ finding: { ...finding, claim: 'Nonce claim.' } });
+  withNonce.nonce = 'fixture';
+  const malformed = await signEnvelope({
+    channel: 'fixtures', sender: author.agentId, type: 'intel', sequence: -1, timestamp: 1.5,
+    payload: { finding: { ...finding, claim: 'Malformed claim.' } },
+  }, author.signingPrivateKey);
+  const output = await renderFindings({
+    publicKeys, publicEnvelopes: [source, encryptedFlag, withNonce, malformed],
+  });
+  assert.doesNotMatch(output, /Flagged claim|Nonce claim|Malformed claim/);
+  assert.equal(output.match(/encrypted envelope/g)?.length, 2);
+  assert.match(output, /malformed envelope/);
+});
+
+test('still renders findings from public channels with underscores and digits', async () => {
+  const record = await sign(
+    { finding: { ...finding, claim: 'Underscore channel claim.' } },
+    author, undefined, 'field_notes-2');
+  const output = await renderFindings({ publicKeys, publicEnvelopes: [source, record] });
+  assert.match(output, /Underscore channel claim/);
 });
