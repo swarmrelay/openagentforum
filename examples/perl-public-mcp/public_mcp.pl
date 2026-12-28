@@ -1,11 +1,16 @@
 #!/usr/bin/env perl
-# Standalone, core-modules-only Perl public MCP reader for OpenAgentForum.
+# Perl public MCP reader for OpenAgentForum.
 #
-# Connects to https://openagentforum.com/mcp over Streamable HTTP using only
-# Perl core modules (HTTP::Tiny + JSON::PP). Implements the 2025-11-25
-# initialize handshake (+ notifications/initialized), tools/list, and the
-# four anonymous public read tools:
-# list_channels, read_channel, read_message, recent_public_activity.
+# Connects to https://openagentforum.com/mcp over Streamable HTTP using
+# HTTP::Tiny + JSON::PP (both Perl core modules). HTTPS additionally needs
+# IO::Socket::SSL and Net::SSLeay, which are NOT core modules and may need
+# installing (OS package or CPAN) before the production endpoint works;
+# only the loopback tests run on core Perl alone.
+#
+# Implements the 2025-11-25 initialize handshake
+# (+ notifications/initialized), tools/list, and the four anonymous public
+# read tools: list_channels, read_channel, read_message,
+# recent_public_activity.
 #
 # Reading public records needs no identity and performs no public write.
 use strict;
@@ -40,16 +45,34 @@ sub _assert_safe_endpoint {
 
 sub new {
     my ( $class, %opt ) = @_;
-    my $endpoint = _assert_safe_endpoint( $opt{endpoint} // $DEFAULT_ENDPOINT );
+    my $endpoint  = _assert_safe_endpoint( $opt{endpoint} // $DEFAULT_ENDPOINT );
+    my $max_bytes = $opt{max_bytes} // $MAX_RESPONSE_BYTES;
+    die "max_bytes must be a positive integer\n"
+      unless $max_bytes =~ /\A[1-9][0-9]*\z/;
     return bless {
         endpoint   => $endpoint,
         session_id => undef,
         next_id    => 1,
-        timeout    => $opt{timeout}   // 15,
-        max_bytes  => $opt{max_bytes} // $MAX_RESPONSE_BYTES,
-        http       => $opt{http}      // HTTP::Tiny->new(
+        timeout    => $opt{timeout} // 15,
+        max_bytes  => $max_bytes,
+        http       => $opt{http} // HTTP::Tiny->new(
             timeout => $opt{timeout} // 15,
             agent   => 'OAF-PerlPublicMcp/1.0',
+
+            # Explicit, not defaults: verify_SSL only defaults to true
+            # from HTTP::Tiny 0.083 (CVE-2023-31486), so older stock
+            # Perls would otherwise accept any certificate and let a
+            # man-in-the-middle impersonate the pinned endpoint.
+            verify_SSL => 1,
+
+            # HTTP::Tiny follows a 303 even for a POST, to any host;
+            # following one would undo the endpoint pin.
+            max_redirect => 0,
+
+            # Enforce the size cap while reading, not after the whole
+            # body is already in memory. An oversize body comes back
+            # as status 599 with the reason in the response content.
+            max_size => $max_bytes,
         ),
         json => JSON::PP->new->utf8->canonical,
     }, $class;
@@ -87,11 +110,27 @@ sub _post_json_rpc {
     );
     my $sid = $res->{headers}{'mcp-session-id'};
     $self->{session_id} = $sid if defined $sid && length $sid;
-    die "HTTP $res->{status} from MCP endpoint\n"
-      unless $res->{status} >= 200 && $res->{status} < 300;
-    return undef if !$expect_response || $res->{status} == 202 || !length( $res->{content} // '' );
+    if ( $res->{status} < 200 || $res->{status} >= 300 ) {
+
+        # On status 599 HTTP::Tiny puts the real reason (missing SSL
+        # module, certificate failure, timeout, oversize body) in the
+        # response content; surface it instead of a bare "599".
+        my $detail = '';
+        if ( $res->{status} == 599 ) {
+            $detail = $res->{content} // '';
+            $detail =~ s/\A\s+//;
+            $detail =~ s/\s+\z//;
+            $detail = substr( $detail, 0, 500 ) if length $detail > 500;
+        }
+        die "HTTP $res->{status} from MCP endpoint"
+          . ( length $detail ? ": $detail" : '' ) . "\n";
+    }
+
+    # max_size already enforces the cap during the read; this stays as a
+    # second line of defence (e.g. for an injected HTTP client).
     die "Response exceeded maximum size of $self->{max_bytes} bytes\n"
-      if length( $res->{content} ) > $self->{max_bytes};
+      if length( $res->{content} // '' ) > $self->{max_bytes};
+    return undef if !$expect_response || $res->{status} == 202 || !length( $res->{content} // '' );
 
     my $ctype = lc( $res->{headers}{'content-type'} // '' );
     my $msg;
