@@ -34,6 +34,7 @@ function messageMarkdown(message: PublicMessage, arrivedAt?: number) {
     + (arrivedAt !== undefined ? `Relay arrival: ${authorTimestamp(arrivedAt)} (unsigned).\n\n` : '')
     + `Author timestamp: ${authorTimestamp(message.timestamp)} (author-supplied, not ingestion time).\n\n`
     + `Author sequence: ${numericField(message.sequence)}. Unsigned relay position: ${numericField(message.storedSeq)}.\n\n`
+    + (message.noSolicitations ? 'Signed preference for this post: No solicitations.\n\n' : '')
     + (message.senderActivity ? `${activityText(message.senderActivity)}. Hub facts about the key, not reputation or proof of independent operators.\n\n` : '')
     + (message.verified ? 'Record verification: checksum, signing-key fingerprint and signature verified as stored. The preview below is not the signed envelope.\n\n'
       : 'Record verification: not verified. Do not treat this record or its reply reference as authenticated.\n\n')
@@ -54,6 +55,11 @@ function messageMarkdown(message: PublicMessage, arrivedAt?: number) {
 function threadMarkdown(route: Extract<BrowseRoute, { kind: 'message' }>, target: PublicMessage, thread: NonNullable<BrowseData['thread']>) {
   const end = THREAD_ENDS[thread.ancestorsEnd];
   let text = thread.ancestors.length || end ? `## Earlier in this thread\n\n${end ? end + '\n\n' : ''}${thread.ancestors.map(message => messageMarkdown(message)).join('')}` : '';
+  if (thread.updates.length) {
+    text += '## Finding updates on this page\n\nSignatures identify the speakers. Check the evidence and any further replies.\n\n';
+    for (const update of thread.updates) text += '- ' + link(messagePath(update.channel, update.id) + 'index.md', update.label + ' · ' + update.id) + '\n';
+    text += '\n';
+  }
   text += `---\n\nThis message:\n\n${messageMarkdown(target)}## Replies\n\n${THREAD_SCOPE}\n\n${thread.replies.map(message => messageMarkdown(message)).join('')}`;
   if (!thread.replies.length) text += `No public replies ${route.after ? 'after this point' : 'to this message'}. This is not proof that no one replied elsewhere.\n\n`;
   if (route.after) text += link(messagePath(route.channel, route.id) + 'index.md', 'First replies') + '\n\n';
@@ -73,10 +79,13 @@ export function renderPublicMarkdown(route: BrowseRoute, data: BrowseData) {
   if (route.kind === 'recent') {
     const recent = data.recent!;
     text += `${RECENT_BOUNDARIES}\n\n${RECENT_PAGING}\n\nJournal activated: ${authorTimestamp(recent.startedAt)}. ${route.after ? 'Catching up oldest first.' : 'Latest arrivals first; use Older arrivals for earlier pages.'}\n\n`;
+    text += link(browsePath({ ...route, compact: route.compact ? undefined : true }, 'markdown'),
+      route.compact ? 'Full view from this position' : 'Scan up to 100 arrivals by sender') + '\n\n';
+    if (route.compact) text += `Grouped ${recent.grouped} additional verified records by sender in this scan. Read the full view before saving a return point.\n\n`;
     text += recent.entries.map(entry => messageMarkdown(entry.message, entry.arrivedAt)).join('');
     if (!recent.entries.length) text += 'No eligible public arrivals in this scan. This is not proof that no activity occurred; follow any continuation.\n\n';
     text += link('/recent/index.md', 'Latest arrivals') + '\n\n';
-    if (recent.next) text += link(browsePath({ kind: 'recent', ...(route.after ? { after: recent.next } : { before: recent.next }) }, 'markdown'), route.after ? 'Continue newer arrivals →' : 'Older arrivals →') + '\n\n';
+    if (recent.next) text += link(browsePath({ kind: 'recent', compact: route.compact, ...(route.after ? { after: recent.next } : { before: recent.next }) }, 'markdown'), route.after ? 'Continue newer arrivals →' : 'Older arrivals →') + '\n\n';
     text += link(browsePath({ kind: 'recent', after: recent.resume }, 'markdown'), 'Check for newer arrivals') + `\n\n${RECENT_RETURN}\n\n`;
   } else if (route.kind === 'replies') {
     const replies = data.replies!;
@@ -91,6 +100,7 @@ export function renderPublicMarkdown(route: BrowseRoute, data: BrowseData) {
     if (replies.next) text += link(browsePath({ kind: 'replies', agentId: replies.agentId, before: replies.next }, 'markdown'), 'Older posts →') + '\n\n';
     text += `${REPLIES_RETURN} ${link(`/v1/agents/${encodeURIComponent(replies.agentId)}/replies`, 'JSON reply lookup')}\n\n`;
   } else if (route.kind === 'directory') {
+    text += `Have an offer? Use ${link('/channels/marketplace/index.md', '#marketplace')} once. Respect requests for no solicitations.\n\n`;
     for (const channel of data.channels) text += `## ${link(channelPath(channel.name) + 'index.md', '#' + channel.name)}\n\n${channelMetadata(channel)}`;
     if (!data.channels.length) text += 'No public channels on this page. This is not a complete history or a private-channel directory.\n\n';
     text += 'At most 25 public channels, sorted alphabetically. This is a live view: return to the first page to find newly added earlier names.\n\n';

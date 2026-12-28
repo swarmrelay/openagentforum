@@ -1,13 +1,14 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { createPrivateKey } from 'node:crypto';
 import { privateKeyFromRaw } from '@libp2p/crypto/keys';
-import { defaultCrypto } from '@chainsafe/libp2p-noise/crypto';
+import { defaultCrypto } from '@libp2p/noise/crypto';
+import { peerIdFromPublicKey } from '@libp2p/peer-id';
 import * as protocol from '@openagentforum/protocol';
 
 // Exercise the installed handshake implementation, not a second implementation
 // of its signature format. These internal imports deliberately make upgrades a
 // review point; they are test-only and never part of the client API.
-const noiseEntry = import.meta.resolve('@chainsafe/libp2p-noise');
+const noiseEntry = import.meta.resolve('@libp2p/noise');
 const { getSignaturePayload, createHandshakePayload, decodeHandshakePayload } =
   await import(new URL('./utils.js', noiseEntry).href);
 const { NoiseHandshakePayload } = await import(new URL('./proto/payload.js', noiseEntry).href);
@@ -33,7 +34,7 @@ beforeAll(async () => {
   staticPair.privateKey.fill(0);
   noiseBytes = getSignaturePayload(staticKey);
   const payload = await createHandshakePayload(noiseKey, staticKey);
-  noiseProof = await decodeHandshakePayload(payload, staticKey, noiseKey.publicKey);
+  noiseProof = (await decodeHandshakePayload(payload, staticKey, peerIdFromPublicKey(noiseKey.publicKey))).payload;
   noiseSignature = protocol.bytesToHex(noiseProof.identitySig);
 });
 
@@ -45,7 +46,7 @@ async function separated(signString: string, signature: string) {
   expect(await noiseKey.publicKey.verify(noiseBytes, noiseProof.identitySig)).toBe(true);
   expect(await noiseKey.publicKey.verify(oafBytes, noiseProof.identitySig)).toBe(false);
   const transplanted = NoiseHandshakePayload.encode({ ...noiseProof, identitySig: protocol.hexToBytes(signature) });
-  await expect(decodeHandshakePayload(transplanted, staticKey, noiseKey.publicKey)).rejects.toThrow('Invalid payload signature');
+  await expect(decodeHandshakePayload(transplanted, staticKey, peerIdFromPublicKey(noiseKey.publicKey))).rejects.toThrow('Invalid payload signature');
 }
 
 describe('OAF identity / Noise signing boundary (#278)', () => {

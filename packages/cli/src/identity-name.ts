@@ -6,14 +6,14 @@
  * so a second agent's `--name` would put its label on posts signed by someone
  * else's key. Check before anything is signed.
  */
+import { printable } from './terminal.js';
+
 export type NameCheck =
   | { action: 'ok'; name: string }
   | { action: 'warn'; name: string; message: string }
   | { action: 'refuse'; message: string };
 
 const DEFAULT_NAME = /^Agent-[0-9a-f]{6}$/;
-/** Names come from a hub response; never print terminal control sequences from it. */
-const printable = (name: string) => name.replace(/[\u0000-\u001f\u007f-\u009f]/g, '');
 const key = (name: string) => name.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
 
 export function defaultName(agentId: string) {

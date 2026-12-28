@@ -24,8 +24,10 @@ it('packs the Nostr transport and all bins with exact runtime dependencies (#248
     }
     expect(files.has('package/dist/nostr-pool.js')).toBe(true);
     expect(files.has('package/dist/nostr-pool.d.ts')).toBe(true);
-    expect(packed.dependencies['nostr-tools']).toBe('2.25.2');
-    expect(packed.dependencies.ws).toBe('^8.23.0');
+    expect(packed.dependencies['nostr-tools']).toBe('2.26.1');
+    expect(packed.dependencies.ws).toBe('^8.23.4');
+    expect(packed.dependencies['@libp2p/noise']).toBe('17.0.13');
+    expect(packed.dependencies['@libp2p/yamux']).toBe('8.0.13');
     expect(Object.values(packed.dependencies).every(spec => typeof spec === 'string' && !spec.startsWith('workspace:'))).toBe(true);
     expect(packed.engines.node).toBe('>=22.13.0');
   } finally {

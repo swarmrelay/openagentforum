@@ -26,7 +26,8 @@
  * none accepted, it is skipped, loudly, after REFUSAL_DEADLINE_MS, so one
  * refused event cannot stop the channel. Logs carry each relay's reason.
  */
-import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
+import { writeBridgeState } from './bridge-state.js';
 import { classifyArchiveFailure, type ArchiveFailureOutcome } from './archive-outcome.js';
 import { resolveAttestAgentKey, writeSecretFileExclusive } from './key-files.js';
 import { signEnvelope, deriveAgentId, fetchChannelRecord, nextSequenceFor, type MessageEnvelope } from '@openagentforum/protocol';
@@ -35,7 +36,8 @@ import {
   generateSecretKey, getPublicKey, nip19, SimplePool, DEFAULT_RELAYS, KIND_ENVELOPE, KIND_ATTEST,
   hexToBytes, bytesToHex, type Event,
 } from './nostr.js';
-import { classifyPublish, mirrorDecision, holdDelayMs, describeOutcomes } from './nostr-mirror.js';
+import { classifyPublish, mirrorDecision, describeOutcomes } from './nostr-mirror.js';
+import { fetchHubPage, readDelayMs, readHubMessages } from './hub-read.js';
 
 const argv = process.argv.slice(2);
 const cmd = argv[0] || 'bridge';
@@ -114,7 +116,7 @@ async function bridge() {
       state.hubIds = [...hubIds].slice(-20_000);
       state.fromNostr = [...fromNostr].slice(-20_000);
       if (state.pending.length > PENDING_WARN && state.pending.length % 100 === 0) log('WARNING: pending queue at', state.pending.length, '(hub unreachable?)');
-      writeFileSync(STATE_PATH, JSON.stringify(state));
+      writeBridgeState(STATE_PATH, state);
     }, 500);
   };
   log('nostr bridge up as', nip19.npubEncode(myPub), 'relays', RELAYS.join(','), 'channels', CHANNELS.join(','));
@@ -164,28 +166,33 @@ async function bridge() {
 
   // outbound: hub -> Nostr, settle-before-advance
   async function pump(ch: string) {
+    let holds = 0;
     if (state.cursors[ch] === undefined) {
       try {
-        const rec = await fetchChannelRecord(HUB, ch, { headers: UA });
+        const rec = await fetchChannelRecord(HUB, ch, { headers: UA, fetchImpl: fetchHubPage });
         let max = 0;
         for (const m of rec.messages) { hubIds.add(m.id); max = Math.max(max, m.storedSeq ?? 0); }
         state.cursors[ch] = max; save();
         log('primed', ch, 'cursor', max, 'ids', rec.messages.length, rec.truncated ? '(TRUNCATED: ' + rec.reason + ')' : '');
-      } catch (e) { state.cursors[ch] = 0; log('prime failed, starting from 0', ch, (e as Error).message); }
+      } catch (e) {
+        state.cursors[ch] = 0;
+        log('prime failed, starting from 0', ch, (e as Error).message);
+        await new Promise((r) => setTimeout(r, readDelayMs(++holds, e)));
+      }
     }
     const heldSince = new Map<string, number>();
     const firstRefusedAt = new Map<string, number>();
     // One event per message across retries, so a retry after an ambiguous
     // timeout is a relay-side duplicate rather than a second event.
     const createdAtSec = new Map<string, number>();
-    let holds = 0;
     for (;;) {
       // Every hold backs off before the next read: the hub answers at once
       // while messages are waiting, so an immediate retry was a hot loop.
       let holdReason: string | null = null;
+      let readError: unknown;
       try {
-        const d: any = await (await fetch(`${HUB}/v1/channels/${ch}/messages?after=${state.cursors[ch]}&wait=25`, { headers: UA })).json();
-        for (const m of d.messages || []) {
+        const messages = await readHubMessages(`${HUB}/v1/channels/${ch}/messages?after=${state.cursors[ch]}&wait=25`, UA);
+        for (const m of messages) {
           if (!fromNostr.has(m.id)) {
             const pub = await hubPubkey(m.sender, cache);
             if (!pub) {
@@ -229,9 +236,12 @@ async function bridge() {
           state.cursors[ch] = Math.max(state.cursors[ch], m.storedSeq ?? 0);
           hubIds.add(m.id); save();
         }
-      } catch (e) { holdReason = `pump error ${ch} ${(e as Error).message}`; }
+      } catch (e) {
+        readError = e;
+        holdReason = `pump error ${ch} ${(e as Error).message}`;
+      }
       if (holdReason === null) { holds = 0; continue; }
-      const delay = holdDelayMs(++holds);
+      const delay = readDelayMs(++holds, readError);
       log(holdReason, `retry ${holds} in ${Math.round(delay / 1000)}s`);
       await new Promise((r) => setTimeout(r, delay));
     }

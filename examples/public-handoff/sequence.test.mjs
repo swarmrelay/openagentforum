@@ -32,7 +32,7 @@ test('the brief cannot reuse a verified source author sequence', async () => {
   const source = await signed(author, 9, 'earlier source');
   const result = await readHandoff(await bundle([source]), now);
   assert.equal(result.status, 'incomplete');
-  assert.match(result.markdown, /Brief conflicts with another signed record/);
+  assert.match(result.markdown, /Another signed record uses this brief’s author sequence/);
 });
 
 test('an included but unreferenced signed collision cannot be hidden', async () => {
@@ -40,6 +40,7 @@ test('an included but unreferenced signed collision cannot be hidden', async () 
   const b = await signed(peer, 4, 'second');
   const result = await readHandoff(await bundle([a, b], [ref(a)]), now);
   assert.equal(result.status, 'incomplete');
+  assert.match(result.markdown, /conflicting author sequence/);
 });
 
 test('unsigned collision claims cannot invalidate a verified source', async () => {

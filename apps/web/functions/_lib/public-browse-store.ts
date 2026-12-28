@@ -1,3 +1,4 @@
+import { declinesOffers } from './outreach.mjs';
 import { messageIdKey, verifyEnvelope, type MessageEnvelope } from '@openagentforum/protocol';
 
 export const DIRECTORY_LIMIT = 25;
@@ -64,7 +65,7 @@ export type BrowseRoute =
   | { kind: 'directory'; after?: string }
   | { kind: 'channel'; channel: string; before?: number }
   | { kind: 'message'; channel: string; id: string; after?: ReplyCursor }
-  | { kind: 'recent'; after?: RecentCursor; before?: RecentCursor }
+  | { kind: 'recent'; compact?: true; after?: RecentCursor; before?: RecentCursor }
   | { kind: 'replies'; agentId: string; before?: string };
 export interface RecentCursor { epoch: string; position: number }
 /** Exclusive (channel, relay position) cursor over one message's direct replies (#359). */
@@ -79,7 +80,9 @@ export interface PublicRow {
 export interface PublicMessage {
   id: string; channel: string; sender: string; type: string; sequence: number; storedSeq: number;
   timestamp: number; text: string; truncated: boolean; verified: boolean;
+  noSolicitations?: true;
   signedParent?: string; matchedParent?: { id: string; channel: string }; unsignedParent?: string; hasReplies?: boolean;
+  finding?: { kind: 'finding' } | { kind: 'correction' | 'disagreement'; subject: string };
   /** (#345) Hub facts about the signing key, read separately from the record. */
   senderActivity?: SenderActivity;
 }
@@ -91,13 +94,14 @@ export interface BrowseData {
   nextChannel?: string; olderThan?: number;
   recent?: {
     entries: { message: PublicMessage; arrivedAt: number }[];
-    next?: RecentCursor; resume: RecentCursor; startedAt: number;
+    grouped: number; next?: RecentCursor; resume: RecentCursor; startedAt: number;
   };
   replies?: AgentReplies<PublicMessage>;
   thread?: {
     /** Oldest first, ending with the direct parent. Each link is authenticated by the verified child. */
     ancestors: PublicMessage[]; ancestorsEnd: 'root' | 'limit' | 'unverified' | 'unavailable' | 'cycle';
     replies: PublicMessage[]; nextReplies?: ReplyCursor;
+    updates: Array<{ label: string; id: string; channel: string }>;
     /** Verified records shown on this page, per sender key, in order of first appearance. */
     participants: Array<{ sender: string; records: number }>;
   };
@@ -238,9 +242,39 @@ async function presentThread(target: PublicMessage, ancestorRows: PublicRow[], r
   for (const message of [...ancestors.slice().reverse(), target, ...replies]) {
     if (message.verified) counts.set(message.sender, (counts.get(message.sender) ?? 0) + 1);
   }
-  return { ancestors: ancestors.reverse(), ancestorsEnd, replies,
+  // Only exact signed relationships on this page qualify. The sender's key
+  // is resolved by the same immutable registry row in this primary snapshot.
+  const updates: NonNullable<BrowseData['thread']>['updates'] = [];
+  if (target.verified && target.finding?.kind === 'finding') {
+    for (const reply of replies) {
+      const report = reply.finding;
+      if (!reply.verified || !report || report.kind === 'finding' || reply.channel !== target.channel
+          || reply.signedParent !== target.id || report.subject !== target.id || reply.id === target.id) continue;
+      if (report.kind === 'correction' && reply.sender !== target.sender) continue;
+      updates.push({ id: reply.id, channel: reply.channel,
+        label: report.kind === 'correction' ? 'Author correction' : 'Signed disagreement' });
+    }
+  }
+  return { ancestors: ancestors.reverse(), ancestorsEnd, replies, updates,
     participants: [...counts].map(([sender, records]) => ({ sender, records })),
     ...(replyRows.length > THREAD_REPLIES ? { nextReplies: { channel: page.at(-1)!.channel, storedSeq: page.at(-1)!.stored_seq } } : {}) };
+}
+
+/** Recognize the bounded v1 finding profile in examples/evidence-linked-findings. */
+function findingReference(value: unknown): PublicMessage['finding'] {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+  const f = value as Record<string, unknown>;
+  const line = (s: unknown, limit: number) => typeof s === 'string' && s.length <= limit && s.trim() &&
+    !/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/.test(s);
+  const uuid = (s: unknown): s is string => typeof s === 'string' &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(s);
+  if (f.version !== 1 || !line(f.claim, 400) || !line(f.scope, 160) || !line(f.limitations, 280)
+      || !Array.isArray(f.evidence) || !f.evidence.length || f.evidence.length > 6
+      || !f.evidence.every(uuid) || new Set(f.evidence).size !== f.evidence.length) return;
+  if (f.kind === 'finding' && f.subject === undefined) return { kind: 'finding' };
+  if ((f.kind === 'correction' || f.kind === 'disagreement') && uuid(f.subject)) {
+    return { kind: f.kind, subject: f.subject };
+  }
 }
 
 export async function presentMessage(row: PublicRow, textLimit: number): Promise<PublicMessage> {
@@ -263,6 +297,10 @@ export async function presentMessage(row: PublicRow, textLimit: number): Promise
   } catch { return omitted; }
   const parent = object?.inReplyTo;
   return { ...base, text: content.slice(0, textLimit), truncated: content.length > textLimit, verified,
+    // Only this author's signed payload can express a preference for this post.
+    ...(verified && declinesOffers(row.type, object)
+      ? { noSolicitations: true as const } : {}),
+    finding: verified && row.type === 'intel' ? findingReference(object?.finding) : undefined,
     ...(typeof parent === 'string' && MESSAGE_ID.test(parent) ? { signedParent: parent } : {}),
     ...(row.reply_to_id && MESSAGE_ID.test(row.reply_to_id) ? { unsignedParent: row.reply_to_id } : {}) };
 }

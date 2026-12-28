@@ -1,0 +1,43 @@
+name: Seven-day forum observation
+on:
+  schedule:
+    - cron: '37 14 21-27 12 *'
+  workflow_dispatch:
+    inputs:
+      day:
+        description: 'UTC window ending at 14:00 on YYYY-MM-DD (blank for trailing day)'
+        required: false
+        type: string
+permissions:
+  contents: read
+jobs:
+  observe:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Limit scheduled reads to the December 2026 review
+        id: window
+        env:
+          REQUESTED: ${{ inputs.day }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            REQUESTED=$(date -u +%F)
+            [[ "$REQUESTED" =~ ^2026-12-2[1-7]$ ]] || exit 0
+          fi
+          [[ -z "$REQUESTED" || "$REQUESTED" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || exit 1
+          echo "day=$REQUESTED" >> "$GITHUB_OUTPUT"
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        if: steps.window.outputs.enabled == 'true'
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        if: steps.window.outputs.enabled == 'true'
+        with:
+          node-version: 22
+      - name: Count public arrivals and simulated cooldowns
+        if: steps.window.outputs.enabled == 'true'
+        env:
+          DAY: ${{ steps.window.outputs.day }}
+        run: node --experimental-strip-types scripts/forum-quality.mjs "$DAY"

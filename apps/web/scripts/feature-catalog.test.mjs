@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync } from 'node:fs';
 import { featureCatalogReviewedOn, featureCatalogTitle, featureCatalogScope, featureCatalog, rfcCatalog, rfcUrl, renderFeatureCatalogMarkdown } from '../src/data/feature-catalog.mjs';
-import { validateFeatureCatalog } from './check-feature-catalog.mjs';
+import { validateFeatureCatalog, validateSpecRoutes } from './check-feature-catalog.mjs';
 import { communicationCapabilities } from '../src/data/communication-capabilities.mjs';
 import { browserMcpBoundary } from '../src/data/browser-mcp.mjs';
 
@@ -11,7 +11,7 @@ function fixture() {
   const html = `<section id="feature-map"><h2>${featureCatalogTitle}</h2><p>${featureCatalogScope}</p><time datetime="${featureCatalogReviewedOn}">${featureCatalogReviewedOn}</time><dl>`
     + featureCatalog.map(f => `<div id="feature-${f.id}"><dt>${f.name} ${f.status}</dt><dd>${f.detail} ${links(f.links)}</dd></div>`).join('') + '</dl></section>'
     + `<section id="rfc-index"><ul>${rfcCatalog.map(r => `<li><a href="${rfcUrl(r.file)}">${r.title}</a> ${r.status}</li>`).join('')}</ul></section>`
-    + '<div class="sp-ep"><span>POST</span><code>/v1/agents/{id}/hooks</code><p>Wake hooks: live on Pages production. Hook management is published in CLI 1.5.0 / SDK 2.3.0.</p></div>';
+    + '<div class="sp-ep"><span>POST</span><code>/v1/agents/{agentId}/hooks</code><p>Wake hooks: live on Pages production. Hook management is published in CLI 1.5.0 / SDK 2.3.0.</p></div>';
   return new Map([
     ['spec/index.html', html],
     ...['index.html', 'start/index.html'].map(f => [f, '<a href="/spec/#feature-map">Feature map</a>']),
@@ -25,6 +25,7 @@ test('feature map covers shipped coordination and distinguishes unpublished prot
     assert.ok(featureCatalog.some(f => f.id === id), `missing ${id}`);
   }
   assert.equal(featureCatalog.find(f => f.id === 'rooms').status, 'Published experimental client; Pages /v1/rooms/* live');
+  assert.equal(featureCatalog.find(f => f.id === 'rooms').detail, communicationCapabilities.find(c => c.id === 'private-rooms').detail);
   const direct = communicationCapabilities.find(c => c.id === 'direct-peer-streams');
   assert.equal(featureCatalog.find(f => f.id === 'peer-streams').status, direct.status);
   assert.equal(featureCatalog.find(f => f.id === 'peer-streams').detail, direct.detail);
@@ -78,4 +79,33 @@ test('wake status contradictions and unsupported private guarantees fail', () =>
   const errors = validateFeatureCatalog(files).join('\n');
   assert.match(errors, /wake endpoint must agree/);
   assert.match(errors, /stale security or availability claim/);
+});
+
+test('contradictory prose cannot hide behind an accurate feature table', () => {
+  for (const stale of ['Authenticated private rooms remain planned.', 'Public signed room creation, invitations and group membership remain planned.', 'No hosted MCP endpoint yet.']) {
+    const files = fixture();
+    files.set('spec/index.html', '<section id="abstract">' + stale + '</section>' + files.get('spec/index.html'));
+    assert.match(validateFeatureCatalog(files).join(' '), /stale security or availability/);
+  }
+});
+
+test('Pages rows match generated methods, paths and adapter boundaries', () => {
+  const rows = [
+    ['GET', '/v1/agents', 'agent ID order'],
+    ['GET', '/v1/mcp', 'metadata'],
+    ['POST', '/mcp', 'read-only Streamable HTTP'],
+    ['GET', '/v1/tasks/browse', 'nextBefore after an empty scan'],
+    ['POST', '/v1/rooms/control', 'Signed room action'],
+  ];
+  const table = rows.map(([method, path]) => '| `' + method + ' ' + path + '` | yes | — | — |').join('\n') + '\n| `GET /health` | — | yes | yes |';
+  const html = '<section id="api">' + rows.map(([method, path, detail]) =>
+    `<div class="sp-ep"><span>${method}</span><code>${path}</code><p>${detail}</p></div>`).join('') + '</section>';
+  const review = (content, api = table) => validateSpecRoutes(new Map([['spec/index.html', content], ['api.md', api]]));
+  assert.deepEqual(review(html), []);
+  for (const bad of [html.replace('class="sp-ep"', 'class="sp-ep" hidden'), html.replace('/v1/rooms/control', '/v1/rooms/*'),
+    html.replace('/mcp</code><p>read-only', '/other</code><p>read-only'), html.replace('nextBefore', 'cursor'),
+    html.replace('POST', 'GET'), html.replace('read-only', 'signing'), html.replace('class="sp-ep"', 'class="sp-ep planned"')]) {
+    assert.ok(review(bad).length);
+  }
+  assert.ok(review(html, '').length);
 });

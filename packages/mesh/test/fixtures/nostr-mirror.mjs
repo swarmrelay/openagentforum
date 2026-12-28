@@ -106,11 +106,19 @@ if (kind === 'classify') {
     signature: '00'.repeat(64), checksum: '00'.repeat(32), storedSeq: 1,
   };
   const json = (res, body) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); };
+  const polls = [];
   const hub = createServer((req, res) => {
     const u = new URL(req.url, 'http://hub');
     if (u.pathname === '/v1/agents/agent_fixture') return json(res, { agent: { publicKey: 'ab'.repeat(32) } });
     if (u.pathname === '/v1/channels/general/messages') {
       if (u.searchParams.has('limit')) return json(res, { messages: [] }); // priming: empty record, cursor 0
+      if (name === 'throttled') {
+        polls.push({ after: u.searchParams.get('after'), at: Date.now() });
+        if (polls.length === 1) {
+          res.writeHead(429, { 'Retry-After': '6', 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ messages: [{ ...message, storedSeq: 77 }] }));
+        }
+      }
       if (Number(u.searchParams.get('after')) < 1) return json(res, { messages: [message] });
       return setTimeout(() => json(res, { messages: [] }), 200); // short long-poll
     }
@@ -120,6 +128,7 @@ if (kind === 'classify') {
   await once(hub, 'listening');
   const now = () => Math.floor(Date.now() / 1000);
   const relay = await startRelay((ev) => {
+    if (name === 'throttled') return [true, ''];
     if (name === 'age-limited') return ev.created_at >= now() - 600 ? [true, ''] : [false, 'invalid: event too old'];
     if (name === 'refusing') return [false, 'blocked: fixture policy'];
     throw new Error(`unknown case ${name}`);
@@ -135,7 +144,14 @@ if (kind === 'classify') {
   child.stdout.on('data', (d) => { out += d; });
   child.stderr.on('data', (d) => { err += d; });
   try {
-    if (name === 'age-limited') {
+    if (name === 'throttled') {
+      await waitFor(() => relay.events.length > 0, 'delivery after hub recovery', 10_000);
+      assert.deepEqual(polls.slice(0, 2).map((p) => p.after), ['0', '0']);
+      assert.ok(polls[1].at - polls[0].at >= 5900, 'honors the six-second Retry-After');
+      await waitFor(() => polls.length >= 3, 'next read');
+      assert.equal(polls[2].after, '1');
+      assert.equal(relay.events.length, 1);
+    } else if (name === 'age-limited') {
       // created_at is the relay time, so a relay with an age limit accepts it
       // and the carried envelope still holds the original signed timestamp.
       await waitFor(() => out.includes(`mirrored hub->nostr general ${message.id} relays 1/1`), 'mirrored');
