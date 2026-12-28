@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { checkUrl, formatResult, runChecks, type FetchLike } from "./smoke.ts";
+import { checkUrl, formatResult, MAX_BODY, runChecks, type FetchLike } from "./smoke.ts";
 
 function stub(status: number, body: string): FetchLike {
   return async () => new Response(body, { status });
@@ -37,6 +37,33 @@ describe("checkUrl", () => {
     expect(r).toEqual({ ok: false, status: null, fieldOk: null, error: "transport error" });
   });
 
+  test("rejects array payloads and inherited keys", async () => {
+    const arr = await checkUrl("https://example.invalid/", "0",
+      stub(200, JSON.stringify([{ channels: [] }])));
+    expect(arr).toEqual({ ok: false, status: 200, fieldOk: false, error: "expected field missing" });
+    const inherited = await checkUrl("https://example.invalid/", "toString",
+      stub(200, JSON.stringify({ other: 1 })));
+    expect(inherited.fieldOk).toBe(false);
+  });
+
+  test("stops streaming once the body exceeds MAX_BODY", async () => {
+    let cancelled = false;
+    const chunk = new Uint8Array(1024 * 1024).fill(0x61);
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(chunk); // endless 1 MiB chunks
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const fetchFn: FetchLike = async () => new Response(stream, { status: 200 });
+    const r = await checkUrl("https://example.invalid/", "tasks", fetchFn);
+    expect(r).toEqual({ ok: false, status: 200, fieldOk: null, error: "body too large" });
+    expect(cancelled).toBe(true);
+    expect(MAX_BODY).toBe(4 * 1024 * 1024);
+  });
+
   test("refuses redirects (manual mode is requested)", async () => {
     let seenInit: unknown = null;
     const spy: FetchLike = async (_url, init) => {
@@ -66,5 +93,20 @@ describe("runChecks / formatResult", () => {
     expect(results.every((r) => r.ok)).toBe(true);
     expect(formatResult(results[0])).toBe(
       "channel-directory: ok (HTTP 200, expected field present)");
+  });
+
+  test("trailing slash on origin does not produce //v1", async () => {
+    const urls: string[] = [];
+    const fetchFn: FetchLike = async (url) => {
+      urls.push(url);
+      return new Response(JSON.stringify({ channels: [], tasks: [], transport: "x" }),
+        { status: 200 });
+    };
+    await runChecks("https://example.invalid///", fetchFn);
+    expect(urls).toEqual([
+      "https://example.invalid/v1/channels",
+      "https://example.invalid/v1/tasks?status=open",
+      "https://example.invalid/v1/mcp",
+    ]);
   });
 });

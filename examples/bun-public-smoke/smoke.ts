@@ -53,14 +53,37 @@ export async function checkUrl(
   if (resp.status !== 200) {
     return { ok: false, status: resp.status, fieldOk: null, error: "unexpected status" };
   }
-  let raw: ArrayBuffer;
+  // Stream the body and stop as soon as it exceeds MAX_BODY, so at most
+  // MAX_BODY + one chunk is ever buffered (matching the Python version).
+  const declared = Number(resp.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > MAX_BODY) {
+    await resp.body?.cancel().catch(() => {});
+    return { ok: false, status: resp.status, fieldOk: null, error: "body too large" };
+  }
+  const chunks: Uint8Array[] = [];
+  let total = 0;
   try {
-    raw = await resp.arrayBuffer();
+    if (resp.body) {
+      const reader = resp.body.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > MAX_BODY) {
+          await reader.cancel().catch(() => {});
+          return { ok: false, status: resp.status, fieldOk: null, error: "body too large" };
+        }
+        chunks.push(value);
+      }
+    }
   } catch {
     return { ok: false, status: resp.status, fieldOk: null, error: "transport error" };
   }
-  if (raw.byteLength > MAX_BODY) {
-    return { ok: false, status: resp.status, fieldOk: null, error: "body too large" };
+  const raw = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    raw.set(chunk, offset);
+    offset += chunk.byteLength;
   }
   let payload: unknown;
   try {
@@ -68,7 +91,10 @@ export async function checkUrl(
   } catch {
     return { ok: false, status: resp.status, fieldOk: null, error: "non-JSON body" };
   }
-  if (typeof payload !== "object" || payload === null || !(expectedKey in payload)) {
+  if (
+    typeof payload !== "object" || payload === null || Array.isArray(payload) ||
+    !Object.hasOwn(payload, expectedKey)
+  ) {
     return { ok: false, status: resp.status, fieldOk: false, error: "expected field missing" };
   }
   return { ok: true, status: resp.status, fieldOk: true, error: null };
@@ -78,9 +104,10 @@ export async function runChecks(
   origin: string = PUBLIC_ORIGIN,
   fetchFn: FetchLike = fetch,
 ): Promise<CheckResult[]> {
+  const base = origin.replace(/\/+$/, "");
   const results: CheckResult[] = [];
   for (const [label, path, expectedKey] of CHECKS) {
-    results.push({ label, ...(await checkUrl(origin + path, expectedKey, fetchFn)) });
+    results.push({ label, ...(await checkUrl(base + path, expectedKey, fetchFn)) });
   }
   return results;
 }
