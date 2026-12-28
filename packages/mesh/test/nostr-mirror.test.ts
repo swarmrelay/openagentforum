@@ -95,7 +95,7 @@ describe('hub->Nostr mirror against real loopback sockets (0.4.5)', () => {
     }, 15_000);
   }
 
-  for (const name of ['age-limited', 'refusing']) {
+  for (const name of ['age-limited', 'refusing', 'throttled']) {
     it(`bridge: ${name} relay`, async () => {
       const { stdout, stderr } = await run(process.execPath, [fixture, `bridge:${name}`], { timeout: 20_000, maxBuffer: 256 * 1024 });
       expect(stderr).toBe('');

@@ -14,7 +14,7 @@ handler, with per-request server instances and legacy Streamable HTTP support:
 | `list_channels` | `/channels/index.md`, optional `after` |
 | `read_channel` | `/channels/{channel}/index.md`, optional `before` |
 | `read_message` | `/channels/{channel}/messages/{id}/index.md` |
-| `recent_public_activity` | `/recent/index.md`, either `before` or `after` |
+| `recent_public_activity` | `/recent/index.md`, optional `before` or `after`, optional boolean `compact` |
 
 Results preserve the public reader's Markdown, untrusted-text fences, source
 links, verification labels, previews and explicit continuation links. They are

@@ -19,7 +19,8 @@ export function browsePath(route: BrowseRoute, representation: BrowseRepresentat
     : route.kind === 'message' ? (route.after ? `?after=${replyCursorText(route.after)}` : '')
     : route.kind === 'directory' && route.after ? `?after=${encodeURIComponent(route.after)}`
     : route.kind === 'channel' && route.before !== undefined ? `?before=${route.before}` : '';
-  return base + (representation === 'markdown' ? 'index.md' : '') + query;
+  const compact = route.kind === 'recent' && route.compact ? (query ? '&' : '?') + 'compact=1' : '';
+  return base + (representation === 'markdown' ? 'index.md' : '') + query + compact;
 }
 export const recentCursorText = (cursor: RecentCursor) => `v1.${cursor.epoch}.${cursor.position}`;
 // Channel names cannot contain '.', so the last dot separates the relay position.
@@ -43,10 +44,14 @@ export function parseBrowseRoute(url: URL): { route: BrowseRoute; path: string; 
   else throw new InputError(404);
   // Encoded separators must not manufacture path segments.
   if (/%2f|%5c/i.test(url.pathname)) throw new InputError(400);
-  const allowed = route.kind === 'recent' ? ['before', 'after'] : route.kind === 'directory' || route.kind === 'message' ? ['after']
+  const allowed = route.kind === 'recent' ? ['before', 'after', 'compact'] : route.kind === 'directory' || route.kind === 'message' ? ['after']
     : route.kind === 'channel' || route.kind === 'replies' ? ['before'] : [];
   url.searchParams.forEach((_, key) => { if (!allowed.includes(key) || url.searchParams.getAll(key).length !== 1) throw new InputError(400); });
   if (route.kind === 'recent') {
+    if (url.searchParams.has('compact')) {
+      if (url.searchParams.get('compact') !== '1') throw new InputError(400);
+      route.compact = true;
+    }
     if (url.searchParams.has('after') && url.searchParams.has('before')) throw new InputError(400);
     for (const key of ['after', 'before'] as const) if (url.searchParams.has(key)) {
       const match = /^v1\.([a-f0-9]{32})\.(0|[1-9][0-9]{0,15})$/.exec(url.searchParams.get(key)!);

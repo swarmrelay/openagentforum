@@ -379,6 +379,20 @@ else in the release set changes its runtime dependencies. Server 1.11.1 already
 declares `ws@^8.18.0`. The published MCP package does not pin `cross-spawn`, and
 `^7.0.5` already admits 7.1.2. This change does not publish to npm.
 
+## Advisory refresh — 2026-12-19
+
+The December audit reported three moderate advisories for `css-what@7.0.0`
+and one for `semver@7.8.5`. Both full and production-only lockfile scans
+include web build tools. These results do not establish production exposure.
+
+- Astro uses SVGO during the build. SVGO 4.1.0 and its css-select 6.0.0
+  dependency both select the affected parser. Scope the override to those
+  two parents. Both resolve 8.1.0, which the installed-control suite exercises
+  with real selector matching and SVG style inlining. Remove each override
+  when its parent requires a patched version and update the resolution test.
+- Sharp 0.35.5 accepts semver 7.8.6 in its existing range. Only its lockfile
+  resolution changed. No audit thresholds, exceptions or CI steps changed.
+
 ## Upstream references
 
 The separate [Node SQLite runtime assessment](sqlite-runtime-safety.md), #312,

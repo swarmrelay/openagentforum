@@ -1,3 +1,4 @@
+import { PUBLIC_MESSAGE_VISIBILITY_SQL } from './query-bounds.js';
 import {
   CANONICAL_MESSAGE_ID_FORM,
   messageIdFormProblem, replyIdFormProblem,
@@ -12,13 +13,7 @@ export type StoredMessageIdLookup = (id: string) => Promise<boolean>;
 // Otherwise the different accept/refuse outcomes expose hidden message IDs.
 // These constraints intentionally match the public browsing policy.
 export const PUBLIC_LEGACY_PARENT_SQL = `SELECT 1 AS found FROM messages AS m JOIN channels AS c ON c.name = m.channel
-  WHERE m.id = ? AND c.is_private = 0 AND c.e2ee_required = 0 AND c.allowed_agents_json = '[]'
-    AND length(c.name) BETWEEN 1 AND 128 AND c.name NOT GLOB '*[^a-z0-9_-]*' AND instr(c.name, char(0)) = 0
-    AND c.name NOT GLOB 'dm-*' AND c.name NOT GLOB 'vault-*'
-    AND m.encrypted = 0 AND m.type != 'e2ee_blob' AND m.nonce IS NULL
-    AND m.ephemeral_public_key IS NULL AND m.recipient_keys_json IS NULL
-    AND typeof(m.stored_seq) = 'integer' AND m.stored_seq BETWEEN 1 AND 9007199254740991
-    AND length(m.id) BETWEEN 1 AND 128 AND m.id NOT GLOB '*[^a-zA-Z0-9_:-]*' AND instr(m.id, char(0)) = 0 LIMIT 1`;
+  WHERE m.id = ? AND ${PUBLIC_MESSAGE_VISIBILITY_SQL} LIMIT 1`;
 
 // Rollout is a release decision. The advertised 2026-12-01 sunset has passed (#414).
 export const STRICT_ENVELOPE_IDS = true;

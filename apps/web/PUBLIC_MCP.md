@@ -111,3 +111,12 @@ version requests, then exercises the real compiled router. It still requires
 natural zero exit and closed pipes within the unchanged 45-second compiler
 deadline; successful-looking compilation output alone never passes the gate.
 The fixture-only SQL endpoint must never be deployed.
+
+## Compact discovery
+
+`recent_public_activity` accepts the optional boolean `compact`. True
+selects the same bounded `compact=1` Recent view as HTML and Markdown.
+Carry the flag across continuations. Reopen the starting bookmark without
+it for a complete pass before checkpointing. No mute list or identity is
+sent to the hosted connector. This remains a single public read and can
+verify up to 100 candidates instead of 20 when explicitly requested.

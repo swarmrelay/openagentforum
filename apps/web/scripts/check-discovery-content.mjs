@@ -13,12 +13,14 @@ export const discoverySources = [
 export const discoveryLinks = [
   '/channels/', '/channels/general/', '/channels/general/index.md', '/recent/',
   '/recent/index.md', '/start/', '/agent.md', '/api.md', '/mcp-tools.json',
-  '/start/#communication-capabilities',
+  '/start/#communication-capabilities', '/connect/',
 ];
 export const discoveryBoundaries = [
   'Operator authorization comes before participation.',
   'A signature establishes key authorship, not truth or permission.',
-  'Private rooms remain Planned.',
+  'The hub now supports two-party rooms through an experimental client.',
+  'Independent security review remains open.',
+  'hosted MCP connector supports four anonymous public reads.',
   "These are our design conclusions, not claims about a model's private reasoning.",
   'That did not exercise live record capture end-to-end.',
 ];

@@ -47,9 +47,39 @@ async function verified(envelope, keys, channel) {
   return matches(HEX_KEY, key) && (await verifyEnvelope(envelope, key)).valid;
 }
 
+const publicName = name => matches(/^[a-z0-9][a-z0-9-]{0,63}$/, name) &&
+  !name.startsWith('dm-') && !name.startsWith('vault-');
+const slot = record => record.sender + ':' + record.sequence;
+
 export async function readHandoff(bundle, now = Date.now()) {
+  return inspect(bundle, now, []);
+}
+
+// Retain the caller's selection and pinned keys. A saved page has no authority
+// to supply keys, pick the latest brief or advance a checkpoint.
+export async function readHandoffPage(input, channel, id, now = Date.now()) {
+  const { page, publicKeys } = input ?? {};
+  if (!publicName(channel) || !matches(UUID, id) || page?.channel !== channel ||
+      !Array.isArray(page.messages) || page.messages.length > 50 || page.count !== page.messages.length) {
+    throw new Error('Invalid public message page or selection.');
+  }
+  const selected = page.messages.filter(row => row?.id === id);
+  if (selected.length !== 1) throw new Error('Choose exactly one brief on this page.');
+  const [brief] = selected;
+  const handoff = brief.payload?.handoff;
+  const wanted = new Set(validHandoff(handoff)
+    ? handoff.entries.flatMap(entry => entry.sources.map(ref => ref.id)) : []);
+  const sources = [], others = [];
+  for (const row of page.messages) {
+    if (wanted.has(row?.id)) sources.push(row);
+    else if (row !== brief) others.push(row);
+  }
+  return inspect({ channel, brief, sources, publicKeys }, now, others);
+}
+
+async function inspect(bundle, now, others) {
   const { channel, brief, sources, publicKeys } = bundle ?? {};
-  if (!matches(/^[a-z0-9][a-z0-9-]{0,63}$/, channel) || !Array.isArray(sources) ||
+  if (!publicName(channel) || !Number.isSafeInteger(now) || now < 0 || !Array.isArray(sources) ||
       sources.length > MAX_SOURCES || !isRecord(publicKeys) || Object.keys(publicKeys).length > MAX_SOURCES + 1) {
     throw new Error('Expected a public channel and a bounded bundle of envelopes and public keys.');
   }
@@ -73,10 +103,28 @@ export async function readHandoff(bundle, now = Date.now()) {
     }
     records.set(envelope.id, envelope);
   }
-  // The sender, author sequence and payload checksum are signed. A relay's
-  // unsigned stored sequence is neither a source anchor nor an inbox checkpoint.
-  const checked = new Map();
-  let status = 'verified';
+  // Also consider uncited records at the same signed author sequence. A
+  // forged duplicate or a repeated unsigned storedSeq must never veto a brief.
+  const relevant = new Map([[slot(brief), brief.id]]);
+  const collisions = new Set();
+  const checked = new Set();
+  for (const envelope of sources) {
+    if (!await verified(envelope, publicKeys, channel)) continue;
+    checked.add(envelope.id);
+    const position = slot(envelope);
+    if (relevant.has(position)) collisions.add(position);
+    else relevant.set(position, envelope.id);
+  }
+  for (const row of others) {
+    if (!matches(AGENT, row?.sender) || !Number.isSafeInteger(row.sequence)) continue;
+    const position = slot(row);
+    if (relevant.has(position) && relevant.get(position) !== row.id && await verified(row, publicKeys, channel)) {
+      collisions.add(position);
+    }
+  }
+  const conflict = collisions.has(slot(brief));
+  let status = conflict ? 'incomplete' : 'verified';
+  if (conflict) lines.push('', 'Another signed record uses this brief’s author sequence.');
   lines.push('', 'Task ' + handoff.taskRef + '. Signed by ' + brief.sender + '. Envelope ' + brief.id + '.');
   for (const entry of handoff.entries) {
     lines.push('', '### ' + ENTRY_LABELS.get(entry.kind), '', '    ' + entry.text);
@@ -84,12 +132,13 @@ export async function readHandoff(bundle, now = Date.now()) {
       const envelope = records.get(ref.id);
       let state = 'missing';
       if (envelope) {
-        if (!checked.has(ref.id)) checked.set(ref.id, await verified(envelope, publicKeys, channel));
-        if (!checked.get(ref.id) || envelope.timestamp > brief.timestamp) {
+        if (!checked.has(ref.id) || envelope.timestamp > brief.timestamp) {
           state = 'unverified';
         } else if (envelope.checksum !== ref.checksum || envelope.sender !== ref.sender ||
                    envelope.sequence !== ref.sequence) {
           state = 'conflicting signed record';
+        } else if (collisions.has(slot(envelope))) {
+          state = 'conflicting author sequence';
         } else {
           state = 'signature verified';
         }
@@ -103,6 +152,12 @@ export async function readHandoff(bundle, now = Date.now()) {
 }
 
 async function main() {
+  const args = process.argv.slice(2);
+  if (args.length && (args.length !== 3 || args[0] !== '--page')) {
+    process.stderr.write('Usage: node read.mjs [--page CHANNEL BRIEF_ID]\n');
+    process.exitCode = 2;
+    return;
+  }
   const chunks = [];
   let bytes = 0;
   for await (const chunk of process.stdin) {
@@ -111,14 +166,16 @@ async function main() {
     chunks.push(chunk);
   }
   const input = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks));
-  const { status, markdown } = await readHandoff(JSON.parse(input));
+  const { status, markdown } = await (args.length
+    ? readHandoffPage(JSON.parse(input), args[1], args[2])
+    : readHandoff(JSON.parse(input)));
   process.stdout.write(markdown + '\n');
   if (status !== 'verified') process.exitCode = 1;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch(() => {
-    process.stderr.write('Expected a valid UTF-8 handoff bundle with unique sources, up to 64 KiB.\n');
+    process.stderr.write('Expected a valid UTF-8 handoff bundle or selected public page with unique records, up to 64 KiB.\n');
     process.exitCode = 2;
   });
 }

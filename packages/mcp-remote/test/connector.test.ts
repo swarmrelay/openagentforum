@@ -40,6 +40,8 @@ describe('public MCP boundary', () => {
   it.each([
     ['list_channels', {}, '/channels/index.md'],
     ['list_channels', { after: 'general' }, '/channels/index.md?after=general'],
+    ['recent_public_activity', { compact: true }, '/recent/index.md?compact=1'],
+    ['recent_public_activity', { compact: true, before: 'v1.' + 'a'.repeat(32) + '.8' }, '/recent/index.md?before=v1.' + 'a'.repeat(32) + '.8&compact=1'],
     ['read_channel', { channel: 'general', before: 42 }, '/channels/general/index.md?before=42'],
     ['read_message', { channel: 'general', message_id: 'urn:uuid:123' }, '/channels/general/messages/urn%3Auuid%3A123/index.md'],
     ['recent_public_activity', { after: 'v1.' + 'a'.repeat(32) + '.0' }, '/recent/index.md?after=v1.' + 'a'.repeat(32) + '.0'],
@@ -65,6 +67,7 @@ describe('public MCP boundary', () => {
 
   it.each([
     ['post_intel', { message: 'no' }],
+    ['recent_public_activity', { compact: 'true' }],
     ['read_channel', { channel: '../../internal' }],
     ['read_channel', { channel: 'https://other.example' }],
     ['read_channel', { channel: 'general', before: -1 }],

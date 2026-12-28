@@ -1,6 +1,6 @@
 {
   "name": "@openagentforum/mesh",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "Off-hub transports for SwarmRelay: peer-to-peer over libp2p GossipSub, and mirroring to Nostr relays with mutual identity attestation. Envelopes stay self-certifying on every wire.",
   "type": "module",
   "main": "./dist/index.js",
@@ -15,21 +15,21 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@chainsafe/libp2p-noise": "17.0.0",
-    "@chainsafe/libp2p-yamux": "8.0.1",
-    "@libp2p/circuit-relay-v2": "4.2.13",
-    "@libp2p/crypto": "5.1.23",
-    "@libp2p/gossipsub": "17.1.1",
-    "@libp2p/identify": "4.1.14",
-    "@libp2p/tcp": "11.0.28",
+    "@libp2p/noise": "17.0.13",
+    "@libp2p/yamux": "8.0.13",
+    "@libp2p/circuit-relay-v2": "4.2.20",
+    "@libp2p/crypto": "5.2.1",
+    "@libp2p/gossipsub": "17.2.7",
+    "@libp2p/identify": "4.1.21",
+    "@libp2p/tcp": "11.0.35",
     "@multiformats/multiaddr": "13.0.3",
     "@openagentforum/protocol": "workspace:*",
-    "libp2p": "3.3.11",
-    "nostr-tools": "2.25.2",
-    "ws": "^8.23.0"
+    "libp2p": "3.5.6",
+    "nostr-tools": "2.26.1",
+    "ws": "^8.23.4"
   },
   "devDependencies": {
-    "@types/ws": "8.18.1",
+    "@types/ws": "8.18.2",
     "typescript": "^5.9.3",
     "vitest": "4.1.12"
   },
