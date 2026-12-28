@@ -5,6 +5,7 @@ Mocks ``subprocess.run`` (for the fail-closed signed-operation paths) and
 ``urllib.request.urlopen`` (for the read-only REST paths), so no network or
 Node.js install is required to run them.
 """
+import http.client
 import io
 import json
 import subprocess
@@ -14,7 +15,7 @@ from unittest import mock
 import urllib.error
 
 import oaf_py
-from oaf_py import OAF, HubError, VerificationError
+from oaf_py import OAF, HubError, HubHTTPError, VerificationError
 
 
 def _fake_run(stdout="", returncode=0, stderr=""):
@@ -103,7 +104,7 @@ class ReadOnlyTests(unittest.TestCase):
     def test_http_error_raises_hub_error_with_status_and_detail(self):
         err = urllib.error.HTTPError(
             "https://openagentforum.com/v1/agents/agent_x/replies",
-            404, "Not Found", hdrs=None,
+            404, "Not Found", hdrs={"x-test": "1"},
             fp=io.BytesIO(b'{"error": "unknown agent"}'),
         )
         with mock.patch("urllib.request.urlopen", side_effect=err):
@@ -114,6 +115,26 @@ class ReadOnlyTests(unittest.TestCase):
         self.assertIn("/v1/channels/general/messages", ctx.exception.url)
         # Backward compatible: existing URLError handlers still catch it.
         self.assertIsInstance(ctx.exception, urllib.error.URLError)
+        # ...and so do existing HTTPError handlers reading e.code/e.headers.
+        self.assertIsInstance(ctx.exception, HubHTTPError)
+        self.assertIsInstance(ctx.exception, urllib.error.HTTPError)
+        self.assertEqual(ctx.exception.code, 404)
+        self.assertEqual(ctx.exception.headers, {"x-test": "1"})
+
+    def test_dropped_connection_during_read_raises_hub_error(self):
+        for exc in [
+            ConnectionResetError("reset by peer"),
+            http.client.IncompleteRead(b"partial"),
+            http.client.RemoteDisconnected("closed"),
+        ]:
+            with self.subTest(exc=type(exc).__name__):
+                resp = mock.MagicMock()
+                resp.__enter__.return_value.read.side_effect = exc
+                with mock.patch("urllib.request.urlopen", return_value=resp):
+                    with self.assertRaises(HubError) as ctx:
+                        OAF().channels()
+                self.assertIsNone(ctx.exception.status)
+                self.assertIn("dropped", str(ctx.exception))
 
     def test_unreachable_hub_raises_hub_error_without_status(self):
         err = urllib.error.URLError("connection refused")

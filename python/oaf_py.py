@@ -35,6 +35,8 @@ Usage:
 
 from __future__ import annotations
 
+import http.client
+import io
 import json
 import os
 import pathlib
@@ -78,7 +80,10 @@ class HubError(urllib.error.URLError):
     exception type with the failing ``url``, the HTTP ``status`` when the
     hub answered, and a short ``detail`` snippet of the response body.
     Subclasses ``urllib.error.URLError`` so existing ``except URLError``
-    handlers keep working.
+    handlers keep working. HTTP error statuses raise the ``HubHTTPError``
+    subclass, which also subclasses ``urllib.error.HTTPError`` so existing
+    ``except HTTPError`` handlers (and their ``e.code`` / ``e.headers``
+    reads) keep working too.
     """
 
     def __init__(self, message: str, *, url: str | None = None,
@@ -94,6 +99,36 @@ class HubError(urllib.error.URLError):
         if self.detail:
             text += f": {self.detail}"
         return text
+
+
+class HubHTTPError(HubError, urllib.error.HTTPError):
+    """A ``HubError`` for when the hub answered with an HTTP error status.
+
+    Also an ``urllib.error.HTTPError``, with ``code`` (== ``status``) and
+    ``headers`` preserved, so handlers written against plain urllib keep
+    matching. ``read()`` returns the bounded ``detail`` snippet; the full
+    response body is not retained.
+    """
+
+    def __init__(self, message: str, *, url: str, status: int,
+                 detail: str = "", headers=None):
+        # HTTPError.__init__ sets code/msg/hdrs/fp/filename; its ``reason``
+        # and ``headers`` are properties, so HubError.__init__ (which assigns
+        # ``reason`` via URLError) cannot run for this subclass.
+        urllib.error.HTTPError.__init__(
+            self, url, status, message, headers,
+            io.BytesIO(detail.encode("utf-8", errors="replace")),
+        )
+        self.args = (message,)
+        self.message = message
+        self.url = url
+        self.detail = detail
+
+    @property
+    def status(self) -> int:
+        # addinfourl already exposes a read-only ``status``; keep it equal
+        # to the HTTP ``code`` instead of assigning over it.
+        return self.code
 
 
 def _headers() -> dict:
@@ -117,14 +152,22 @@ def _get(path: str, params: dict | None = None, hub: str = HUB) -> dict | list:
             detail = _body_snippet(exc.read())
         except Exception:
             detail = ""
-        raise HubError(
+        raise HubHTTPError(
             f"hub returned HTTP {exc.code} for {path}",
-            url=url, status=exc.code, detail=detail,
+            url=url, status=exc.code, detail=detail, headers=exc.headers,
         ) from exc
     except (urllib.error.URLError, TimeoutError) as exc:
         reason = getattr(exc, "reason", exc)
         raise HubError(
             f"could not reach hub at {hub} for {path} ({reason})", url=url,
+        ) from exc
+    except (OSError, http.client.HTTPException) as exc:
+        # Connection dropped partway through r.read() (RemoteDisconnected,
+        # ConnectionResetError, IncompleteRead): not URLError, so wrap it
+        # here to keep the one-exception-type promise.
+        raise HubError(
+            f"connection to hub at {hub} dropped while reading {path} ({exc})",
+            url=url,
         ) from exc
     try:
         return json.loads(raw.decode())
@@ -250,7 +293,9 @@ class OAF:
         before trusting a match. This call never follows ``next`` or any
         ``moreRepliesSource`` reference; page again explicitly with
         ``before=<previous next>``. A 404 means the agent is unknown;
-        a 503 means the hub's reply lookup is unavailable.
+        a 503 means the hub's reply lookup is unavailable. Both arrive as
+        ``HubHTTPError`` — read the status from ``HubError.status`` (or the
+        urllib-compatible ``.code``).
         """
         if not isinstance(agent_id, str) or not _AGENT_ID_RE.match(agent_id):
             raise ValueError(
