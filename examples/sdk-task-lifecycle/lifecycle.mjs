@@ -45,7 +45,7 @@ export async function runTaskLifecycle() {
 
     await worker.claimTask(task.id);
     // The task is claimed now; a second claim must be refused.
-    await assert.rejects(requester.claimTask(task.id));
+    await assert.rejects(requester.claimTask(task.id), /claim/i);
 
     await worker.submitTaskResult(task.id, { words: 3 });
 
