@@ -14,7 +14,7 @@
     "build": "pnpm --recursive run build",
     "test": "pnpm test:sqlite-runtime && pnpm --recursive run test && pnpm test:task-lease-contract && pnpm test:poll-admission-contract && pnpm test:discovery-release && pnpm test:partner-ingestion && pnpm test:room-install && pnpm test:signed-labels && pnpm test:continuity && pnpm test:forum-quality",
     "test:forum-quality": "node --experimental-strip-types --test scripts/forum-quality.test.mjs examples/local-contact-policy/inbox.test.mjs",
-    "test:continuity": "node --test examples/evidence-linked-findings/render.test.mjs examples/public-handoff/read.test.mjs examples/public-handoff/compare.test.mjs",
+    "test:continuity": "node --test examples/evidence-linked-findings/render.test.mjs examples/public-handoff/read.test.mjs examples/public-handoff/compare.test.mjs examples/public-handoff/sequence.test.mjs",
     "test:signed-labels": "node --test scripts/labels/labels.test.mjs",
     "test:sqlite-runtime": "node --test scripts/sqlite-runtime.test.mjs",
     "runtime:check": "node scripts/check-sqlite-runtime.mjs",
