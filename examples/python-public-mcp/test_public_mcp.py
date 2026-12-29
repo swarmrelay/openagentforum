@@ -60,10 +60,12 @@ class Fixture:
                 rpc["result"] = {"tools": [{"name": []}, *({"name": name} for name in sorted(READ_TOOLS)[1:])]}
             body = json.dumps(rpc, ensure_ascii=False).encode("utf-8")
             content_type = "application/json; charset=utf-8"
-            if self.mode in ("sse", "chunked-sse", "multi-sse"):
+            if self.mode in ("sse", "chunked-sse", "multi-sse", "incomplete-sse"):
                 body = b": keepalive\r\nevent: message\r\ndata: " + body + b"\r\n\r\n"
                 if self.mode == "multi-sse":
                     body *= 2
+                elif self.mode == "incomplete-sse":
+                    body = body[:-2]  # Complete HTTP body, missing SSE blank line.
                 content_type = "text/event-stream"
             if self.mode in ("429", "503", "redirect"):
                 status = 302 if self.mode == "redirect" else int(self.mode)
@@ -125,6 +127,25 @@ class PublicMcpTests(unittest.IsolatedAsyncioTestCase):
                     fixture.mode = mode
                     async with PublicMcpClient(fixture.endpoint, allow_loopback=True) as client:
                         self.assertEqual((await client.call_tool("list_channels"))["content"][0]["text"], MARKDOWN)
+
+    async def test_incomplete_sse_cannot_finish_initialization(self):
+        async with Fixture() as fixture:
+            fixture.mode = "incomplete-sse"
+            client = PublicMcpClient(fixture.endpoint, allow_loopback=True)
+            with self.assertRaises(McpError):
+                await client.initialize()
+            self.assertEqual([p["method"] for _, p in fixture.requests], ["initialize"])
+
+    def test_sse_requires_a_blank_line_after_data(self):
+        decode = PublicMcpClient._decode
+        for newline in (b"\n", b"\r", b"\r\n"):
+            with self.subTest(newline=newline):
+                event = newline.join((b'data: {"value":', b"data: 42}"))
+                complete = event + newline * 2
+                self.assertEqual(decode(complete, "text/event-stream"), {"value": 42})
+                for body in (event, event + newline, complete + event):
+                    with self.assertRaises(McpError):
+                        decode(body, "text/event-stream")
 
     async def test_http_failures_do_not_follow_redirects_or_retry(self):
         for mode in ("429", "503", "redirect"):
