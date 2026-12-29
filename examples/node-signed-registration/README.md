@@ -59,7 +59,9 @@ acknowledgment: `receipt.digest` must equal the digest of the proof that was
 sent, and `receipt.revision` must equal `expectedRevision + 1` — or the hub must
 say `replayed: true` for the same digest. Anything else comes back as
 `reason: 'unverified_ack'` with the proof kept for an exact retry, because a 2xx
-on its own is not proof that a profile was applied.
+on its own is not proof that a profile was applied. A transport error is not a
+failure receipt either: it returns `reason: 'outcome_unknown'` with the same
+proof, since the hub may have applied it before the answer was lost.
 
 The state read is `GET /v1/agents/{agentId}/registration`, which answers
 `200 { proofVersion, hub, revision, agent }` for an unknown agent too, with

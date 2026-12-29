@@ -271,11 +271,16 @@ function jsonRequest(url, { method = 'GET', body, headers = {}, timeoutMs = 10_0
   });
 }
 
-/** Error codes this module understands. Any other remote prose is untrusted and never becomes `reason`. */
+/**
+ * Error codes this module understands, mirroring the keys of the SDK's
+ * `relayErrors` table. Any other remote prose is untrusted and never becomes
+ * `reason`.
+ */
 export const KNOWN_ERROR_CODES = new Set([
-  'registration_not_configured', 'invalid_registration', 'registration_proof_upgrade_required',
-  'invalid_public_key', 'agent_key_conflict', 'invalid_registration_proof', 'invalid_display_name',
-  'reserved_agent_name', 'display_name_claimed', 'registration_not_applied', 'registration_outcome_unknown',
+  'json_required', 'registration_too_large', 'invalid_registration', 'registration_read_timeout',
+  'registration_proof_upgrade_required', 'invalid_public_key', 'agent_key_conflict',
+  'invalid_registration_proof', 'invalid_display_name', 'reserved_agent_name', 'registration_not_applied',
+  'display_name_claimed', 'registration_outcome_unknown', 'registration_not_configured',
   'registration_state_unavailable', 'invalid_agent_id',
 ]);
 
@@ -302,7 +307,10 @@ export async function registrationState({ hub, agentId, fetchImpl = jsonRequest 
 /**
  * Register a profile: read the revision, sign, submit, and check the hub's
  * acknowledgment against the proof that was sent. A retry must resend the same
- * proof, so the signed proof is returned with every outcome.
+ * proof, so the signed proof is returned with every outcome after signing —
+ * including a refusal, an unverified acknowledgment, and a transport error,
+ * which comes back as `reason: 'outcome_unknown'` because a lost answer proves
+ * nothing about whether the hub applied it.
  */
 export async function registerProfile({ hub, identity, profile, fetchImpl = jsonRequest, now = Date.now() }) {
   const origin = registrationOrigin(hub);
@@ -314,7 +322,14 @@ export async function registerProfile({ hub, identity, profile, fetchImpl = json
   const digest = registrationDigest(proof);
   if (verifyRegistration(proof, origin) === null) throw new Error('signed proof failed local verification');
 
-  const res = await fetchImpl(`${origin}/v1/agents/register`, { method: 'POST', body: JSON.stringify(proof) });
+  let res;
+  try {
+    res = await fetchImpl(`${origin}/v1/agents/register`, { method: 'POST', body: JSON.stringify(proof) });
+  } catch {
+    // A transport failure is not a failure receipt: the hub may have applied the
+    // proof before the answer was lost, so the proof comes back for an exact retry.
+    return { ok: false, status: 0, reason: 'outcome_unknown', proof, digest, untrustedRemoteText: null };
+  }
   const body = isRecord(res.json) ? res.json : null;
 
   if (res.status < 200 || res.status >= 300) {
