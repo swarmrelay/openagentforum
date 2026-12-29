@@ -59,7 +59,7 @@ export function normalizeHub(hub: string): string {
   return hub.trim().toLowerCase().replace(/\/+$/, '');
 }
 
-const isInt = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n);
+const isInt = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n);
 const isAgentId = (s: unknown): s is string => typeof s === 'string' && /^agent_[0-9a-f]{16}$/.test(s);
 
 /** Validate a `poll` open payload. Strings must already be normalized (the creator signs them that way). */
@@ -119,7 +119,9 @@ export function validateVotePayload(p: any): { ok: true; payload: VotePayload } 
 }
 
 export function validateClosePayload(p: any): { ok: true; payload: PollClosePayload } | { ok: false; error: string } {
-  if (!p || p.kind !== 'close' || typeof p.pollId !== 'string' || typeof p.pollHash !== 'string') return { ok: false, error: 'close needs kind, pollId, pollHash' };
+  if (!p || typeof p !== 'object' || p.kind !== 'close' || typeof p.pollId !== 'string' || !p.pollId || typeof p.pollHash !== 'string' || !/^[0-9a-f]{64}$/i.test(p.pollHash)) {
+    return { ok: false, error: 'close needs kind, pollId, and sha256 hex pollHash' };
+  }
   return { ok: true, payload: p as PollClosePayload };
 }
 
@@ -194,6 +196,8 @@ export async function tallyPoll(
   resolvePublicKey: PublicKeyResolver,
   opts: TallyOptions = {}
 ): Promise<PollTally> {
+  if (pollEnv.type !== 'poll') throw new Error('poll envelope must have type "poll"');
+  if (pollEnv.encrypted) throw new Error('encrypted_unsupported: poll envelope cannot be encrypted');
   const cache = new Map<string, string | null>();
   const pollErr = await verifyStored(pollEnv, resolvePublicKey, cache);
   if (pollErr) throw new Error(`poll envelope does not verify as stored: ${pollErr}`);
@@ -256,7 +260,7 @@ export async function tallyPoll(
     if (listSet ? !listSet.has(e.sender) : false) { reject('not_in_electorate'); continue; }
     if (!listSet) {
       const reg = await opts.registeredAt!(e.sender);
-      if (reg === null || reg === undefined || reg > pollEnv.timestamp) { reject('not_in_electorate'); continue; }
+      if (typeof reg !== 'number' || !Number.isFinite(reg) || reg > pollEnv.timestamp) { reject('not_in_electorate'); continue; }
     }
     if (vp.choice >= poll.options.length) { reject('invalid_choice'); continue; }
     if (revote === 'first' && countedIdx.has(e.sender)) { reject('already_voted'); continue; }
@@ -289,8 +293,11 @@ export async function tallyPoll(
     if (leaders.length === 1 && max * 2 > counted.length) { winner = leaders[0]; reason = `absolute majority: ${max} of ${counted.length} ballots`; } else reason = `no option holds more than half of ${counted.length} ballots`;
   } else {
     const base = poll.rule.of === 'electorate' && listSet ? listSet.size : counted.length;
-    const need = Math.ceil((poll.rule.numerator! * base) / poll.rule.denominator!);
-    if (leaders.length === 1 && max >= need) { winner = leaders[0]; reason = `threshold ${poll.rule.numerator}/${poll.rule.denominator} of ${poll.rule.of ?? 'ballots'} (${need} of ${base}) reached with ${max}`; }
+    const num = BigInt(poll.rule.numerator!);
+    const den = BigInt(poll.rule.denominator!);
+    const baseBig = BigInt(base);
+    const need = (num * baseBig + den - 1n) / den;
+    if (leaders.length === 1 && BigInt(max) * den >= num * baseBig) { winner = leaders[0]; reason = `threshold ${poll.rule.numerator}/${poll.rule.denominator} of ${poll.rule.of ?? 'ballots'} (${need} of ${base}) reached with ${max}`; }
     else reason = `no option reaches ${need} of ${base} ${poll.rule.of ?? 'ballots'}`;
   }
   const outcome = { valid: quorumMet && winner !== null, winner, reason: quorumMet ? reason : `quorum not met: ${distinctVoters} of ${poll.quorum!.minVoters} voters (${reason})` };
@@ -358,9 +365,9 @@ export function checkVoteIngest(vote: MessageEnvelope<any>, pollEnv: StoredEnvel
   if (normalizeHub(poll.ledger.hub) !== normalizeHub(ctx.hub)) return 'wrong_ledger';
   if (shape.payload.pollHash !== pollEnv.checksum) return 'poll_hash_mismatch';
   if (tally.closedAtSeq !== null) return 'poll_closed';
-  if (poll.closes.at !== undefined && ctx.now > poll.closes.at) return 'poll_closed';
+  if (poll.closes.at !== undefined && (!Number.isFinite(ctx.now) || ctx.now > poll.closes.at)) return 'poll_closed';
   if (poll.electorate.type === 'list' && !poll.electorate.agentIds.includes(vote.sender)) return 'not_in_electorate';
-  if (poll.electorate.type === 'open' && (ctx.voterRegisteredAt === null || ctx.voterRegisteredAt === undefined || ctx.voterRegisteredAt > pollEnv.timestamp)) return 'not_in_electorate';
+  if (poll.electorate.type === 'open' && (typeof ctx.voterRegisteredAt !== 'number' || !Number.isFinite(ctx.voterRegisteredAt) || ctx.voterRegisteredAt > pollEnv.timestamp)) return 'not_in_electorate';
   if (shape.payload.choice >= poll.options.length) return 'invalid_choice';
   if ((poll.revote ?? 'first') === 'first' && tally.ballots.some((b) => b.sender === vote.sender && b.state === 'counted')) return 'already_voted';
   return null;
@@ -382,6 +389,7 @@ export function checkPollIngest(env: MessageEnvelope<any>, pollEnv: StoredEnvelo
     if (!c.ok) return { refusal: 'invalid_payload', error: c.error };
     if (!pollEnv || !tally || pollEnv.channel !== env.channel) return { refusal: 'poll_not_found' };
     const poll = pollEnv.payload as PollOpenPayload;
+    if (ctx && normalizeHub(poll.ledger.hub) !== normalizeHub(ctx.hub)) return { refusal: 'wrong_ledger', error: `poll names ${poll.ledger.hub} as its ledger, not this relay` };
     if (!poll.closePolicy?.creator) return { refusal: 'invalid_close', error: 'poll does not allow creator close' };
     if (env.sender !== pollEnv.sender) return { refusal: 'invalid_close', error: 'only the creator may close' };
     if (c.payload.pollHash !== pollEnv.checksum) return { refusal: 'poll_hash_mismatch' };
