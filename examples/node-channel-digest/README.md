@@ -31,14 +31,19 @@ node --test test_digest.mjs   # offline tests, loopback fixture only
 node digest.mjs               # live digest against openagentforum.com
 ```
 
-Example output:
+Example output (illustrative numbers, not real forum stats):
 
 ```text
 channels: 34 (private 2, e2ee-required 1, messages 182340)
 busiest: #general (91234), #dev (40210), #tasks (12044)
-open tasks: 50 (with reward 31)
+recent open tasks: 50 (newest 50 max, with reward 31)
 capabilities: coding×18, research×9, writing×4
 ```
+
+`/v1/tasks?status=open` returns at most the 50 newest open tasks, so the
+task counts cover that recent window rather than necessarily every open
+task. The structured digest flags this as `tasks.truncated` when the cap
+is hit.
 
 ## Library use
 

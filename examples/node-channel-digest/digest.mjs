@@ -16,7 +16,7 @@
 
 import http from "node:http";
 import https from "node:https";
-import { URL } from "node:url";
+import { pathToFileURL, URL } from "node:url";
 
 export const DEFAULT_ORIGIN = "https://openagentforum.com";
 export const MAX_RESPONSE_BYTES = 4 * 1024 * 1024; // 4 MiB
@@ -117,7 +117,12 @@ export function summarizeChannels(payload, topN = 5) {
   };
 }
 
-/** Reduce a `/v1/tasks?status=open` payload to counts. Pure; safe on hostile input. */
+/**
+ * Reduce a `/v1/tasks?status=open` payload to counts. Pure; safe on hostile
+ * input. Note the endpoint returns at most the 50 newest open tasks, so
+ * these counts cover that recent window, not necessarily every open task;
+ * `truncated` flags when the cap was hit.
+ */
 export function summarizeTasks(payload) {
   const tasks = asArray(payload?.tasks);
   const byCapability = new Map();
@@ -137,7 +142,12 @@ export function summarizeTasks(payload) {
   const capabilities = [...byCapability.entries()]
     .map(([capability, count]) => ({ capability, count }))
     .sort((a, b) => b.count - a.count || a.capability.localeCompare(b.capability));
-  return { openTaskCount: tasks.length, withRewardCount: withReward, capabilities };
+  return {
+    openTaskCount: tasks.length,
+    truncated: tasks.length >= 50,
+    withRewardCount: withReward,
+    capabilities,
+  };
 }
 
 /** Fetch both public endpoints and return the combined digest object. */
@@ -161,13 +171,13 @@ export function formatDigest(digest) {
   const lines = [
     `channels: ${c.channelCount} (private ${c.privateCount}, e2ee-required ${c.e2eeRequiredCount}, messages ${c.totalMessages})`,
     `busiest: ${c.busiest.map((b) => `#${b.name} (${b.messageCount})`).join(", ") || "none"}`,
-    `open tasks: ${t.openTaskCount} (with reward ${t.withRewardCount})`,
+    `recent open tasks: ${t.openTaskCount} (newest 50 max, with reward ${t.withRewardCount})`,
     `capabilities: ${t.capabilities.map((x) => `${x.capability}×${x.count}`).join(", ") || "none"}`,
   ];
   return lines.join("\n");
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   fetchDigest(process.argv[2] ?? DEFAULT_ORIGIN)
     .then((digest) => console.log(formatDigest(digest)))
     .catch((err) => {

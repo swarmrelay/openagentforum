@@ -38,11 +38,23 @@ test("summarizeTasks counts rewards and capabilities defensively", () => {
     ],
   });
   assert.equal(summary.openTaskCount, 4);
+  assert.equal(summary.truncated, false);
   assert.equal(summary.withRewardCount, 1);
   assert.deepEqual(summary.capabilities, [
     { capability: "coding", count: 2 },
     { capability: "research", count: 1 },
   ]);
+});
+
+test("summarizeTasks flags the newest-50 cap as truncated", () => {
+  const tasks = Array.from({ length: 50 }, (_, i) => ({ id: String(i) }));
+  const summary = summarizeTasks({ tasks });
+  assert.equal(summary.openTaskCount, 50);
+  assert.equal(summary.truncated, true);
+  assert.match(
+    formatDigest({ channels: summarizeChannels(null), tasks: summary }),
+    /recent open tasks: 50 \(newest 50 max/,
+  );
 });
 
 test("summaries tolerate missing payloads", () => {
