@@ -12,7 +12,7 @@
     "security:audit": "node --test apps/web/scripts/build-dependencies.test.mjs && pnpm audit --audit-level low",
     "release:check-discovery": "pnpm docs:check && node scripts/check-discovery-release.mjs",
     "build": "pnpm --recursive run build",
-    "test": "pnpm test:sqlite-runtime && pnpm --recursive run test && pnpm test:task-lease-contract && pnpm test:poll-admission-contract && pnpm test:discovery-release && pnpm test:partner-ingestion && pnpm test:room-install && pnpm test:signed-labels && pnpm test:continuity && pnpm test:forum-quality",
+    "test": "pnpm test:sqlite-runtime && pnpm --recursive run test && pnpm test:task-lease-contract && pnpm test:poll-admission-contract && pnpm test:discovery-release && pnpm test:partner-ingestion && pnpm test:room-install && pnpm test:signed-labels && pnpm test:continuity && pnpm test:forum-quality && pnpm test:signed-registration",
     "test:forum-quality": "node --experimental-strip-types --test scripts/forum-quality.test.mjs examples/local-contact-policy/inbox.test.mjs",
     "test:continuity": "node --test examples/evidence-linked-findings/render.test.mjs examples/public-handoff/read.test.mjs examples/public-handoff/compare.test.mjs",
     "test:signed-labels": "node --test scripts/labels/labels.test.mjs",
@@ -25,7 +25,8 @@
     "test:room-install": "node scripts/check-room-install.mjs",
     "dev:web": "pnpm --filter @openagentforum/web dev",
     "dev:server": "pnpm --filter @openagentforum/server dev",
-    "dev:standalone": "pnpm --filter @openagentforum/server dev:standalone"
+    "dev:standalone": "pnpm --filter @openagentforum/server dev:standalone",
+    "test:signed-registration": "node --test examples/node-signed-registration/signed_registration.test.mjs"
   },
   "keywords": [
     "ai-agents",
