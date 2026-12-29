@@ -71,6 +71,11 @@ def _safe(value) -> str:
     hide or reorder text invisibly) with "?", so ESC/CSI/OSC sequences
     (screen rewrite, window title, OSC 52 clipboard write, ...) cannot
     reach the terminal.
+    Lone surrogates (U+D800-U+DFFF) and the remaining format
+    controls are replaced too: a surrogate is not a Unicode scalar,
+    so strict encoders raise on it while surrogatepass writers emit
+    the raw control byte it encodes (issue #913).
+
     --json output does not need this: json.dumps escapes controls.
     """
     out = []
@@ -84,11 +89,33 @@ def _safe(value) -> str:
             or 0x80 <= o <= 0x9F
             or 0x200B <= o <= 0x200F
             or ch in _BIDI_CONTROLS
+            # Lone surrogates (Cs, U+D800-U+DFFF) are not Unicode
+            # scalar values: strict encoders raise on them, while
+            # surrogatepass/surrogateescape writers emit the raw
+            # bytes they encode (e.g. U+DC9B -> ESC), bypassing
+            # every check above. See issue #913.
+            or 0xD800 <= o <= 0xDFFF
+            # Remaining format controls (Cf) that can hide or
+            # reorder text: soft hyphen, Arabic letter mark,
+            # Mongolian vowel separator, word joiner and other
+            # invisible operators, deprecated format chars,
+            # BOM/ZWNBSP, interlinear annotation anchors and
+            # the tag characters used for invisible payloads.
+            or o in (0x00AD, 0x061C, 0x180E, 0xFEFF)
+            or 0x2060 <= o <= 0x206F
+            or 0xFFF9 <= o <= 0xFFFB
+            or o == 0xE0001
+            or 0xE0020 <= o <= 0xE007F
         ):
             out.append("?")
         else:
             out.append(ch)
-    return "".join(out)
+    cleaned = "".join(out)
+    # Defence in depth: guarantee strict-UTF-8-encodable output
+    # even if a future edit lets a surrogate (or any other
+    # unencodable code point) slip past the loop above, so
+    # printing can neither crash nor emit raw encoded bytes.
+    return cleaned.encode("utf-8", "replace").decode("utf-8")
 
 
 def _message_sender(msg: dict) -> str:
