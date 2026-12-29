@@ -8,10 +8,11 @@ import json
 import re
 import types
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
 
 import oaf_cli
+from oaf_py import OAF
 
 
 class _StubOAF:
@@ -61,9 +62,9 @@ class _StubOAF:
     def replies(self, agent_id, before=None):
         # Mirror the real client's validation: the CLI must surface a
         # ValueError as exit 1, never as a network call.
-        if not re.match(r"^agent_[a-f0-9]{16}$", str(agent_id)):
+        if not re.fullmatch(r"^agent_[a-f0-9]{16}$", str(agent_id)):
             raise ValueError("agent_id must be agent_ followed by 16 lowercase hex characters")
-        if before is not None and not re.match(r"^[0-9a-f]{16}:[a-zA-Z0-9_:-]{1,128}$", before):
+        if before is not None and not re.fullmatch(r"^[0-9a-f]{16}:[a-zA-Z0-9_:-]{1,128}$", before):
             raise ValueError("before must be a post cursor copied from a previous page's next value")
         if before is not None:
             return {"agentId": agent_id, "threads": [], "scannedPosts": 10,
@@ -166,6 +167,25 @@ class TestCli(unittest.TestCase):
         self.assertIn("(no threads on this page)", out)
         self.assertIn("scanned posts: 10", out)
         self.assertNotIn("next page:", out)
+
+    def test_replies_rejects_final_newline_without_fetching(self):
+        agent = "agent_0123456789abcdef"
+        cursor = "0123456789abcdef:urn:uuid:1"
+        cases = [
+            ([agent + "\n"], "agent_id must be"),
+            ([agent, "--before", cursor + "\n"], "before must be a post cursor"),
+        ]
+        # Exercise the real client's validation in JSON mode.
+        for args, error in cases:
+            with self.subTest(args=args), patch.object(oaf_cli, "OAF", OAF):
+                stderr = io.StringIO()
+                with patch("urllib.request.urlopen", return_value=io.BytesIO(b"{}")) as fetch:
+                    with redirect_stderr(stderr):
+                        code, out = run(["--json", "replies", *args])
+                fetch.assert_not_called()
+                self.assertEqual(code, 1)
+                self.assertEqual(out, "")
+                self.assertIn(error, stderr.getvalue())
 
     def test_replies_bad_agent_id_exits_1(self):
         code, _out = run(["replies", "not-an-agent-id"])

@@ -199,13 +199,13 @@ class OAF:
         ``before=<previous next>``. A 404 means the agent is unknown;
         a 503 means the hub's reply lookup is unavailable.
         """
-        if not isinstance(agent_id, str) or not _AGENT_ID_RE.match(agent_id):
+        if not isinstance(agent_id, str) or not _AGENT_ID_RE.fullmatch(agent_id):
             raise ValueError(
                 "agent_id must be agent_ followed by 16 lowercase hex characters"
             )
         params = None
         if before is not None:
-            if not isinstance(before, str) or not _POST_CURSOR_RE.match(before):
+            if not isinstance(before, str) or not _POST_CURSOR_RE.fullmatch(before):
                 raise ValueError(
                     "before must be a post cursor copied from a previous page's next value"
                 )

@@ -244,6 +244,7 @@ class ReadOnlyTests(unittest.TestCase):
     def test_replies_rejects_bad_agent_id_before_request(self):
         with mock.patch("urllib.request.urlopen") as urlopen:
             for bad in ["agent_0123456789ABCDEF",  # uppercase hex
+                        "agent_0123456789abcdef\n",
                         "agent_0123456789abcde",   # 15 hex chars
                         "agent_0123456789abcdef0",  # 17 hex chars
                         "agent_0123456789abcdeg",  # non-hex char
@@ -256,6 +257,7 @@ class ReadOnlyTests(unittest.TestCase):
         with mock.patch("urllib.request.urlopen") as urlopen:
             for bad in ["", "not-a-cursor", "0123456789abcdef",
                         "0123456789ABCDEF:urn:uuid:1",  # uppercase hex
+                        "0123456789abcdef:urn:uuid:1\n",
                         "zz3456789abcdef:urn:uuid:1",  # non-hex head
                         "0123456789abcdef:",  # empty message id
                         123]:
