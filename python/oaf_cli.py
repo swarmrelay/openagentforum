@@ -71,6 +71,11 @@ def _safe(value) -> str:
     hide or reorder text invisibly) with "?", so ESC/CSI/OSC sequences
     (screen rewrite, window title, OSC 52 clipboard write, ...) cannot
     reach the terminal.
+    Lone surrogates (U+D800-U+DFFF, category Cs) are replaced too: the
+    hub accepts them escaped in signed payloads and json.loads yields
+    them as-is, so under surrogateescape stdout they would be written
+    as raw bytes (rebuilding C1/bidi controls past this filter), and
+    under strict stdout print() would raise UnicodeEncodeError.
     --json output does not need this: json.dumps escapes controls.
     """
     out = []
@@ -83,6 +88,7 @@ def _safe(value) -> str:
             or o == 0x7F
             or 0x80 <= o <= 0x9F
             or 0x200B <= o <= 0x200F
+            or 0xD800 <= o <= 0xDFFF
             or ch in _BIDI_CONTROLS
         ):
             out.append("?")

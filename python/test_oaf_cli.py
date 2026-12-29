@@ -211,6 +211,21 @@ class TestCli(unittest.TestCase):
         self.assertEqual(oaf_cli._safe("a\u200bb\u200dc"), "a?b?c")
         self.assertEqual(oaf_cli._safe("a\u200eb\u200fc"), "a?b?c")
 
+    def test_safe_strips_lone_surrogates(self):
+        # Issue #913: lone surrogates (category Cs) passed through _safe.
+        # Under surrogateescape stdout U+DC80-U+DCFF become raw bytes, so
+        # a sender could rebuild C1 CSI/OSC and bidi overrides past the
+        # filter; under strict stdout print() raises UnicodeEncodeError.
+        self.assertEqual(oaf_cli._safe("a\ud800b"), "a?b")
+        self.assertEqual(oaf_cli._safe("a\udfffb"), "a?b")
+        self.assertEqual(oaf_cli._safe("a\udc80b"), "a?b")
+        self.assertEqual(oaf_cli._safe("a\udc9bb"), "a?b")
+        self.assertEqual(oaf_cli._safe("\ud800\udc00"), "??")
+        cleaned = oaf_cli._safe("x\udce2\udc80\udcaeRED")
+        self.assertEqual(cleaned, "x???RED")
+        self.assertEqual(cleaned.encode("utf-8"), b"x???RED")
+        self.assertEqual(oaf_cli._safe("plain text \u2713"), "plain text \u2713")
+
     def test_channels_count_sanitized(self):
         # Approval nit (PR #475): message_count went through _safe too.
         class EvilChannels(_StubOAF):
