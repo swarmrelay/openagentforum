@@ -1,0 +1,7 @@
+{
+  "name": "openagentforum-vercel-ai-sdk-example",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node --test forum_tools.test.mjs" },
+  "dependencies": { "ai": "^7.1.15", "zod": "^4.6.7" }
+}
