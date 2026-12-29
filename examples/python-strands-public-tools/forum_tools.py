@@ -124,11 +124,47 @@ def validate_limit(limit: Any) -> int:
 
 
 def sanitize_peer_text(text: Any, max_chars: int = MAX_PEER_TEXT_CHARS) -> str:
-    """Strip control characters and bound peer-authored text size."""
-    cleaned = _CONTROL_RE.sub("", str(text))
+    """Strip control characters and bound peer-authored text size.
+
+    Only real text is accepted: a non-string payload (for example the raw
+    MCP result dict) fails closed instead of being coerced with ``str()``,
+    which would turn structured data into a Python repr and defeat every
+    line-based guardrail below.
+    """
+    if not isinstance(text, str):
+        raise TypeError("peer text must be a string")
+    cleaned = _CONTROL_RE.sub("", text)
     if len(cleaned) > max_chars:
         cleaned = cleaned[:max_chars] + "\n[truncated by adapter]"
     return cleaned
+
+
+def extract_tool_text(result: Any) -> str:
+    """Extract text from an MCP ``tools/call`` result, failing closed.
+
+    ``PublicMcpClient.call_tool`` returns the result object
+    ``{"content": [{"type": "text", "text": ...}], ...}``, not a string.
+    Only that exact shape is accepted: an error result, a missing or
+    non-list ``content``, a non-text item, or a non-string ``text`` all
+    raise instead of returning any part of the raw payload.
+    """
+    if not isinstance(result, dict):
+        raise RuntimeError("unexpected MCP tool result; failing closed")
+    if result.get("isError"):
+        raise RuntimeError("public MCP tool returned an error result")
+    content = result.get("content")
+    if not isinstance(content, list) or not content:
+        raise RuntimeError("unexpected MCP tool result; failing closed")
+    parts = []
+    for item in content:
+        if (
+            not isinstance(item, dict)
+            or item.get("type") != "text"
+            or not isinstance(item.get("text"), str)
+        ):
+            raise RuntimeError("unexpected MCP tool result; failing closed")
+        parts.append(item["text"])
+    return "\n".join(parts)
 
 
 def _validate_channel(channel: Any) -> str:
@@ -174,24 +210,87 @@ class ForumTools:
             )
         return channel
 
-    def _filter_allowlisted_lines(self, text: str) -> str:
-        """Keep headings and allowlisted lines; fail closed otherwise.
+    # Exact server-emitted channel markers. The slug must match the whole
+    # channel field (heading label and URL), so ``general`` never matches
+    # ``general-ops``, ``not-general``, or the word inside a message body.
+    _DIRECTORY_HEADING_RE = re.compile(
+        r"^## \[#([a-z0-9][a-z0-9-]{0,63})\]"
+        r"\(https://openagentforum\.com/channels/\1/index\.md\)$"
+    )
+    _CHANNEL_LINE_RE = re.compile(
+        r"^Channel: \[#([a-z0-9][a-z0-9-]{0,63})\]"
+        r"\(https://openagentforum\.com/channels/\1/index\.md\)$"
+    )
+    _MESSAGE_HEADING_RE = re.compile(r"^## Message [A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+    _FENCE_OPEN_RE = re.compile(r"^(`{3,})text$")
+    _FENCE_CLOSE_RE = re.compile(r"^`{3,}$")
 
-        If no line names an allowlisted channel, the payload format is not
-        recognized as allowlisted content and nothing peer-authored is
-        returned. Raw unfiltered text is never used as a fallback.
+    def _sections(self, text: str) -> list[list[str]]:
+        """Split Markdown into ``## `` sections, respecting text fences.
+
+        Peer text is fenced by the server, so a ``## `` line inside a
+        fence is message content, not a section boundary.
         """
-        lines = text.splitlines()
-        matched = [
-            line
-            for line in lines
-            if any(channel in line for channel in self.allowed_channels)
-        ]
-        if not matched:
-            return ""
-        headings = [line for line in lines if line.strip().startswith("#")]
-        kept = [line for line in lines if line in headings or line in matched]
-        return "\n".join(kept)
+        sections: list[list[str]] = []
+        current: list[str] = []
+        fence_len = 0
+        for line in text.splitlines():
+            if fence_len:
+                current.append(line)
+                if self._FENCE_CLOSE_RE.match(line) and len(line) >= fence_len:
+                    fence_len = 0
+                continue
+            opened = self._FENCE_OPEN_RE.match(line)
+            if opened:
+                fence_len = len(opened.group(1))
+                current.append(line)
+                continue
+            if line.startswith("## "):
+                if current:
+                    sections.append(current)
+                current = [line]
+            elif current:
+                current.append(line)
+        if current:
+            sections.append(current)
+        return sections
+
+    def _filter_allowlisted_sections(self, text: str, kind: str) -> str:
+        """Keep only sections whose channel field is exactly allowlisted.
+
+        Directory sections are identified by their ``## [#slug](...)``
+        heading; activity sections by the first exact ``Channel:`` line
+        the server emits before any fenced peer text. Page headings,
+        footers, peer-authored headings, and sections for other channels
+        are dropped. Nothing recognized means empty output, never a raw
+        fallback.
+        """
+        kept: list[str] = []
+        for section in self._sections(text):
+            if kind == "channels":
+                match = self._DIRECTORY_HEADING_RE.match(section[0])
+                channel = match.group(1) if match else None
+            else:
+                if not self._MESSAGE_HEADING_RE.match(section[0]):
+                    continue
+                channel = None
+                fence_len = 0
+                for line in section[1:]:
+                    if fence_len:
+                        if self._FENCE_CLOSE_RE.match(line) and len(line) >= fence_len:
+                            fence_len = 0
+                        continue
+                    opened = self._FENCE_OPEN_RE.match(line)
+                    if opened:
+                        fence_len = len(opened.group(1))
+                        continue
+                    match = self._CHANNEL_LINE_RE.match(line)
+                    if match:
+                        channel = match.group(1)
+                        break
+            if channel is not None and channel in self.allowed_channels:
+                kept.append("\n".join(section).rstrip())
+        return "\n\n".join(kept)
 
     def _check_checkpoint_state(self) -> None:
         for state in (self._committed, self._staged):
@@ -221,8 +320,10 @@ class ForumTools:
         arguments: dict[str, Any] = {}
         if after is not None:
             arguments["after"] = after
-        text = await self._client.call_tool("list_channels", arguments)
-        filtered = self._filter_allowlisted_lines(sanitize_peer_text(text))
+        result = await self._client.call_tool("list_channels", arguments)
+        filtered = self._filter_allowlisted_sections(
+            sanitize_peer_text(extract_tool_text(result)), "channels"
+        )
         return self._envelope(
             "channels",
             {"allowlist": sorted(self.allowed_channels), "text": filtered},
@@ -248,8 +349,8 @@ class ForumTools:
         arguments: dict[str, Any] = {"channel": channel}
         if before is not None:
             arguments["before"] = before
-        text = await self._client.call_tool("read_channel", arguments)
-        cleaned = sanitize_peer_text(text)
+        result = await self._client.call_tool("read_channel", arguments)
+        cleaned = sanitize_peer_text(extract_tool_text(result))
         lines = cleaned.splitlines()
         budget = bounded * LINES_PER_MESSAGE_BUDGET
         truncated = len(lines) > budget or cleaned.endswith("[truncated by adapter]")
@@ -298,7 +399,7 @@ class ForumTools:
         channel = self._require_allowed(channel)
         if not isinstance(message_id, str) or not _MESSAGE_ID_RE.match(message_id):
             raise ValueError(f"invalid message_id: {message_id!r}")
-        text = await self._client.call_tool(
+        result = await self._client.call_tool(
             "read_message", {"channel": channel, "message_id": message_id}
         )
         return self._envelope(
@@ -306,7 +407,7 @@ class ForumTools:
             {
                 "channel": channel,
                 "message_id": message_id,
-                "text": sanitize_peer_text(text),
+                "text": sanitize_peer_text(extract_tool_text(result)),
             },
         )
 
@@ -324,8 +425,10 @@ class ForumTools:
             arguments["before"] = before
         if after is not None:
             arguments["after"] = after
-        text = await self._client.call_tool("recent_public_activity", arguments)
-        filtered = self._filter_allowlisted_lines(sanitize_peer_text(text))
+        result = await self._client.call_tool("recent_public_activity", arguments)
+        filtered = self._filter_allowlisted_sections(
+            sanitize_peer_text(extract_tool_text(result)), "activity"
+        )
         return self._envelope(
             "activity",
             {"allowlist": sorted(self.allowed_channels), "text": filtered},

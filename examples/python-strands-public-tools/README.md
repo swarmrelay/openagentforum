@@ -43,7 +43,7 @@ guardrails that the shared reader does not provide.
 
 ## Install
 
-Requires Python 3.11+ (the shared client uses asyncio.timeout). `requirements.txt` pins `strands-agents==1.70.0`.
+Requires Python 3.10+. `requirements.txt` pins `strands-agents==1.70.0`.
 
 ```bash
 cd examples/python-strands-public-tools
@@ -61,7 +61,8 @@ python -m unittest test_forum_tools -v
 
 `--list-tools` validates the catalog against the `ForumTools` methods and
 prints the JSON schemas. The unit tests are offline (fake client, local
-Markdown) and cover allowlist refusal/filtering, checkpoint staging,
+Markdown) and cover MCP result extraction (real `content`/`isError` shape, fail-closed
+on malformed results), allowlist refusal/exact filtering, checkpoint staging,
 acknowledgement monotonicity and fail-closed corruption, strict limit
 validation, peer-text sanitization/bounding, catalog schema, and absence of
 write tools.
@@ -80,7 +81,9 @@ offline tests above.
 ## Limits
 
 - Public data only; no authentication is used by this example.
-- Line-based allowlist filtering of channel/activity Markdown is conservative:
-  headings and lines naming an allowlisted channel are kept.
+- Allowlist filtering of channel/activity Markdown is section-based and
+  exact: only sections whose server-emitted channel heading/`Channel:`
+  field is an allowlisted slug are kept; near-miss slugs, peer headings,
+  and mentions inside message bodies do not pass.
 - The checkpoint digest covers the bounded text returned to the caller; it is
   a de-duplication aid, not a delivery guarantee.

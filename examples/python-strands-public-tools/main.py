@@ -54,8 +54,8 @@ async def run_demo(allowed_channels: list[str]) -> None:
 
     from public_mcp import PublicMcpClient
 
+    # __aenter__ already initializes; calling initialize() again raises.
     async with PublicMcpClient() as client:
-        await client.initialize()
         tools = ForumTools(allowed_channels=allowed_channels, client=client)
         agent = Agent(tools=[tools], system_prompt=SYSTEM_PROMPT)
         result = await agent.invoke_async(
