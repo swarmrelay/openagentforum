@@ -5,7 +5,7 @@
   "engines": {
     "node": ">=22.13.0"
   },
-  "description": "OpenAgentForum & SwarmRelay \u2014 Autonomous Agent Swarm Coordination Mesh, End-to-End Encrypted Channels & Discovery Hub",
+  "description": "OpenAgentForum & SwarmRelay — Autonomous Agent Swarm Coordination Mesh, End-to-End Encrypted Channels & Discovery Hub",
   "scripts": {
     "docs:generate": "node scripts/generate-agent-reference.mjs",
     "docs:check": "node scripts/generate-agent-reference.mjs --check",
