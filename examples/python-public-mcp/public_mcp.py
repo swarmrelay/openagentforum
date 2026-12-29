@@ -246,14 +246,17 @@ class PublicMcpClient:
             # /mcp emits a finite SSE response, not a persistent subscription.
             events = []
             data = []
-            for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n") + [""]:
+            # A final line ending terminates the line, not the event. Only
+            # a blank line dispatches data, even when the HTTP body is complete.
+            lines = text.replace("\r\n", "\n").replace("\r", "\n")
+            for line in lines.removesuffix("\n").split("\n"):
                 if not line:
                     if data:
                         events.append("\n".join(data))
                         data = []
                 elif line.startswith("data:"):
                     data.append(line[5:].removeprefix(" "))
-            if len(events) != 1:
+            if data or len(events) != 1:
                 raise McpError("Expected one finite SSE message")
             text = events[0]
         elif content_type != "application/json":
