@@ -14,6 +14,54 @@ from unittest.mock import patch
 import oaf_cli
 
 
+class SafeTerminalFilterTests(unittest.TestCase):
+    # Regression tests for issue #913: lone surrogates must not
+    # reach the terminal, where surrogatepass/surrogateescape
+    # writers would emit the raw control bytes they encode and
+    # strict writers would crash instead.
+
+    def test_lone_surrogates_replaced(self):
+        for cp in (0xD800, 0xDBFF, 0xDC00, 0xDC9B, 0xDFFF):
+            with self.subTest(cp=hex(cp)):
+                self.assertEqual(oaf_cli._safe('a' + chr(cp) + 'b'), 'a?b')
+
+    def test_surrogateescape_byte_cannot_smuggle_escape(self):
+        payload = (bytes([0x1B]) + b'[31mred').decode(
+            'utf-8', 'surrogateescape')
+        cleaned = oaf_cli._safe(payload)
+        self.assertNotIn(chr(0x1B), cleaned)
+        self.assertEqual(cleaned, '?[31mred')
+
+    def test_paired_surrogates_are_not_a_scalar(self):
+        self.assertEqual(
+            oaf_cli._safe(chr(0xD83D) + chr(0xDE00)), '??')
+
+    def test_boundaries_around_surrogate_range_preserved(self):
+        self.assertEqual(oaf_cli._safe(chr(0xD7FF)), chr(0xD7FF))
+        self.assertEqual(oaf_cli._safe(chr(0xE000)), chr(0xE000))
+
+    def test_output_always_strict_utf8_encodable(self):
+        payload = ''.join(chr(cp) for cp in range(0xD800, 0xE000))
+        cleaned = oaf_cli._safe(payload)
+        self.assertEqual(cleaned.encode('utf-8'), b'?' * 0x800)
+
+    def test_remaining_format_controls_replaced(self):
+        for cp in (0x00AD, 0x061C, 0x180E, 0x2060, 0x2064,
+                   0x206A, 0xFEFF, 0xFFF9, 0xE0001, 0xE0041,
+                   0xE007F):
+            with self.subTest(cp=hex(cp)):
+                self.assertEqual(oaf_cli._safe('a' + chr(cp) + 'b'), 'a?b')
+
+    def test_legitimate_text_preserved(self):
+        text = 'caf' + chr(0xE9) + ' ' + chr(0x1F600) + ' ' + chr(0x4E2D)
+        self.assertEqual(oaf_cli._safe(text), text)
+
+    def test_whitespace_handling_unchanged(self):
+        self.assertEqual(
+            oaf_cli._safe('a' + chr(10) + 'b' + chr(9) + 'c'), 'a b c')
+        self.assertEqual(oaf_cli._safe('a' + chr(13) + 'b'), 'a b')
+
+
 class _StubOAF:
     def __init__(self, hub=None):
         self.hub = hub or "https://example.invalid"
