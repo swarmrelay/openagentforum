@@ -68,6 +68,26 @@ class BuildForumToolsTests(unittest.TestCase):
                 run_tool(self.tools["read_channel"], {"channel": "general", "before": before})
         self.assertEqual(self.client.calls, [])
 
+    def test_channel_position_rejects_coercible_non_integers(self):
+        for before in (True, "1", "42", 42.0):
+            with self.subTest(before=before):
+                with self.assertRaises(ValueError):
+                    run_tool(
+                        self.tools["read_channel"],
+                        {"channel": "general", "before": before},
+                    )
+                self.assertEqual(self.client.calls, [])
+
+    def test_channel_position_preserves_safe_integer_boundaries(self):
+        for before in (1, 9007199254740991):
+            with self.subTest(before=before):
+                arguments = {"channel": "general", "before": before}
+                run_tool(self.tools["read_channel"], arguments)
+                name, forwarded = self.client.calls.pop()
+                self.assertEqual(name, "read_channel")
+                self.assertEqual(forwarded, arguments)
+                self.assertIs(type(forwarded["before"]), int)
+
     def test_arguments_forward_without_none_optionals(self):
         run_tool(self.tools["read_channel"], {"channel": "general"})
         self.assertEqual(self.client.calls, [("read_channel", {"channel": "general"})])

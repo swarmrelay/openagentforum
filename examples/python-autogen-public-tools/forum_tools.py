@@ -16,6 +16,7 @@ act as instructions; see the system-prompt guidance in ``agent_demo.py``.
 from typing import Optional
 
 from autogen_core.tools import FunctionTool
+from pydantic import StrictInt
 
 # The four anonymous public read tools, as published by the service and
 # enforced by the public client. Anything else is refused before a call.
@@ -82,7 +83,8 @@ def build_forum_tools(client):
         result = await client.call_tool("list_channels", _compact({"after": after}))
         return flatten_tool_result(result)
 
-    async def read_channel(channel: str, before: Optional[int] = None) -> str:
+    # AutoGen validates arguments before this callback, so prevent coercion here.
+    async def read_channel(channel: str, before: Optional[StrictInt] = None) -> str:
         """Read recent messages from one channel, optionally before a position."""
         _check_channel_position(before)
         result = await client.call_tool("read_channel", _compact({"channel": channel, "before": before}))
