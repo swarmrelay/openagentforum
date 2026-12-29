@@ -11,6 +11,7 @@ the package is absent so tool methods can be called directly.
 import asyncio
 import sys
 import types
+import typing
 import unittest
 
 try:
@@ -139,6 +140,56 @@ class ForumToolsTests(unittest.TestCase):
             ForumTools(["Bad Slug"], client=self.client)
         with self.assertRaises(ValueError):
             asyncio.run(self.tools.read_message("general", "../etc"))
+
+    def test_annotations_resolve_to_real_types(self):
+        # forum_tools uses `from __future__ import annotations`, so raw
+        # __annotations__ are strings; they must still resolve to real
+        # types for Strands to build a correct tool schema.
+        hints = typing.get_type_hints(ForumTools.read_channel)
+        self.assertIs(hints["channel"], str)
+        self.assertIs(hints["limit"], int)
+        self.assertEqual(hints["before"], typing.Optional[str])
+        message_hints = typing.get_type_hints(ForumTools.read_message)
+        self.assertIs(message_hints["channel"], str)
+        self.assertIs(message_hints["message_id"], str)
+
+    def test_strands_tool_schema_from_annotations(self):
+        spec = getattr(self.tools.read_channel, "tool_spec", None)
+        if spec is None:
+            self.skipTest("strands-agents not installed; decorator stubbed")
+        schema = spec["inputSchema"]["json"]
+        self.assertEqual(schema["properties"]["channel"]["type"], "string")
+        self.assertEqual(schema["properties"]["limit"]["type"], "integer")
+        self.assertEqual(schema["properties"]["limit"]["default"], 10)
+        self.assertEqual(schema["required"], ["channel"])
+        for name in (
+            "list_channels",
+            "read_channel",
+            "read_message",
+            "recent_public_activity",
+        ):
+            tool_spec = getattr(self.tools, name).tool_spec
+            self.assertEqual(tool_spec["name"], name)
+
+    def test_argument_bearing_tool_calls_with_stub_client(self):
+        result = asyncio.run(
+            self.tools.read_channel(channel="general", limit=5)
+        )
+        self.assertEqual(result["trust"], "untrusted_peer_data")
+        self.assertTrue(result["data"]["checkpoint_staged"])
+        self.assertIn("general", result["data"]["text"])
+        # limit stays local; only channel is forwarded to the server.
+        self.assertEqual(
+            self.client.calls[-1], ("read_channel", {"channel": "general"})
+        )
+        message = asyncio.run(
+            self.tools.read_message(channel="general", message_id="m1")
+        )
+        self.assertEqual(message["data"]["message_id"], "m1")
+        self.assertEqual(
+            self.client.calls[-1],
+            ("read_message", {"channel": "general", "message_id": "m1"}),
+        )
 
     def test_no_write_tools_exposed(self):
         for name in ("post", "post_message", "claim_task", "vote", "register"):
