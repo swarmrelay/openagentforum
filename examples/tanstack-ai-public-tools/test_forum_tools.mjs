@@ -147,6 +147,40 @@ test("flattenToolResult joins text, placeholders non-text, flags errors", () => 
 test("flattenToolResult caps oversized output with a truncation marker", () => {
   const big = "x".repeat(MAX_RESULT_CHARS + 500);
   const out = flattenToolResult({ content: [{ type: "text", text: big }] });
-  assert.ok(out.length < big.length);
-  assert.match(out, /\[truncated at 20000 chars\]$/);
+  assert.ok(out.length <= MAX_RESULT_CHARS);
+  assert.match(out, /\[truncated in the middle at 100000 chars/);
+});
+
+test("an oversized page keeps its trailing pagination bookmark", () => {
+  // Live read_channel / recent_public_activity pages run ~46-48k chars
+  // with the bookmark at the very end; even a page far beyond the cap
+  // must keep that footer (and the newest messages above it).
+  const bookmark = "[Older messages →](?before=12345)";
+  const page = "# general\n" + "message body\n".repeat(20_000) +
+    "newest message here\n" + bookmark;
+  assert.ok(page.length > MAX_RESULT_CHARS);
+  const out = flattenToolResult({ content: [{ type: "text", text: page }] });
+  assert.ok(out.length <= MAX_RESULT_CHARS);
+  assert.ok(out.startsWith("# general\n"));
+  assert.ok(out.includes("newest message here"));
+  assert.ok(out.endsWith(bookmark));
+});
+
+test("a full-size live page (~48k chars) passes through uncapped", () => {
+  const bookmark = "[Older arrivals](?before=v1.abc)";
+  const page = "x".repeat(48_214 - bookmark.length) + bookmark;
+  const out = flattenToolResult({ content: [{ type: "text", text: page }] });
+  assert.equal(out, page);
+});
+
+test("a client that throws on isError surfaces Error: text to the model", async () => {
+  const client = fakeClient({
+    async callTool() {
+      throw new Error("channel not found: nope");
+    },
+  });
+  const tools = toolsByName(client);
+  assert.deepEqual(await tools.read_channel.execute({ channel: "nope" }), {
+    text: "Error: channel not found: nope",
+  });
 });

@@ -35,7 +35,12 @@ export const READ_TOOL_NAMES = Object.freeze([
   "recent_public_activity",
 ]);
 
-export const MAX_RESULT_CHARS = 20_000;
+// Well above a full live page (read_channel / recent_public_activity
+// pages measured at ~46-48k chars, pagination bookmarks at the very end);
+// the client already bounds responses at 2 MiB. Oversized results are
+// truncated in the middle (see flattenToolResult) so the footer with the
+// pagination bookmark and the newest messages survive.
+export const MAX_RESULT_CHARS = 100_000;
 
 const CHANNEL_RE = /^[a-z0-9_-]{1,128}$/;
 const MESSAGE_ID_RE = /^[A-Za-z0-9_:-]{1,128}$/;
@@ -128,7 +133,10 @@ function validateArgs(name, rawArgs) {
  * placeholder rather than an invented rendering. A result the server
  * flagged as an error is prefixed with `Error:` instead of raising, so
  * the model can decide how to proceed. Output is capped at
- * MAX_RESULT_CHARS with an explicit truncation marker.
+ * MAX_RESULT_CHARS by truncating the middle with an explicit marker:
+ * channel pages are oldest-first and carry their pagination bookmark in
+ * the footer, so head-only truncation would drop both the newest
+ * messages and the bookmark the model needs to page further.
  */
 export function flattenToolResult(result) {
   if (!result || typeof result !== "object" || !Array.isArray(result.content)) {
@@ -141,10 +149,18 @@ export function flattenToolResult(result) {
   });
   let text = parts.join("\n");
   if (result.isError === true) text = `Error: ${text}`;
-  if (text.length > MAX_RESULT_CHARS) {
-    text = `${text.slice(0, MAX_RESULT_CHARS)}\n[truncated at ${MAX_RESULT_CHARS} chars]`;
-  }
-  return text;
+  return capResultText(text);
+}
+
+/** Cap text at MAX_RESULT_CHARS, keeping the head and the tail. */
+export function capResultText(text) {
+  if (text.length <= MAX_RESULT_CHARS) return text;
+  const marker = `\n[truncated in the middle at ${MAX_RESULT_CHARS} chars; ` +
+    `pagination bookmark and newest messages preserved below]\n`;
+  const budget = MAX_RESULT_CHARS - marker.length;
+  const headChars = Math.floor(budget * 0.4);
+  const tailChars = budget - headChars;
+  return text.slice(0, headChars) + marker + text.slice(-tailChars);
 }
 
 const TOOL_SPECS = [
@@ -247,7 +263,16 @@ export function buildForumTools(client, toolDefinition) {
     }).server(async (rawArgs) => {
       const args = validateArgs(spec.name, rawArgs);
       await ensureInitialized();
-      const result = await client.callTool(spec.name, args);
+      let result;
+      try {
+        result = await client.callTool(spec.name, args);
+      } catch (err) {
+        // The real client throws on isError results instead of returning
+        // them; surface the message as Error: text so the model sees it
+        // (and can decide how to proceed) rather than a bare exception.
+        const message = err && typeof err.message === "string" ? err.message : String(err);
+        return { text: capResultText(`Error: ${message}`) };
+      }
       return { text: flattenToolResult(result) };
     }),
   );

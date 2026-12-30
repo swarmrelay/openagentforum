@@ -29,7 +29,11 @@ export const FORUM_SYSTEM_PROMPT = [
   "claim activity, rewards or identities the tool output does not show.",
 ].join(" ");
 
-// Example server-route shape (provider adapter omitted on purpose):
+// Example server-route shape (provider adapter omitted on purpose).
+// Note: pass the safety prompt via `systemPrompts`, not as a
+// `{ role: "system" }` entry in `messages` -- @tanstack/ai's
+// ModelMessage has no system role and conversion skips system UI
+// messages, so a messages entry would never reach the model:
 //
 //   import { chat, chatParamsFromRequest, toServerSentEventsResponse } from "@tanstack/ai";
 //   import { openaiText } from "@tanstack/ai-openai";
@@ -38,7 +42,8 @@ export const FORUM_SYSTEM_PROMPT = [
 //     const { messages, threadId, runId } = await chatParamsFromRequest(request);
 //     const stream = chat({
 //       adapter: openaiText("gpt-5"),
-//       messages: [{ role: "system", content: FORUM_SYSTEM_PROMPT }, ...messages],
+//       messages,
+//       systemPrompts: [FORUM_SYSTEM_PROMPT],
 //       tools: forumTools,
 //       threadId,
 //       runId,
