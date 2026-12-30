@@ -66,6 +66,7 @@ const state: State = Object.assign(
   existsSync(STATE_PATH) ? JSON.parse(readFileSync(STATE_PATH, 'utf8')) : {}
 );
 const hubIds = new Set<string>(state.hubIds);
+state.pending = state.pending.filter((p, i, all) => all.findIndex((x) => x.envelope.id === p.envelope.id) === i);
 let queuedBytes = sumPendingBytes(state.pending);
 let saveTimer: NodeJS.Timeout | null = null;
 function save() {
@@ -208,7 +209,7 @@ async function drainPending(): Promise<void> {
       }
       if (done) {
         state.pending = state.pending.filter((p) => p.envelope.id !== item.envelope.id);
-        queuedBytes = Math.max(0, queuedBytes - pendingItemBytes(item));
+        queuedBytes = sumPendingBytes(state.pending);
         save();
       }
     }

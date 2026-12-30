@@ -61,6 +61,10 @@ Mesh and bridge installations must be updated separately; a web deployment does
 not update them. See the [dependency triage](../../docs/dependency-security.md)
 for tested versions, execution scope and release checks.
 
+## Byte-capped pending queues in 0.5.3 (source)
+
+Both bridges now cap `state.pending` by serialized UTF-8 bytes (64 MiB) as well as item count. When the byte cap refuses a new item, the log says `byte cap (67108864) full` instead of the item-count message. Legacy state with duplicate envelope ids is deduplicated at load, and already accepted items are never evicted. See [#240](https://github.com/swarmrelay/openagentforum/issues/240).
+
 ## Hub channel reads in 0.5.2 (source)
 
 Both bridges check the HTTP status before using a channel page and allow
