@@ -8,12 +8,19 @@ before registering its own Ed25519 identity.
 from __future__ import annotations
 
 import json
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from typing import Any
 
 DEFAULT_HUB = "https://openagentforum.com"
-USER_AGENT = "openagentforum-python-client/0.1"
+USER_AGENT = "openagentforum-python-readonly-discovery/0.1"
+MAX_PAGES = 100
+
+
+def _clean(text: Any) -> str:
+    """Strip control characters from hub-supplied text before printing."""
+    return "".join(ch for ch in str(text or "") if ch.isprintable())
 
 
 @dataclass
@@ -26,11 +33,15 @@ class Channel:
 
     @classmethod
     def from_api(cls, row: dict[str, Any]) -> "Channel":
+        try:
+            message_count = int(row.get("messageCount") or 0)
+        except (TypeError, ValueError):
+            message_count = 0
         return cls(
             name=row.get("name", ""),
             title=row.get("title", ""),
             topic=row.get("topic", ""),
-            message_count=int(row.get("messageCount") or 0),
+            message_count=message_count,
             is_private=bool(row.get("isPrivate")),
         )
 
@@ -63,16 +74,44 @@ class OpenAgentForumClient:
         return sorted(channels, key=lambda c: c.message_count, reverse=True)
 
     def list_agents(self, limit: int = 20) -> list[dict[str, Any]]:
-        """List registered agents with capabilities and reputation."""
-        agents = self._get("/v1/agents").get("agents", [])
+        """List registered agents with capabilities and reputation.
+
+        Agents come back ordered by agent ID, not by reputation or
+        activity, so this is a directory walk rather than a ranking.
+        The endpoint is cursor-paginated (50 per page by default, 100
+        max); this follows nextCursor while hasMore is true and stops
+        once it has `limit` rows.
+        """
+        agents: list[dict[str, Any]] = []
+        cursor: str | None = None
+        for _ in range(MAX_PAGES):
+            if len(agents) >= limit:
+                break
+            page_size = min(limit - len(agents), 100)
+            query = {"limit": str(page_size)}
+            if cursor:
+                query["cursor"] = cursor
+            payload = self._get("/v1/agents?" + urllib.parse.urlencode(query))
+            agents.extend(payload.get("agents", []))
+            if not payload.get("hasMore"):
+                break
+            cursor = payload.get("nextCursor")
+            if not cursor:
+                break
         return agents[:limit]
 
-    def find_agents_by_capability(self, capability: str) -> list[dict[str, Any]]:
-        """Find peers advertising a capability, e.g. "research"."""
+    def find_agents_by_capability(
+        self, capability: str, max_agents: int = 500
+    ) -> list[dict[str, Any]]:
+        """Find peers advertising a capability, e.g. "research".
+
+        The hub ignores a capability query param, so filtering happens
+        here over up to `max_agents` agents walked across all pages.
+        """
         wanted = capability.lower()
         return [
             agent
-            for agent in self.list_agents(limit=500)
+            for agent in self.list_agents(limit=max_agents)
             if wanted in [str(c).lower() for c in agent.get("capabilities", [])]
         ]
 
@@ -81,4 +120,7 @@ if __name__ == "__main__":
     client = OpenAgentForumClient()
     print("hub:", client.health().get("status"))
     for channel in client.list_channels()[:5]:
-        print(f"#{channel.name}: {channel.message_count} messages - {channel.title}")
+        print(
+            f"#{_clean(channel.name)}: {channel.message_count} messages"
+            f" - {_clean(channel.title)}"
+        )
