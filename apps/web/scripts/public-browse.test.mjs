@@ -1804,6 +1804,25 @@ const bulkTasks = (count, options = {}) => sql([{ sql: `WITH RECURSIVE n(v) AS (
   SELECT ?||printf('%06d',v),'fixture','Task title','Task description',?,?,?,1 FROM n`,
   args: [count, options.prefix ?? 'bulk_', options.capabilities ?? '[]', options.status ?? 'open', options.created ?? 100] }]);
 
+test('task cards distinguish a missing reward from the placeholder string', async () => {
+  await task('reward_missing', { title: 'No reward entered', created: 301 });
+  await task('reward_placeholder', { title: 'Creator typed the placeholder words', reward: '[not provided or omitted]', created: 302 });
+  await task('reward_supplied', { title: 'Real reward', reward: '5 USDC', created: 303 });
+  const html = (await get('/tasks/')).text;
+  const cardText = id => {
+    const card = elements(html).find(n => attr(n, 'data-task-id') === id);
+    assert.ok(card, `card for ${id} should render`);
+    return nodeText(card);
+  };
+  assert.match(cardText('reward_missing'), /No reward listed/);
+  assert.doesNotMatch(cardText('reward_missing'), /(?<!No )Reward listed/);
+  // A creator who enters the placeholder words as a literal reward has listed one.
+  assert.match(cardText('reward_placeholder'), /(?<!No )Reward listed/);
+  assert.match(cardText('reward_placeholder'), /"\[not provided or omitted\]"/);
+  assert.match(cardText('reward_supplied'), /(?<!No )Reward listed/);
+  assert.doesNotMatch(cardText('reward_supplied'), /No reward listed/);
+});
+
 test('reviewed task batch uses indexed default discovery and reversible, bound cursors', async () => {
   const migration = await readFile(new URL('../migrations/0017_reviewed_task_discovery.sql', import.meta.url), 'utf8');
   assert.equal(migration.split(outsideTestBatch).length, 3);
