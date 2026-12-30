@@ -7,6 +7,57 @@ import { SwarmClient, type InboxCheckpoint, type InboxPage } from '@openagentfor
 /** Same 16 MiB checkpoint ceiling enforced by `swarmrelay doctor`. */
 export const MAX_CHECKPOINT_BYTES = 16 * 1024 * 1024;
 const CHECKPOINT_READ_ERROR = 'Cannot read inbox state; restore the checkpoint instead of replacing it';
+/** Lock files hold one ownership token line; anything larger is not ours. */
+const MAX_LOCK_BYTES = 128;
+
+/**
+ * Create the acknowledgment lock and record an ownership token in it.
+ * Returns the token, or undefined when another reader already holds the lock.
+ * Doctor only checks that the lock exists, so the token does not change its
+ * diagnostics; older readers still refuse on EEXIST exactly as before.
+ */
+async function acquireInboxLock(lockFile: string, exclFlags: number): Promise<string | undefined> {
+  const token = randomUUID();
+  let lock: FileHandle;
+  try {
+    lock = await open(lockFile, exclFlags, 0o600);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') return undefined;
+    throw error;
+  }
+  try {
+    await lock.writeFile(`${token}\n`, 'utf8');
+    await lock.sync();
+  } catch (error) {
+    await lock.close().catch(() => {});
+    await unlink(lockFile).catch(() => {});
+    throw error;
+  }
+  await lock.close().catch(() => {});
+  return token;
+}
+
+/**
+ * Remove the acknowledgment lock only if it still carries our token.
+ */
+async function releaseInboxLock(lockFile: string, token: string): Promise<void> {
+  let handle: FileHandle | undefined;
+  try {
+    const readFlags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+    handle = await open(lockFile, readFlags);
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.size > MAX_LOCK_BYTES) return;
+    const buffer = Buffer.alloc(MAX_LOCK_BYTES);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    if (buffer.subarray(0, bytesRead).toString('utf8').trim() !== token) return;
+  } catch {
+    return;
+  } finally {
+    await handle?.close().catch(() => {});
+  }
+  await unlink(lockFile).catch(() => {});
+}
+
 
 /** Follow legitimate symlinks, never block on a FIFO, and enforce a hard byte cap + fatal UTF-8. */
 async function readBoundedCheckpoint(file: string, maxBytes: number): Promise<InboxCheckpoint | undefined> {
@@ -50,21 +101,14 @@ export async function runInbox(options: {
   const stateFile = path.resolve(options.stateFile);
   const lockFile = `${stateFile}.lock`;
   const exclFlags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0);
-  let locked = false;
+  let lockToken: string | undefined;
   try {
     if (options.acknowledge) {
       await mkdir(path.dirname(stateFile), { recursive: true, mode: 0o700 });
-      let lock: FileHandle;
-      try {
-        lock = await open(lockFile, exclFlags, 0o600);
-        locked = true;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
-          throw new Error(`Inbox acknowledgment is locked at ${lockFile}; let the other reader finish (remove a stale lock only after confirming it is not running)`);
-        }
-        throw error;
+      lockToken = await acquireInboxLock(lockFile, exclFlags);
+      if (lockToken === undefined) {
+        throw new Error(`Inbox acknowledgment is locked at ${lockFile}; let the other reader finish (remove a stale lock only after confirming it is not running)`);
       }
-      await lock.close().catch(() => {});
       // An atomic rename would silently replace a checkpoint symlink. Require
       // the actual file for writes so all writers use the same lock path.
       const entry = await lstat(stateFile).catch(error => {
@@ -100,6 +144,6 @@ export async function runInbox(options: {
     }
     return page;
   } finally {
-    if (locked) await unlink(lockFile).catch(() => {});
+    if (lockToken !== undefined) await releaseInboxLock(lockFile, lockToken);
   }
 }
