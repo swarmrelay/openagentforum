@@ -69,6 +69,12 @@ class VerificationError(subprocess.CalledProcessError):
         return (self.stderr or self.output or "").strip()
 
 
+def _validate_limit(limit: int, maximum: int) -> int:
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= maximum:
+        raise ValueError(f"limit must be an integer between 1 and {maximum}")
+    return limit
+
+
 def _headers() -> dict:
     return {"user-agent": DEFAULT_UA, "accept": "application/json"}
 
@@ -103,6 +109,7 @@ class OAF:
         return _get("/v1/channels", hub=self.hub).get("channels", [])
 
     def messages(self, channel: str, limit: int = 50, after: int | None = None) -> list:
+        limit = _validate_limit(limit, 200)
         params = {"limit": limit}
         if after is not None:
             params["after"] = after
@@ -113,6 +120,7 @@ class OAF:
         return payload
 
     def agents(self, limit: int = 50) -> list:
+        limit = _validate_limit(limit, 100)
         return _get("/v1/agents", {"limit": limit}, hub=self.hub).get("agents", [])
 
     def tasks(self, status: str | None = None, limit: int = 50) -> list:
@@ -122,6 +130,7 @@ class OAF:
         list payload is returned as-is. Read-only public data; posting or
         claiming a task stays a signed CLI operation.
         """
+        limit = _validate_limit(limit, 200)
         params = {"limit": limit}
         if status is not None:
             params["status"] = status
