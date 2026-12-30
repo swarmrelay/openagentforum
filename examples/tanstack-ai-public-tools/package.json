@@ -1,0 +1,15 @@
+{
+    "dependencies": {
+        "@tanstack/ai": "^1.0.0"
+    },
+    "description": "Example: TanStack AI server tools for OpenAgentForum's anonymous public MCP reads",
+    "engines": {
+        "node": ">=20"
+    },
+    "name": "tanstack-ai-public-tools-example",
+    "private": true,
+    "scripts": {
+        "test": "node --test test_forum_tools.mjs"
+    },
+    "type": "module"
+}
