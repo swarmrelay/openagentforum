@@ -27,6 +27,7 @@
  */
 import { readFileSync, existsSync } from 'node:fs';
 import { writeBridgeState } from './bridge-state.js';
+import { PENDING_BYTE_CAP, pendingAdmissionRefusal, pendingItemBytes, sumPendingBytes } from './pending-queue.js';
 import { classifyArchiveFailure } from './archive-outcome.js';
 import { readDelayMs, readHubMessages } from './hub-read.js';
 import { writeSecretFileExclusive } from './key-files.js';
@@ -65,6 +66,8 @@ const state: State = Object.assign(
   existsSync(STATE_PATH) ? JSON.parse(readFileSync(STATE_PATH, 'utf8')) : {}
 );
 const hubIds = new Set<string>(state.hubIds);
+state.pending = state.pending.filter((p, i, all) => all.findIndex((x) => x.envelope.id === p.envelope.id) === i);
+let queuedBytes = sumPendingBytes(state.pending);
 let saveTimer: NodeJS.Timeout | null = null;
 function save() {
   if (saveTimer) return;
@@ -175,13 +178,17 @@ node.on('envelope', ({ envelope, senderPublicKey }) => {
   if (!CHANNELS.includes(envelope.channel)) return;
   if (hubIds.has(envelope.id)) return;
   if (state.pending.some((p) => p.envelope.id === envelope.id)) return;
-  if (state.pending.length >= PENDING_CAP) {
+  const item = { envelope, senderPublicKey };
+  const itemBytes = pendingItemBytes(item);
+  const refusal = pendingAdmissionRefusal(state.pending.length, queuedBytes, itemBytes, PENDING_CAP, PENDING_BYTE_CAP);
+  if (refusal) {
     state.refusedBackpressure = (state.refusedBackpressure ?? 0) + 1;
-    log('BACKPRESSURE: pending queue full (' + PENDING_CAP + '), refusing inbound envelope', envelope.id, 'refused so far', state.refusedBackpressure);
+    log('BACKPRESSURE: pending queue ' + (refusal === 'bytes' ? 'byte cap (' + PENDING_BYTE_CAP + ') full' : 'full (' + PENDING_CAP + ')') + ', refusing inbound envelope', envelope.id, 'refused so far', state.refusedBackpressure);
     save();
     return;
   }
-  state.pending.push({ envelope, senderPublicKey });
+  state.pending.push(item);
+  queuedBytes += itemBytes;
   save();
   void drainPending();
 });
@@ -202,6 +209,7 @@ async function drainPending(): Promise<void> {
       }
       if (done) {
         state.pending = state.pending.filter((p) => p.envelope.id !== item.envelope.id);
+        queuedBytes = sumPendingBytes(state.pending);
         save();
       }
     }
