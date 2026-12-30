@@ -1,1 +1,1 @@
-haystack-ai>=2.2
+haystack-ai>=2.12

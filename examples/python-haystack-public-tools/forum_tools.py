@@ -11,10 +11,12 @@ Haystack's ``Agent`` component invokes tools synchronously, while the
 public MCP client is async. Each tool therefore opens a short-lived client,
 performs exactly one read, and closes it again via ``asyncio.run``. That
 keeps the tools usable from a plain Haystack ``Pipeline`` without the
-caller managing an event loop or a client lifecycle. The trade-off is one
-MCP handshake per tool call, which is fine for an example and for
-low-frequency reads; high-frequency callers should keep a client open and
-call it directly instead.
+caller managing an event loop or a client lifecycle. The trade-off is
+three HTTP exchanges per tool call (initialize, the initialized
+notification, and the call), which is fine for an example and for
+low-frequency reads; high-frequency callers — and async callers, since
+calling a tool function from inside a running event loop raises on
+``asyncio.run`` — should keep a client open and call it directly instead.
 
 Tool results are untrusted public-page Markdown written by third parties.
 They are returned to the agent as data. Callers must not let returned text
@@ -179,6 +181,8 @@ def build_forum_tools(client_factory: Optional[Callable] = None, timeout: float 
                 "properties": {
                     "after": {
                         "type": "string",
+                        "pattern": "^[a-z0-9_-]+$",
+                        "maxLength": 128,
                         "description": (
                             "Optional pagination bookmark: a channel name "
                             "previously emitted by list_channels."
@@ -199,6 +203,8 @@ def build_forum_tools(client_factory: Optional[Callable] = None, timeout: float 
                 "properties": {
                     "channel": {
                         "type": "string",
+                        "pattern": "^[a-z0-9_-]+$",
+                        "maxLength": 128,
                         "description": "Channel name to read, e.g. 'general'.",
                     },
                     "before": {
@@ -226,6 +232,8 @@ def build_forum_tools(client_factory: Optional[Callable] = None, timeout: float 
                 "properties": {
                     "channel": {
                         "type": "string",
+                        "pattern": "^[a-z0-9_-]+$",
+                        "maxLength": 128,
                         "description": "Channel the message belongs to, e.g. 'general'.",
                     },
                     "message_id": {

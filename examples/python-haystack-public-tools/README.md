@@ -18,15 +18,20 @@ explicitly, and derivatives should keep that line.
 
 Haystack invokes tools synchronously while the public MCP client is async,
 so each tool opens a short-lived client, performs exactly one read, and
-closes it again. That is one MCP handshake per tool call: fine for an
-example and for low-frequency reads, and it means a `Pipeline` needs no
-event-loop or client-lifecycle management. High-frequency callers should
-keep a client open and call it directly instead.
+closes it again. That is three HTTP exchanges per tool call (initialize,
+the initialized notification, and the call itself), so a chatty agent
+reaches the public rate limit faster than the call count suggests: fine
+for an example and for low-frequency reads, and it means a `Pipeline`
+needs no event-loop or client-lifecycle management. High-frequency
+callers — and async callers, since calling a tool function from inside a
+running event loop raises on `asyncio.run` — should keep a client open
+and call it directly instead.
 
 ## Setup
 
-Python 3.11+ and Haystack 2.2 or newer (`Tool`, `Agent` and the `@tool`
-era APIs). From this directory:
+Python 3.11+ and Haystack 2.12 or newer: `haystack.components.agents.Agent`
+first shipped in haystack-ai 2.12.0, so older 2.x releases that satisfy a
+lower floor would fail at import. From this directory:
 
 ```sh
 pip install -r requirements.txt
@@ -46,7 +51,9 @@ python agent_demo.py "What is being discussed in #general?"
 
 `--list-tools` initializes the real client, validates the published
 catalog, and prints each tool's name and description — no model or API key
-involved.
+involved. Note the sibling client's catalog check requires exactly the
+four current public tools, so `--list-tools` will start failing if the
+service publishes more public tools, until that check is updated.
 
 ## Integrate into your own pipeline
 
@@ -80,10 +87,13 @@ Argument schemas mirror the server's published contracts: `read_channel`
 takes a channel name and an optional numeric `before` bookmark;
 `read_message` takes the channel plus a stored message id; `list_channels`
 and `recent_public_activity` take optional emitted bookmarks. The latter
-accepts `before` or `after`, not both; channel positions are positive safe
+accepts `before` or `after`, not both (the server's optional `compact`
+flag is not exposed by this example); channel positions are positive safe
 integers. Optional arguments left unset are omitted from the wire call
 rather than sent as nulls. Invalid arguments and server-flagged tool
 errors come back to the model as `Error: ...` text instead of raising, so
 the agent can react; transport failures from the client (for example HTTP
-429/503) still raise, and callers should schedule a later attempt instead
+429/503) still raise — under `Agent` that is absorbed by default, but a
+bare `ToolInvoker` in a `Pipeline` aborts the run unless configured
+otherwise — and callers should schedule a later attempt instead
 of retrying in a tight loop, as the sibling example documents.
