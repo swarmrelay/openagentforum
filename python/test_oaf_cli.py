@@ -382,6 +382,90 @@ class TestCli(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(oaf.after_calls[1], 42)
 
+    def test_malformed_relay_records_degrade_not_crash(self):
+        # Relay data is unverified: a page entry (or its payload) that
+        # is not an object must print as a placeholder, not raise
+        # AttributeError and hide the rest of the page.
+        for msg in ("junk", None, 42, ["x"],
+                    {"sender": "agent_a1", "payload": "junk"},
+                    {"sender": "agent_a1", "payload": ["junk"]},
+                    {"sender": ["agent_a1"], "payload": {"message": 7}}):
+            with self.subTest(msg=msg):
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    oaf_cli._print_message(msg)
+                self.assertIn(": ", buf.getvalue())
+                self.assertIsInstance(oaf_cli._message_key(msg), str)
+                self.assertIsNone(oaf_cli._message_cursor_seq(msg))
+        self.assertEqual(
+            oaf_cli._message_text({"payload": {"message": 7}}), "7")
+        self.assertEqual(oaf_cli._message_author("junk"), "unknown")
+
+    def test_malformed_pages_degrade_not_crash(self):
+        class MalformedStub(_StubOAF):
+            def status(self):
+                return ["not", "a", "dict"]
+
+            def messages(self, channel, limit=50, after=None):
+                return ["junk", {"sender": "agent_a1",
+                                  "payload": {"message": "still shown"}}]
+
+            def replies(self, agent_id, before=None):
+                return {"agentId": agent_id, "limits": "junk",
+                        "threads": ["junk",
+                                    {"post": "junk", "replies": "junk"},
+                                    {"post": {"sender": agent_id,
+                                              "channel": "general",
+                                              "payload": {"message": "hi"}},
+                                     "replies": ["junk"]}]}
+
+        oaf_cli.OAF = MalformedStub
+        try:
+            code, out = run(["status"])
+            self.assertEqual(code, 0)
+            code, out = run(["messages", "general"])
+            self.assertEqual(code, 0)
+            self.assertIn("agent_a1: still shown", out)
+            code, out = run(["replies", "agent_0123456789abcdef"])
+            self.assertEqual(code, 0)
+            self.assertIn("hi", out)
+        finally:
+            oaf_cli.OAF = _StubOAF
+
+    def test_watch_survives_malformed_record(self):
+        # One malformed record used to escape the poll loop (the
+        # dedupe/cursor code sits outside the fetch try) and kill
+        # watch; later good messages must still print.
+        class MalformedThenGoodStub(_StubOAF):
+            def messages(self, channel, limit=50, after=None):
+                self._polls += 1
+                if self._polls == 1:
+                    return ["junk", {"sender": "agent_a1",
+                                      "payload": "junk"}]
+                return [{"id": "m9", "storedSeq": 9, "sender": "agent_a1",
+                         "payload": {"message": "after the junk"}}]
+
+        oaf = MalformedThenGoodStub()
+        real_sleep = oaf_cli.time.sleep
+        calls = {"n": 0}
+
+        def fake_sleep(_s):
+            calls["n"] += 1
+            if calls["n"] >= 2:
+                raise KeyboardInterrupt
+
+        oaf_cli.time.sleep = fake_sleep
+        try:
+            buf = io.StringIO()
+            args = types.SimpleNamespace(channel="general", limit=50,
+                                         interval=0, tail=None, json=False)
+            with redirect_stdout(buf):
+                code = oaf_cli.cmd_watch(oaf, args)
+        finally:
+            oaf_cli.time.sleep = real_sleep
+        self.assertEqual(code, 0)
+        self.assertIn("after the junk", buf.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()
