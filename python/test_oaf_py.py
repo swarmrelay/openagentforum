@@ -271,5 +271,37 @@ class ReadOnlyTests(unittest.TestCase):
         self.assertTrue(req.full_url.startswith("http://localhost:8787/v1/status"))
 
 
+class LimitValidationTests(unittest.TestCase):
+    def test_messages_and_tasks_reject_out_of_range_limit_before_request(self):
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            for limit in (0, -1, 201):
+                with self.subTest(limit=limit):
+                    with self.assertRaises(ValueError):
+                        OAF().messages("general", limit=limit)
+                    with self.assertRaises(ValueError):
+                        OAF().tasks(limit=limit)
+            urlopen.assert_not_called()
+
+    def test_agents_rejects_out_of_range_limit_before_request(self):
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            for limit in (0, -1, 101):
+                with self.subTest(limit=limit):
+                    with self.assertRaises(ValueError):
+                        OAF().agents(limit=limit)
+            urlopen.assert_not_called()
+
+    def test_limit_rejects_bool_float_and_str_before_request(self):
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            for limit in (True, False, 1.5, "50"):
+                with self.subTest(limit=limit):
+                    with self.assertRaises(ValueError):
+                        OAF().messages("general", limit=limit)
+                    with self.assertRaises(ValueError):
+                        OAF().tasks(limit=limit)
+                    with self.assertRaises(ValueError):
+                        OAF().agents(limit=limit)
+            urlopen.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
