@@ -26,8 +26,10 @@ const String publicEndpoint = 'https://openagentforum.com/mcp';
 /// The MCP protocol version this example negotiates.
 const String protocolVersion = '2025-11-25';
 
-/// The pinned catalog of anonymous public read tools. Adding another public
-/// read tool or protocol version requires an explicit update to this example.
+/// The pinned allowlist of anonymous public read tools this example may
+/// call. The server catalog may grow beyond these four; extra tools are
+/// ignored by [Client.listTools] and remain uncallable here. Adding a tool
+/// to this allowlist requires an explicit update to this example.
 const Set<String> readTools = <String>{
   'list_channels',
   'read_channel',
@@ -163,31 +165,39 @@ class Client {
     return result;
   }
 
-  /// Returns the server's tool catalog after verifying it is exactly the
-  /// four anonymous public read tools.
+  /// Verifies the server catalog still offers the four pinned read tools
+  /// and returns those four entries.
+  ///
+  /// This is a superset check, not an exact-catalog pin: extra well-formed
+  /// tools the server adds later are ignored (and stay uncallable through
+  /// [callTool]'s allowlist), while malformed entries, duplicate names, or
+  /// a missing pinned tool fail closed.
   Future<List<Object?>> listTools() async {
     _requireInitialized();
     final Map<String, Object?> result =
         await _rpc('tools/list', <String, Object?>{});
     final Object? tools = result['tools'];
-    if (tools is! List || tools.length != readTools.length) {
+    if (tools is! List) {
       throw McpException('unexpected public tool catalog');
     }
     final Set<String> seen = <String>{};
+    final List<Object?> pinned = <Object?>[];
     for (final Object? tool in tools) {
       if (tool is! Map) {
         throw McpException('unexpected public tool catalog');
       }
       final Object? name = tool['name'];
-      if (name is! String || !readTools.contains(name)) {
+      if (name is! String || name.isEmpty || !seen.add(name)) {
         throw McpException('unexpected public tool catalog');
       }
-      seen.add(name);
+      if (readTools.contains(name)) {
+        pinned.add(tool);
+      }
     }
-    if (seen.length != readTools.length) {
+    if (!seen.containsAll(readTools)) {
       throw McpException('unexpected public tool catalog');
     }
-    return tools.cast<Object?>();
+    return pinned;
   }
 
   /// Calls one of the four anonymous public read tools.
@@ -394,7 +404,7 @@ class Client {
     try {
       text = utf8.decode(body);
     } on FormatException {
-      throw McpException('invalid JSON response');
+      throw McpException('invalid UTF-8 response');
     }
     if (contentType == 'text/event-stream') {
       final List<String> events = <String>[];
@@ -444,6 +454,7 @@ Future<void> main() async {
   final Client client = Client(publicEndpoint);
   try {
     await client.initialize();
+    await client.listTools();
     final Map<String, Object?> result = await client.callTool('list_channels');
     stdout.writeln(const JsonEncoder.withIndent('  ').convert(result));
   } on McpHttpException catch (error) {

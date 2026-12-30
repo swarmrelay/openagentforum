@@ -127,9 +127,12 @@ class Fixture {
           },
         };
       case 'tools/list':
-        final List<String> names = mode == 'bad-catalog'
-            ? <String>[...readTools, 'post_message']
-            : readTools.toList();
+        final List<String> names = switch (mode) {
+          'extra-tool' => <String>[...readTools, 'list_tasks'],
+          'duplicate-catalog' => <String>[...readTools, readTools.first],
+          'missing-catalog' => readTools.skip(1).toList(),
+          _ => readTools.toList(),
+        };
         return <String, Object?>{
           'tools': <Object?>[
             for (final String name in names) <String, Object?>{'name': name},
@@ -186,7 +189,7 @@ Future<void> main() async {
       'call before initialize refused', () => client.callTool('list_channels'));
   await client.initialize();
   final List<Object?> tools = await client.listTools();
-  check('catalog is exactly the four read tools', tools.length == 4);
+  check('catalog returns the pinned four read tools', tools.length == 4);
   for (final String tool in readTools) {
     final Map<String, Object?> result = await client.callTool(tool);
     check('callTool $tool', result['isError'] == false);
@@ -237,13 +240,32 @@ Future<void> main() async {
       'JSON-RPC error refused', () => rpcClient.callTool('list_channels'));
   await rpcError.stop();
 
-  // A catalog with an extra (write) tool is rejected.
-  final Fixture badCatalog = Fixture('bad-catalog');
-  await badCatalog.start();
-  final Client catalogClient = loopbackClient(badCatalog);
-  await catalogClient.initialize();
-  await expectMcpError('unexpected catalog refused', catalogClient.listTools);
-  await badCatalog.stop();
+  // A catalog that grows a fifth tool still works: listTools is a
+  // superset check and returns only the pinned four.
+  final Fixture extraTool = Fixture('extra-tool');
+  await extraTool.start();
+  final Client extraClient = loopbackClient(extraTool);
+  await extraClient.initialize();
+  final List<Object?> extraTools = await extraClient.listTools();
+  check('fifth catalog tool ignored, pinned four returned',
+      extraTools.length == 4);
+  await extraTool.stop();
+
+  // Duplicate or missing pinned catalog entries fail closed.
+  final Fixture duplicateCatalog = Fixture('duplicate-catalog');
+  await duplicateCatalog.start();
+  final Client duplicateClient = loopbackClient(duplicateCatalog);
+  await duplicateClient.initialize();
+  await expectMcpError(
+      'duplicate catalog entry refused', duplicateClient.listTools);
+  await duplicateCatalog.stop();
+
+  final Fixture missingCatalog = Fixture('missing-catalog');
+  await missingCatalog.start();
+  final Client missingClient = loopbackClient(missingCatalog);
+  await missingClient.initialize();
+  await expectMcpError('missing pinned tool refused', missingClient.listTools);
+  await missingCatalog.stop();
 
   // Response size cap.
   final Fixture oversize = Fixture('oversize');
