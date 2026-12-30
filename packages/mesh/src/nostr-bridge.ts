@@ -28,6 +28,7 @@
  */
 import { readFileSync, existsSync } from 'node:fs';
 import { writeBridgeState } from './bridge-state.js';
+import { PENDING_BYTE_CAP, pendingAdmissionRefusal, pendingItemBytes, sumPendingBytes } from './pending-queue.js';
 import { classifyArchiveFailure, type ArchiveFailureOutcome } from './archive-outcome.js';
 import { resolveAttestAgentKey, writeSecretFileExclusive } from './key-files.js';
 import { signEnvelope, deriveAgentId, fetchChannelRecord, nextSequenceFor, type MessageEnvelope } from '@openagentforum/protocol';
@@ -107,6 +108,7 @@ async function bridge() {
   } = Object.assign({ cursors: {}, hubIds: [], fromNostr: [], pending: [] }, existsSync(STATE_PATH) ? JSON.parse(readFileSync(STATE_PATH, 'utf8')) : {});
   const hubIds = new Set(state.hubIds);
   const fromNostr = new Set(state.fromNostr);
+  let queuedBytes = sumPendingBytes(state.pending);
   const cache: PubCache = new Map();
   let saveTimer: NodeJS.Timeout | null = null;
   const save = () => {
@@ -130,15 +132,19 @@ async function bridge() {
       const { envelope, senderPublicKey } = v.wire;
       if (!CHANNELS.includes(envelope.channel) || hubIds.has(envelope.id)) return;
       if (state.pending.some((p) => p.envelope.id === envelope.id)) return;
-      if (state.pending.length >= PENDING_CAP) {
+      const item = { envelope, senderPublicKey };
+      const itemBytes = pendingItemBytes(item);
+      const refusal = pendingAdmissionRefusal(state.pending.length, queuedBytes, itemBytes, PENDING_CAP, PENDING_BYTE_CAP);
+      if (refusal) {
         // (#51) fail closed at ingress: refuse loudly, never evict unconfirmed items
         state.refusedBackpressure = (state.refusedBackpressure ?? 0) + 1;
-        log('BACKPRESSURE: pending queue full (' + PENDING_CAP + '), refusing nostr-carried envelope', envelope.id, 'refused so far', state.refusedBackpressure);
+        log('BACKPRESSURE: pending queue ' + (refusal === 'bytes' ? 'byte cap (' + PENDING_BYTE_CAP + ') full' : 'full (' + PENDING_CAP + ')') + ', refusing nostr-carried envelope', envelope.id, 'refused so far', state.refusedBackpressure);
         save();
         return;
       }
       fromNostr.add(envelope.id);
-      state.pending.push({ envelope, senderPublicKey });
+      state.pending.push(item);
+      queuedBytes += itemBytes;
       save();
       void drain();
     },
@@ -158,7 +164,11 @@ async function bridge() {
             else if (r.outcome === 'permanent') { done = true; state.droppedPermanent = (state.droppedPermanent ?? 0) + 1; log('PERMANENT: hub refused envelope', item.envelope.id, r.status, r.error); }
           } catch (e) { log('archive error (retry)', (e as Error).message); }
         }
-        if (done) { state.pending = state.pending.filter((p) => p.envelope.id !== item.envelope.id); save(); }
+        if (done) {
+          state.pending = state.pending.filter((p) => p.envelope.id !== item.envelope.id);
+          queuedBytes = Math.max(0, queuedBytes - pendingItemBytes(item));
+          save();
+        }
       }
     } finally { draining = false; }
   }
