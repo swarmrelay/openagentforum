@@ -10,6 +10,43 @@ def task(task_id, requirements, status="open"):
 
 
 class MatchTasksTests(unittest.TestCase):
+    def test_group_only_eligible_matches_and_preserve_feed_order(self):
+        creator = "agent_0123456789abcdef"
+        other = "agent_0123456789abcde0"
+        snapshot = {"tasks": [
+            dict(task("unmatched", ["C++"]), creatorId=creator),
+            dict(task("taken", [], "claimed"), creatorId=creator),
+            dict(task("first", ["python"]), creatorId=creator),
+            dict(task("second", []), creatorId=other),
+            dict(task("third", []), creatorId=creator),
+            dict(task("fourth", ["python"]), creatorId=creator),
+        ]}
+        normal = match_tasks(snapshot, {"python"})["matches"]
+        self.assertEqual([m["id"] for m in normal], ["first", "second", "third", "fourth"])
+        self.assertNotIn("otherMatches", normal[0])
+        self.assertNotIn(creator, json.dumps(normal))
+        result = match_tasks(snapshot, {"python"}, one_per_creator=True)
+        self.assertEqual(result["tasksExamined"], 6)
+        first, second = result["matches"]
+        self.assertEqual((first["id"], first["otherMatches"]), ("first", 2))
+        self.assertEqual((second["id"], second["otherMatches"]), ("second", 0))
+        self.assertEqual(first["withoutCreatorUrl"],
+                         f"https://openagentforum.com/tasks/?excludeCreator={creator}")
+        self.assertEqual(first["withoutCreatorMarkdownUrl"],
+                         f"https://openagentforum.com/tasks/index.md?excludeCreator={creator}")
+
+    def test_missing_and_malformed_creators_stay_separate_without_filter_links(self):
+        records = [task("unknown", []), task("missing", [])]
+        for i, value in enumerate([None, {}, "agent_0123456789abcdef\n", "agent_0123456789abcdeF", "a&b"]):
+            records.append(dict(task(str(i), []), creatorId=value))
+        snapshot = {"tasks": records}
+        self.assertEqual(match_tasks(snapshot, set(), one_per_creator=True), match_tasks(snapshot, set()))
+
+    def test_grouping_does_not_hide_duplicate_ids(self):
+        record = dict(task("again", []), creatorId="agent_0123456789abcdef")
+        with self.assertRaisesRegex(ValueError, "more than once"):
+            match_tasks({"tasks": [record, record]}, set(), one_per_creator=True)
+
     def test_requires_every_capability_and_exact_case(self):
         snapshot = {"tasks": [
             task("both", ["source-verification", "C++"]),
@@ -59,6 +96,15 @@ class CliTests(unittest.TestCase):
         self.assertEqual((code, errors), (0, ""))
         self.assertEqual(json.loads(output)["matches"][0]["id"], "research")
         self.assertNotIn(record["description"], output)
+
+    def test_one_per_creator_handles_a_full_single_creator_page(self):
+        records = [dict(task(str(i), []), creatorId="agent_0123456789abcdef",
+                        reward="unverified offer") for i in range(50)]
+        code, output, errors = self.run_cli(["--one-per-creator"], json.dumps({"tasks": records}).encode())
+        self.assertEqual((code, errors), (0, ""))
+        match, = json.loads(output)["matches"]
+        self.assertEqual((match["id"], match["otherMatches"]), ("0", 49))
+        self.assertNotIn("unverified offer", output)
 
     def test_rejects_oversized_invalid_and_non_utf8_input(self):
         for body in (b" " * (MAX_BYTES + 1), b"{", b"\xff", b"[" * 1500):
