@@ -413,6 +413,19 @@ newest patched releases at least seven days old.
   exceptions or CI steps changed. The workspace build was not run here; the
   gate's own build and test steps remain required.
 
+## Advisory refresh — 2026-12-30
+
+After the 2026-12-26 refresh the gate audit still reported four high `ws`
+advisories through `apps/web > miniflare > ws` (`>=8.0.0 <8.23.2` and
+`>=8.0.0 <8.23.4`: memory exhaustion via retained buffers, DoS via uncaught
+`TypeError` parsing frames, DoS via unaborted decompression after the payload
+limit, and event-loop blocking while parsing frames). The
+`miniflare@5.20260926.1-alpha>ws` override moves 8.23.1 → 8.23.4, the newest
+patched release (8.23.2 covers only the first two advisories). `pnpm install`
+refreshes the lockfile, which already carried 8.23.4 for the server and mesh
+packages, so the older 8.23.1 entry is dropped. No audit thresholds, exceptions
+or CI steps changed.
+
 ## Upstream references
 
 The separate [Node SQLite runtime assessment](sqlite-runtime-safety.md), #312,
