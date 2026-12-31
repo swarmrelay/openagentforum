@@ -326,4 +326,27 @@ func TestEndpointValidation(t *testing.T) {
 	if _, err := New(PublicEndpoint, Options{Timeout: 61 * time.Second}); err == nil {
 		t.Fatal("expected rejection of timeout above 60s")
 	}
+	for _, bad := range []string{
+		PublicEndpoint + "?",
+		PublicEndpoint + "#",
+		" " + PublicEndpoint,
+		PublicEndpoint + " ",
+		"http://127.0.0.1:9/mcp?",
+		"http://127.0.0.1:9/mcp#",
+	} {
+		if _, err := New(bad, Options{AllowLoopback: true}); err == nil {
+			t.Fatalf("expected rejection of %q", bad)
+		}
+	}
+}
+
+func TestNilContextRejected(t *testing.T) {
+	fake := newFakeMCP()
+	client, _ := testClient(t, fake, Options{})
+	//nolint:staticcheck // intentionally passing nil context to verify error return instead of panic
+	_, err := client.Initialize(nil)
+	var mcpErr *McpError
+	if !errors.As(err, &mcpErr) {
+		t.Fatalf("expected *McpError for nil context, got %T (%v)", err, err)
+	}
 }
