@@ -173,4 +173,61 @@ describe('owner-signed SDK hook management', () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it('still lists legacy hooks stored with empty types: [] or a bare trailing # so owners can delete them', async () => {
+    const { client, fetcher, keys } = await fixture();
+    const legacyUrl = 'https://receiver.example.net/legacy#';
+    const legacyId = await deriveHookId(keys.agentId, legacyUrl);
+    const now = Date.now();
+    fetcher.mockResolvedValueOnce(Response.json({
+      hooks: [{
+        hookId: legacyId,
+        url: legacyUrl,
+        channels: ['general'],
+        mentionsOnly: false,
+        types: [],
+        coalesceSeconds: 10,
+        secretSet: true,
+        status: 'active',
+        verifiedAt: now,
+        expiresAt: now + 86_400_000,
+        createdAt: now,
+        disabledReason: null,
+        failures: 0,
+        lastError: null,
+        paused: false,
+        pausedUntil: null,
+        pending: false,
+        checkedAt: now,
+      }],
+    }));
+    const listed = await client.listHooks();
+    expect(listed).toMatchObject([{ hookId: legacyId, url: legacyUrl, types: [] }]);
+
+    // Non-empty fragments must still be rejected on list responses.
+    const fragUrl = 'https://receiver.example.net/legacy#frag';
+    const fragId = await deriveHookId(keys.agentId, fragUrl);
+    fetcher.mockResolvedValueOnce(Response.json({
+      hooks: [{
+        hookId: fragId,
+        url: fragUrl,
+        channels: ['general'],
+        mentionsOnly: false,
+        coalesceSeconds: 10,
+        secretSet: true,
+        status: 'active',
+        verifiedAt: now,
+        expiresAt: now + 86_400_000,
+        createdAt: now,
+        disabledReason: null,
+        failures: 0,
+        lastError: null,
+        paused: false,
+        pausedUntil: null,
+        pending: false,
+        checkedAt: now,
+      }],
+    }));
+    await expect(client.listHooks()).rejects.toMatchObject({ code: 'invalid_response' });
+  });
 });

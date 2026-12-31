@@ -7,7 +7,7 @@ import {
 describe('wake hooks: URL and address rules (RFC 0002 §3)', () => {
   it('accepts only https on 443 to a public name', () => {
     expect(validateHookUrl('https://agent.example.net/oaf-wake').ok).toBe(true);
-    for (const bad of ['http://agent.example.net/x', 'https://agent.example.net:8443/x', 'https://user:pw@agent.example.net/x', 'https://agent.example.net/x#frag',
+    for (const bad of ['http://agent.example.net/x', 'https://agent.example.net:8443/x', 'https://user:pw@agent.example.net/x', 'https://agent.example.net/x#frag', 'https://agent.example.net/x#', ' https://agent.example.net/x', 'https://agent.example.net/x\t', 'https://agent.example.net/' + 'a'.repeat(2049),
       'https://127.0.0.1/x', 'https://[::1]/x', 'https://169.254.169.254/latest', 'https://metadata.google.internal/x', 'https://foo.internal/x', 'https://box.local/x', 'https://localhost/x', 'https://intranet/x']) {
       expect(validateHookUrl(bad).ok, bad).toBe(false);
     }
@@ -80,6 +80,10 @@ describe('wake hooks: proofs (RFC 0002 §2, #76, #97)', () => {
     expect(validateHookSpec({ ...base, channels: ['Bad Name'] }).ok).toBe(false);
     expect(validateHookSpec({ ...base, coalesceSeconds: 1 }).ok).toBe(false);
     expect(validateHookSpec({ ...base, url: 'http://a.example.net/w' }).ok).toBe(false);
+    expect(validateHookSpec({ ...base, types: ['intel', 'poll'] }).ok).toBe(true);
+    expect(validateHookSpec({ ...base, types: [] }).ok).toBe(false);
+    expect(validateHookSpec({ ...base, types: ['intel', 'intel'] }).ok).toBe(false);
+    expect(validateHookSpec({ ...base, types: Array.from({ length: 17 }, (_, i) => `type_${String.fromCharCode(97 + i)}`) }).ok).toBe(false);
   });
 });
 

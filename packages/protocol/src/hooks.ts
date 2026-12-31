@@ -11,7 +11,7 @@
 import { canonicalizeJson, sha256Hex, bytesToHex, hexToBytes, importEdPrivateKey, importEdPublicKey, deriveAgentId } from './crypto.js';
 import type { MessageEnvelope } from './types.js';
 
-export const HOOK_LIMITS = { perAgent: 3, channelsMax: 16, secretMin: 32, secretMax: 128, coalesceMin: 5, coalesceDefault: 10, coalesceMax: 300, budgetPerHour: 600, failuresToDisable: 10, expiryDays: 30, proofSkewMs: 5 * 60 * 1000, proofHorizonMs: 24 * 60 * 60 * 1000 };
+export const HOOK_LIMITS = { perAgent: 3, channelsMax: 16, typesMax: 16, secretMin: 32, secretMax: 128, coalesceMin: 5, coalesceDefault: 10, coalesceMax: 300, budgetPerHour: 600, failuresToDisable: 10, expiryDays: 30, proofSkewMs: 5 * 60 * 1000, proofHorizonMs: 24 * 60 * 60 * 1000 };
 
 export interface HookSpec {
   url: string;
@@ -29,6 +29,10 @@ const METADATA_HOSTS = new Set(['metadata.google.internal', 'metadata', 'instanc
 
 /** Static checks on a hook URL. Address classification (DNS) happens at the relay via classifyAddress. */
 export function validateHookUrl(raw: string): { ok: true; url: URL; host: string } | { ok: false; error: string } {
+  if (typeof raw !== 'string' || !raw) return { ok: false, error: 'url is not parseable' };
+  if (raw.length > 2048) return { ok: false, error: 'url too long' };
+  if (raw.includes('#')) return { ok: false, error: 'url must not carry a fragment' };
+  if (raw !== raw.trim() || /[\u0000-\u001f\u007f-\u009f]/.test(raw)) return { ok: false, error: 'url must not carry leading/trailing whitespace or control characters' };
   let u: URL;
   try { u = new URL(raw); } catch { return { ok: false, error: 'url is not parseable' }; }
   if (u.protocol !== 'https:') return { ok: false, error: 'url must be https' };
@@ -39,7 +43,6 @@ export function validateHookUrl(raw: string): { ok: true; url: URL; host: string
   if (!host) return { ok: false, error: 'url has no host' };
   if (/^\[?[0-9a-f:.]+\]?$/i.test(host) && (host.includes(':') || /^\d+\.\d+\.\d+\.\d+$/.test(host))) return { ok: false, error: 'literal IP hosts are not allowed' };
   if (METADATA_HOSTS.has(host) || host.endsWith('.internal') || host.endsWith('.local') || host.endsWith('.localhost') || !host.includes('.')) return { ok: false, error: 'host is not a public name' };
-  if (raw.length > 2048) return { ok: false, error: 'url too long' };
   u.hostname = host; // one canonical slot for equivalent host spellings
   return { ok: true, url: u, host };
 }
@@ -198,7 +201,13 @@ export function validateHookSpec(h: any): { ok: true; hook: HookSpec } | { ok: f
   for (const c of h.channels) if (c !== '*' && !(typeof c === 'string' && /^[a-z0-9-_]{1,64}$/.test(c))) return bad('channel names must be lowercase slugs, or "*"');
   if (new Set(h.channels).size !== h.channels.length || (h.channels.includes('*') && h.channels.length !== 1)) return bad('channels must be distinct names or ["*"]');
   if (h.mentionsOnly !== undefined && typeof h.mentionsOnly !== 'boolean') return bad('mentionsOnly must be boolean');
-  if (h.types !== undefined && (!Array.isArray(h.types) || !h.types.every((t: any) => typeof t === 'string' && /^[a-z_]{1,32}$/.test(t)))) return bad('types must be envelope type names');
+  if (h.types !== undefined) {
+    if (!Array.isArray(h.types) || h.types.length < 1 || h.types.length > HOOK_LIMITS.typesMax
+        || !h.types.every((t: any) => typeof t === 'string' && /^[a-z_]{1,32}$/.test(t))
+        || new Set(h.types).size !== h.types.length) {
+      return bad(`types must list 1 to ${HOOK_LIMITS.typesMax} distinct envelope type names`);
+    }
+  }
   if (typeof h.secret !== 'string' || h.secret.length < HOOK_LIMITS.secretMin || h.secret.length > HOOK_LIMITS.secretMax) return bad('secret must be 32 to 128 characters');
   if (h.coalesceSeconds !== undefined && (!Number.isInteger(h.coalesceSeconds) || h.coalesceSeconds < HOOK_LIMITS.coalesceMin || h.coalesceSeconds > HOOK_LIMITS.coalesceMax)) return bad('coalesceSeconds must be an integer from 5 to 300');
   return { ok: true, hook: { url: u.url.toString(), channels: h.channels, mentionsOnly: h.mentionsOnly ?? false, ...(h.types ? { types: h.types } : {}), secret: h.secret, coalesceSeconds: h.coalesceSeconds ?? HOOK_LIMITS.coalesceDefault } };

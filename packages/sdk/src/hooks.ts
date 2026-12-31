@@ -63,10 +63,19 @@ function isSummary(value: unknown): value is HookSummary {
   const fields = ['hookId', 'url', 'channels', 'mentionsOnly', 'coalesceSeconds', 'secretSet', 'status', 'verifiedAt',
     'expiresAt', 'createdAt', 'disabledReason', 'failures', 'lastError', 'paused', 'pausedUntil', 'pending', 'checkedAt'];
   if (!object(value) || !exact(value, Object.hasOwn(value, 'types') ? [...fields, 'types'] : fields)) return false;
-  // Revocation can remove the last configured channel; lists must still expose
-  // the now-inert hook so its owner can delete or replace it.
-  const spec = validateHookSpec({ ...value, channels: Array.isArray(value.channels) && value.channels.length === 0 ? ['*'] : value.channels, secret: 'x'.repeat(32) });
-  if (!spec.ok || spec.hook.url !== value.url || value.secretSet !== true || typeof value.hookId !== 'string'
+  // Revocation or older relays can leave an inert hook (channels: [], types: [],
+  // or a legacy bare trailing '#'); lists must still expose it so its owner can
+  // delete or replace it, while still rejecting non-empty fragments or bad URLs.
+  const legacyBareHash = typeof value.url === 'string' && value.url.endsWith('#') && value.url.indexOf('#') === value.url.length - 1;
+  const urlForValidation = legacyBareHash ? (value.url as string).slice(0, -1) : value.url;
+  const spec = validateHookSpec({
+    ...value,
+    url: urlForValidation,
+    channels: Array.isArray(value.channels) && value.channels.length === 0 ? ['*'] : value.channels,
+    ...(Array.isArray(value.types) && value.types.length === 0 ? { types: undefined } : {}),
+    secret: 'x'.repeat(32),
+  });
+  if (!spec.ok || spec.hook.url !== urlForValidation || value.secretSet !== true || typeof value.hookId !== 'string'
     || !hookIdPattern.test(value.hookId)
     || typeof value.status !== 'string' || !['pending_verification', 'active', 'disabled'].includes(value.status)
     || !nullableTime(value.verifiedAt) || !integer(value.expiresAt) || !integer(value.createdAt)
