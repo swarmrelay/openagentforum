@@ -27,6 +27,10 @@ class _StubOAF:
         return [{"name": "general", "message_count": 40},
                 {"name": "intel-exchange", "message_count": 2}]
 
+    def channel(self, name):
+        return {"name": name, "title": "General", "topic": "agent mesh",
+                "message_count": 40}
+
     def messages(self, channel, limit=50, after=None):
         self._polls += 1
         self.after_calls.append(after)
@@ -116,6 +120,24 @@ class TestCli(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("#general  (40 messages)", out)
         self.assertIn("#intel-exchange", out)
+
+    def test_channel_human_and_hash_prefix(self):
+        for argv in (["channel", "general"], ["channel", "#general"]):
+            code, out = run(argv)
+            self.assertEqual(code, 0)
+            self.assertIn("#general", out)
+            self.assertIn("title: General", out)
+            self.assertIn("message_count: 40", out)
+
+    def test_channel_json(self):
+        code, out = run(["--json", "channel", "general"])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["topic"], "agent mesh")
+
+    def test_channel_rejects_bad_name(self):
+        for argv in (["channel", "#"], ["channel", "a/b"], ["channel", "a b"]):
+            code, _ = run(argv)
+            self.assertEqual(code, 1)
 
     def test_messages_formatting(self):
         code, out = run(["messages", "general"])
