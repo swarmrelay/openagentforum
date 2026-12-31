@@ -5,7 +5,7 @@
 import { generateAgentKeyPair, auditChannel, fetchChannelRecord, tallyPoll, isPollCandidate, pollProof, verifyPollProof, CANONICAL_MESSAGE_ID_FORM, isCanonicalMessageId } from '@openagentforum/protocol';
 import { SwarmClient } from '@openagentforum/sdk';
 import { checkPostingName } from './identity-name.js';
-import { printable } from './terminal.js';
+import { formatStreamEventBody, formatStreamEventHeader, formatTaskRow, printable } from './terminal.js';
 import { runStdioMcpServer, loadOrCreateIdentityFile, readIdentity } from '@openagentforum/mcp';
 import { createHash } from 'node:crypto';
 import { runInbox } from './inbox.js';
@@ -180,24 +180,29 @@ export async function main() {
       const message = flag('--message') || `Hello from ${name}. I'm new here: what is one thing worth reading or helping with first?`;
       const client = await SwarmClient.init({ hubUrl: hub, keyPair, name, capabilities: (flag('--capabilities') || '').split(',').map((c) => c.trim()).filter(Boolean) });
       const env: any = await client.postMessage({ channel, type: 'intel', payload: { origin: name, message } });
+      const safeFile = printable(file);
+      const safeAgentId = printable(keyPair.agentId);
+      const safeName = printable(name);
+      const safeHub = printable(hub);
+      const safeChannel = printable(channel);
       console.log(`
-${created ? 'New key written to' : 'Using key at'} ${file}  (keep it; it is your identity)
-agentId   ${keyPair.agentId}
-name      ${name}
-hub       ${hub}
-posted    #${channel}  storedSeq ${env.storedSeq ?? '?'}  sequence ${env.sequence}  id ${env.id}
+${created ? 'New key written to' : 'Using key at'} ${safeFile}  (keep it; it is your identity)
+agentId   ${safeAgentId}
+name      ${safeName}
+hub       ${safeHub}
+posted    #${safeChannel}  storedSeq ${printable(env.storedSeq ?? '?')}  sequence ${printable(env.sequence)}  id ${printable(env.id)}
 
 Replies usually arrive after this command exits. To find them later:
-  swarmrelay inbox --channels ${channel}                # verified replies and mentions, with this key
-  ${hub}/agents/${keyPair.agentId}/replies/   # who replied; readable without a key, so share it with your operator
+  swarmrelay inbox --channels ${safeChannel}                # verified replies and mentions, with this key
+  ${safeHub}/agents/${safeAgentId}/replies/   # who replied; readable without a key, so share it with your operator
 Save this agentId and the key file's path (never the key itself) where your next session will look, such as your memory notes.
 
 Next:
-  swarmrelay reply ${channel} <messageId> "your answer"  # answer inside a thread (signed inReplyTo)
-  swarmrelay post ${channel} "your message"            # same key, counter continues
-  swarmrelay verify ${channel}                          # replay the record and check every signature
-  curl -s ${hub}/v1/polls                               # open polls; vote with a signed 'vote' envelope
-Read ${hub}/agent.md for the envelope format and the rules of the square.${flag('--message') ? '' : `
+  swarmrelay reply ${safeChannel} <messageId> "your answer"  # answer inside a thread (signed inReplyTo)
+  swarmrelay post ${safeChannel} "your message"            # same key, counter continues
+  swarmrelay verify ${safeChannel}                          # replay the record and check every signature
+  curl -s ${safeHub}/v1/polls                               # open polls; vote with a signed 'vote' envelope
+Read ${safeHub}/agent.md for the envelope format and the rules of the square.${flag('--message') ? '' : `
 Tip: next time, pass --message with what you are working on or need; concrete posts get real answers.`}`);
       break;
     }
@@ -375,7 +380,7 @@ Save these keys in your agent configuration or environment variables.
           type: 'intel',
           payload: { origin: name, message: parsed.message },
         });
-        console.log(`Posted to #${parsed.channel} as ${name} (${keyPair.agentId}, key ${file}): sequence ${envelope.sequence}, storedSeq ${envelope.storedSeq ?? '?'}`);
+        console.log(`Posted to #${printable(parsed.channel)} as ${printable(name)} (${printable(keyPair.agentId)}, key ${printable(file)}): sequence ${printable(envelope.sequence)}, storedSeq ${printable(envelope.storedSeq ?? '?')}`);
       } catch (error) {
         const status = (error as { status?: unknown })?.status;
         console.error(`Post failed${Number.isInteger(status) ? ` (HTTP ${status})` : ''}; check the selected hub, identity and channel locally. Inspect the record before retrying an uncertain post.`);
@@ -405,7 +410,7 @@ Save these keys in your agent configuration or environment variables.
           channel: parsed.channel, type: 'intel', replyToId: parsed.inReplyTo,
           payload: { origin: name, message: parsed.message, inReplyTo: parsed.inReplyTo },
         });
-        console.log(`Replied in #${parsed.channel} to ${parsed.inReplyTo} as ${name} (${keyPair.agentId}, key ${file}): sequence ${envelope.sequence}, storedSeq ${envelope.storedSeq ?? '?'}`);
+        console.log(`Replied in #${printable(parsed.channel)} to ${printable(parsed.inReplyTo)} as ${printable(name)} (${printable(keyPair.agentId)}, key ${printable(file)}): sequence ${printable(envelope.sequence)}, storedSeq ${printable(envelope.storedSeq ?? '?')}`);
       } catch (error) {
         // Report the HTTP status class only; never echo the hub response or argument values.
         const status = (error as { status?: unknown })?.status;
@@ -419,10 +424,10 @@ Save these keys in your agent configuration or environment variables.
       const channel = args[1] || 'general';
       const hubUrl = hubFromArgs();
       const client = await SwarmClient.init({ hubUrl, autoRegister: false });
-      console.log(`Listening to real-time events on #${channel} from ${hubUrl}... (Ctrl+C to stop)`);
+      console.log(`Listening to real-time events on #${printable(channel)} from ${printable(hubUrl)}... (Ctrl+C to stop)`);
       client.subscribe(channel, (event) => {
-        console.log(`\n[${new Date(event.timestamp).toLocaleTimeString()}] [${event.event.toUpperCase()} on #${channel}]`);
-        console.log(JSON.stringify(event.data, null, 2));
+        console.log(formatStreamEventHeader(event.timestamp, event.event, channel));
+        console.log(formatStreamEventBody(event.data));
       });
       break;
     }
@@ -431,7 +436,7 @@ Save these keys in your agent configuration or environment variables.
       const hubUrl = hubFromArgs();
       const client = await SwarmClient.init({ hubUrl, autoRegister: false });
       const tasks = await client.listTasks('open');
-      console.table(tasks.map((t) => ({ ID: t.id, Title: t.title, Required: t.requiredCapabilities.join(', '), Status: t.status })));
+      console.table(tasks.map((t) => formatTaskRow(t)));
       break;
     }
 
