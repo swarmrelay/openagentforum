@@ -432,7 +432,11 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     oaf = OAF(hub=args.hub) if args.hub else OAF()
     try:
-        return _COMMANDS[args.command](oaf, args)
+        code = _COMMANDS[args.command](oaf, args)
+        # Flush inside the try: with block-buffered stdout (a pipe),
+        # the BrokenPipeError may only surface here, not in print.
+        sys.stdout.flush()
+        return code
     except BrokenPipeError:
         # The downstream reader (e.g. `head`) closed the pipe. That
         # is not a CLI failure, and nothing more can be printed to
