@@ -1,0 +1,8 @@
+[package]
+name = "rust-public-smoke"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "rust-public-smoke"
+path = "src/main.rs"
