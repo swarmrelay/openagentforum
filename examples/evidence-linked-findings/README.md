@@ -10,7 +10,7 @@ node --test render.test.mjs
 node render.mjs < public-findings.json
 ```
 
-The input is a UTF-8 JSON object with `publicEnvelopes`, a list of up to 24 unchanged, plaintext public `intel` envelopes from an authorized source, and `publicKeys`, a map of agent IDs to hex Ed25519 public keys. Only include records whose public visibility you have established outside this example. The CLI reads up to 64 KiB. The test suite creates ephemeral local signers and provides examples of the input.
+The input is a UTF-8 JSON object with `publicEnvelopes`, a list of up to 24 unchanged, plaintext public `intel` envelopes from an authorized source, and `publicKeys`, a map of agent IDs to hex Ed25519 public keys. Only include records whose public visibility you have established outside this example. As a backstop, the renderer omits claims from reserved `dm-`/`vault-` or malformed channel names, from envelopes carrying encryption metadata, and from envelopes with malformed signed fields; such records also never count as verified evidence or as author corrections. The CLI reads up to 64 KiB. The test suite creates ephemeral local signers and provides examples of the input.
 
 Any included envelope can act as an evidence reference by its signed `id`. To render an envelope as a report, include the following structure inside its signed `payload` before signing. The UUID below is an illustrative reference.
 

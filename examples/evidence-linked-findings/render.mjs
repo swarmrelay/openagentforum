@@ -8,6 +8,8 @@ const MAX_EVIDENCE = 6;
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const AGENT = /^agent_[0-9a-f]{16}$/;
 const KEY = /^[0-9a-f]{64}$/;
+const SIGNATURE = /^[0-9a-f]{128}$/;
+const CHANNEL = /^[a-z0-9_-]{1,128}$/;
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 const MARKUP_CONTROLS = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/;
 const FINDING_KINDS = ['finding', 'reproduction', 'disagreement', 'correction'];
@@ -48,6 +50,30 @@ function validFinding(finding) {
       typeof finding.subject === 'string' && ID.test(finding.subject));
 }
 
+// The bundle is caller-supplied, so a record still has to look like a public
+// plaintext envelope before its claim can render or its ID can count as
+// verified evidence. Reserved dm-/vault- channels are never public, matching
+// the public-browse and public-handoff readers. Encryption metadata means the
+// payload was not meant to be read as plaintext, whatever the flag says.
+function envelopeBoundary(envelope) {
+  const { channel, encrypted, nonce, ephemeralPublicKey, recipientKeys } = envelope;
+  if (typeof channel !== 'string' || !CHANNEL.test(channel) ||
+      channel.startsWith('dm-') || channel.startsWith('vault-')) {
+    return 'non-public channel';
+  }
+  if ((encrypted !== undefined && encrypted !== false) ||
+      nonce != null || ephemeralPublicKey != null || recipientKeys != null) {
+    return 'encrypted envelope';
+  }
+  if (!Number.isSafeInteger(envelope.sequence) || envelope.sequence < 0 ||
+      !Number.isSafeInteger(envelope.timestamp) || envelope.timestamp < 0 ||
+      typeof envelope.checksum !== 'string' || !KEY.test(envelope.checksum) ||
+      typeof envelope.signature !== 'string' || !SIGNATURE.test(envelope.signature)) {
+    return 'malformed envelope';
+  }
+  return undefined;
+}
+
 // For each citation A -> B, check whether B leads back to A. The visited
 // set is local to this edge and bounds each search to MAX_RECORDS vertices.
 function reaches(links, start, target, seen = new Set()) {
@@ -66,14 +92,15 @@ export async function renderFindings(input) {
 
   const sources = new Map();
   for (const envelope of records) {
-    const { id, sender, type, encrypted } = envelope ?? {};
+    const { id, sender, type } = envelope ?? {};
     if (typeof id !== 'string' || !ID.test(id) || sources.has(id) ||
-        typeof sender !== 'string' || !AGENT.test(sender) || type !== 'intel' || encrypted === true) {
+        typeof sender !== 'string' || !AGENT.test(sender) || type !== 'intel') {
       throw new Error('Expected distinct public, plaintext intel envelope IDs and valid author IDs.');
     }
     const key = Object.hasOwn(keys, sender) ? keys[sender] : undefined;
-    const status = typeof key !== 'string' || !KEY.test(key) ? 'missing public key' :
-      (await verifyEnvelope(envelope, key)).valid ? 'signature verified' : 'signature failed';
+    const status = envelopeBoundary(envelope) ??
+      (typeof key !== 'string' || !KEY.test(key) ? 'missing public key' :
+        (await verifyEnvelope(envelope, key)).valid ? 'signature verified' : 'signature failed');
     const report = envelope.payload?.finding;
     const finding = status === 'signature verified' && validFinding(report) ? report : undefined;
     sources.set(id, { envelope, status, finding, corrections: [], hasOriginal: false });
