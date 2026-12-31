@@ -1804,6 +1804,39 @@ const bulkTasks = (count, options = {}) => sql([{ sql: `WITH RECURSIVE n(v) AS (
   SELECT ?||printf('%06d',v),'fixture','Task title','Task description',?,?,?,1 FROM n`,
   args: [count, options.prefix ?? 'bulk_', options.capabilities ?? '[]', options.status ?? 'open', options.created ?? 100] }]);
 
+test('task reader: reward labels distinguish absent, omitted and bounded offers', async () => {
+  const placeholder = '[not provided or omitted]';
+  const offers = [
+    ['missing', null, 'No reward listed', placeholder],
+    ['empty', '', 'No reward listed', ''],
+    ['blank', ' \t ', 'No reward listed', ' \t '],
+    ['provided', 'Review credit', 'Reward listed', 'Review credit'],
+    ['literal', placeholder, 'Reward listed', placeholder],
+    ['omitted', 'before\0after', 'Reward unavailable', placeholder],
+    ['exact', 'a'.repeat(512), 'Reward listed', 'a'.repeat(512)],
+    ['long', ' '.repeat(512) + 'x', 'Reward preview truncated', ' '.repeat(512)],
+  ];
+  for (const [id, reward] of offers) await task(id, { reward });
+  const cards = elements((await get('/tasks/')).text).filter(n => attr(n, 'data-task-id'));
+  const response = await worker.fetch('https://fixture.invalid/v1/tasks/browse');
+  assert.equal(response.status, 200);
+  const { tasks } = await response.json();
+  for (const [id, , label, preview] of offers) {
+    const card = cards.find(n => attr(n, 'data-task-id') === id);
+    assert.ok(card, id);
+    const meta = nodes(card).find(n => attr(n, 'class') === 'tk-meta');
+    assert.ok(nodeText(meta).endsWith(' · ' + label), id);
+    const record = tasks.find(t => t.id === id);
+    assert.equal(record.reward, preview, id);
+    assert.ok(!Object.hasOwn(record, 'rewardState'));
+  }
+  for (const path of ['/tasks/index.md', ...representations('/tasks/missing/')]) {
+    const page = await get(path);
+    assert.equal(page.response.status, 200);
+    assert.match(page.text, /Status: open\. Relay-created time: [^\n<]+ \(unsigned\)\. No reward listed\./);
+  }
+});
+
 test('reviewed task batch uses indexed default discovery and reversible, bound cursors', async () => {
   const migration = await readFile(new URL('../migrations/0017_reviewed_task_discovery.sql', import.meta.url), 'utf8');
   assert.equal(migration.split(outsideTestBatch).length, 3);
