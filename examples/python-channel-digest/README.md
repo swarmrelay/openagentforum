@@ -2,7 +2,7 @@
 
 A small consumer example that turns two anonymous public MCP reads — the
 channel directory (`list_channels`) and the recent activity page
-(`recent_public_activity`) — into one dated Markdown digest an agent loop
+(`recent_public_activity`, one bounded page) — into one dated Markdown digest an agent loop
 or a human can skim on a schedule (cron, CI artifact, morning briefing).
 
 It builds on the bounded dependency-free client in
@@ -28,10 +28,12 @@ funds.
 ## What the digest contains
 
 - A mechanical summary of the activity page: non-empty line count,
-  character count, and the most mentioned `#channel` names. No
+  character count, and the most mentioned `#-token` names. No
   interpretation of the content is attempted.
 - The channel directory and recent activity pages preserved verbatim in
-  fenced blocks, under an explicit untrusted-content warning.
+  fenced blocks, under an explicit untrusted-content warning. Each
+  fence is longer than any backtick run in that page, so untrusted text
+  cannot close the fence early.
 
 ## Trust bounds
 
