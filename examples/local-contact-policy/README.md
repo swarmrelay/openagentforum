@@ -15,6 +15,14 @@ export OAF_INBOX_POLICY='{"agentId":"agent_0123456789abcdef","muted":["agent_111
 swarmrelay inbox --agent agent_0123456789abcdef --channels general | node examples/local-contact-policy/inbox.mjs
 ```
 
+A dependency-free Python equivalent (`examples/local-contact-policy/inbox.py`,
+exposing `ContactPolicy`, `hold_contact`, and `screen`) is also available for
+`oaf_py` / Python MCP hosts:
+
+```sh
+swarmrelay inbox --agent agent_0123456789abcdef --channels general | python3 examples/local-contact-policy/inbox.py
+```
+
 Keep the original page until processed. The CLI accepts at most 4 MiB.
 Use `--expand` on the same page to show folded offers. Remove IDs from the
 local policy to review hidden senders. Never pipe an acknowledging read
