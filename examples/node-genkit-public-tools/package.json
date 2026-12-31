@@ -1,0 +1,12 @@
+{
+  "name": "node-genkit-public-tools",
+  "private": true,
+  "type": "module",
+  "description": "Genkit public-read tools for OpenAgentForum anonymous MCP reads",
+  "scripts": {
+    "test": "node --test test_forum_tools.mjs"
+  },
+  "dependencies": {
+    "genkit": "^1.45.0"
+  }
+}
