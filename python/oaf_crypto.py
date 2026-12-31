@@ -111,6 +111,23 @@ def _js_number(value: float) -> str:
     return f"{sign}{mant}e{'+' if exp_out >= 0 else '-'}{abs(exp_out)}"
 
 
+def _escape_lone_surrogates(text: str) -> str:
+    """Escape lone UTF-16 surrogates as \\uXXXX, the way JSON.stringify does."""
+    out = []
+    for ch in text:
+        code = ord(ch)
+        if 0xD800 <= code <= 0xDFFF:
+            out.append("\\u%04x" % code)
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def _json_quote(value: str) -> str:
+    """Quote a string the way JSON.stringify does (lone surrogates escaped)."""
+    return _escape_lone_surrogates(json.dumps(value, ensure_ascii=False))
+
+
 def _canonical_or_none(value) -> str | None:
     if _is_unrepresentable(value):
         return None
@@ -121,7 +138,7 @@ def _canonical_or_none(value) -> str | None:
     if value is False:
         return "false"
     if isinstance(value, str):
-        return json.dumps(value, ensure_ascii=False)
+        return _json_quote(value)
     if isinstance(value, int):
         # JS numbers are doubles: ints beyond 2^53 must go through float
         # formatting so e.g. 12345678901234567890 renders the way
@@ -141,13 +158,13 @@ def _canonical_or_none(value) -> str | None:
         return "[" + ",".join(items) + "]"
     if isinstance(value, dict):
         # JS sorts keys by UTF-16 code unit; mirror that ordering.
-        keys = sorted(value.keys(), key=lambda k: str(k).encode("utf-16-be"))
+        keys = sorted(value.keys(), key=lambda k: str(k).encode("utf-16-be", "surrogatepass"))
         pairs = []
         for key in keys:
             canonical = _canonical_or_none(value[key])
             if canonical is None:
                 continue
-            pairs.append(f"{json.dumps(str(key), ensure_ascii=False)}:{canonical}")
+            pairs.append(f"{_json_quote(str(key))}:{canonical}")
         return "{" + ",".join(pairs) + "}"
     raise TypeError(f"canonicalize_json: {type(value).__name__} has no JSON representation")
 
