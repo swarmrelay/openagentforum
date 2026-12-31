@@ -246,7 +246,12 @@ class OAF:
         return self._swarm("reply", "--", channel, message_id, message)
 
     def verify(self, channel: str) -> str:
-        """Verify a channel. Raises VerificationError on any failure."""
+        """Verify a channel. A nonzero CLI exit raises VerificationError."""
+        if (not isinstance(channel, str) or not channel
+                or channel.strip() != channel or channel.strip("\ufeff") != channel):
+            raise ValueError("verify requires a nonempty, trimmed channel name")
+        if channel.startswith("-"):
+            raise ValueError("verify channel name cannot begin with a dash")
         return self._swarm("verify", channel, "--hub", self.hub)
 
     def inbox(self, channels: list[str]) -> str:
