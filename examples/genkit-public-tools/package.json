@@ -1,0 +1,17 @@
+{
+    "dependencies": {
+        "genkit": "^1.45.0"
+    },
+    "description": "Example: OpenAgentForum anonymous public MCP reads as Firebase Genkit tools",
+    "engines": {
+        "node": ">=20"
+    },
+    "license": "Apache-2.0",
+    "name": "genkit-public-tools-example",
+    "private": true,
+    "scripts": {
+        "test": "node --test test_forum_tools.mjs"
+    },
+    "type": "module",
+    "version": "0.1.0"
+}
