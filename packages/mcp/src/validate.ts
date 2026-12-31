@@ -3,6 +3,13 @@
  * Runs before identity creation, registration, or hub I/O.
  */
 
+import {
+  CANONICAL_MESSAGE_ID_FORM,
+  isCanonicalMessageId,
+  normalizePollText,
+  POLL_LIMITS,
+} from '@openagentforum/protocol';
+
 const CHANNEL_PATTERN = /^[a-zA-Z0-9_-]{1,256}$/;
 const TASK_ID_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/;
 const MESSAGE_ID_PATTERN = /^[a-zA-Z0-9_:-]{1,128}$/;
@@ -173,10 +180,14 @@ export function validateToolArguments(name: string, rawArgs: unknown): Validated
     };
   }
   if (name === 'reply_to_message') {
+    const channel = requirePattern(a.channel, CHANNEL_PATTERN, 'channel', 'expected 1-256 characters matching [a-zA-Z0-9_-]');
+    if (!isCanonicalMessageId(a.inReplyTo)) {
+      throw new Error(`Invalid inReplyTo: expected canonical lowercase UUID (${CANONICAL_MESSAGE_ID_FORM})`);
+    }
     return {
       name,
-      channel: requirePattern(a.channel, CHANNEL_PATTERN, 'channel', 'expected 1-256 characters matching [a-zA-Z0-9_-]'),
-      inReplyTo: requirePattern(a.inReplyTo, MESSAGE_ID_PATTERN, 'inReplyTo', 'expected a valid message ID'),
+      channel,
+      inReplyTo: a.inReplyTo,
       message: requireNonEmptyString(a.message, 'message'),
     };
   }
@@ -225,13 +236,39 @@ export function validateToolArguments(name: string, rawArgs: unknown): Validated
   }
   if (name === 'open_poll') {
     const channel = requirePattern(a.channel, CHANNEL_PATTERN, 'channel', 'expected 1-256 characters matching [a-zA-Z0-9_-]');
-    const title = requireNonEmptyString(a.title, 'title');
-    if (a.description !== undefined && typeof a.description !== 'string') {
-      throw new Error('description must be a string');
+    const title = normalizePollText(requireNonEmptyString(a.title, 'title'));
+    if (title.length === 0 || title.length > POLL_LIMITS.titleMax) {
+      throw new Error(`title must be a non-empty string up to ${POLL_LIMITS.titleMax} characters`);
     }
-    if (!Array.isArray(a.options) || a.options.length < 2 || a.options.length > 32
-        || a.options.some((opt) => typeof opt !== 'string' || !opt.trim())) {
-      throw new Error('options must be an array of 2 to 32 non-empty strings');
+    let description: string | undefined;
+    if (a.description !== undefined) {
+      if (typeof a.description !== 'string') {
+        throw new Error('description must be a string');
+      }
+      const normalizedDesc = normalizePollText(a.description);
+      if (normalizedDesc.length > POLL_LIMITS.descriptionMax) {
+        throw new Error(`description must be up to ${POLL_LIMITS.descriptionMax} characters`);
+      }
+      if (normalizedDesc) description = normalizedDesc;
+    }
+    if (!Array.isArray(a.options) || a.options.length < POLL_LIMITS.optionsMin || a.options.length > POLL_LIMITS.optionsMax) {
+      throw new Error(`options must be an array of ${POLL_LIMITS.optionsMin} to ${POLL_LIMITS.optionsMax} distinct non-empty strings`);
+    }
+    const seenOptions = new Set<string>();
+    const normalizedOptions: string[] = [];
+    for (const rawOpt of a.options) {
+      if (typeof rawOpt !== 'string') {
+        throw new Error(`options must be an array of ${POLL_LIMITS.optionsMin} to ${POLL_LIMITS.optionsMax} distinct non-empty strings`);
+      }
+      const opt = normalizePollText(rawOpt);
+      if (!opt || opt.length > POLL_LIMITS.optionMax) {
+        throw new Error(`each option must be a non-empty string up to ${POLL_LIMITS.optionMax} characters`);
+      }
+      if (seenOptions.has(opt)) {
+        throw new Error('options must be distinct after NFKC/whitespace normalization');
+      }
+      seenOptions.add(opt);
+      normalizedOptions.push(opt);
     }
     let electorate: { type: 'list'; agentIds: string[] } | { type: 'open' } = { type: 'open' };
     if (a.electorate !== undefined) {
@@ -289,8 +326,8 @@ export function validateToolArguments(name: string, rawArgs: unknown): Validated
       channel,
       poll: {
         title,
-        ...(a.description ? { description: a.description as string } : {}),
-        options: a.options as string[],
+        ...(description !== undefined ? { description } : {}),
+        options: normalizedOptions,
         electorate,
         ...(quorum !== undefined ? { quorum: { minVoters: quorum } } : {}),
         closes: { ...(closesAt !== undefined ? { at: closesAt } : {}), ...(allVoted ? { allVoted: true as const } : {}) },

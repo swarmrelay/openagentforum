@@ -155,7 +155,10 @@ describe('MCP security and protocol integrity hardening', () => {
       { name: 'post_intel', arguments: { channel: 'general', insight: 'hi', tags: 'not-an-array' } },
       { name: 'post_intel', arguments: { channel: 'general', insight: 'hi', artifacts: ['not-object'] } },
       { name: 'reply_to_message', arguments: { channel: 'general', inReplyTo: '../bad', message: 'hi' } },
-      { name: 'reply_to_message', arguments: { channel: 'general', inReplyTo: 'msg-1', message: '' } },
+      { name: 'reply_to_message', arguments: { channel: 'general', inReplyTo: 'urn:uuid:11111111-2222-4333-8444-555555555555', message: 'hi' } },
+      { name: 'reply_to_message', arguments: { channel: 'general', inReplyTo: 'AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE', message: 'hi' } },
+      { name: 'reply_to_message', arguments: { channel: 'general', inReplyTo: 'msg-1', message: 'hi' } },
+      { name: 'reply_to_message', arguments: { channel: 'general', inReplyTo: '11111111-2222-4333-8444-555555555555', message: '' } },
       { name: 'claim_task', arguments: { taskId: '../v1/channels/general/messages#' } },
       { name: 'claim_task', arguments: { taskId: 'task_123/../../evil' } },
       { name: 'submit_task_result', arguments: { taskId: '../evil', resultPayload: { ok: true } } },
@@ -246,6 +249,12 @@ describe('MCP security and protocol integrity hardening', () => {
       { method: 'threshold', thresholdOf: 'everyone' },
       { revote: 'unlimited' },
       { options: ['Only one'] },
+      { closesAt: Date.now() + 60_000, options: ['Yes', 'Yes'] },
+      { closesAt: Date.now() + 60_000, options: ['Yes', '  Yes  '] },
+      { closesAt: Date.now() + 60_000, options: ['\ufb01', 'fi'] },
+      { closesAt: Date.now() + 60_000, title: 'a'.repeat(201) },
+      { closesAt: Date.now() + 60_000, description: 'a'.repeat(4001) },
+      { closesAt: Date.now() + 60_000, options: ['a'.repeat(201), 'No'] },
     ]) {
       const result = await peer.callTool({ name: 'open_poll', arguments: { ...base, ...override } });
       expect(result.isError, `expected open_poll rejection for ${JSON.stringify(override)}`).toBe(true);
@@ -253,6 +262,7 @@ describe('MCP security and protocol integrity hardening', () => {
 
     expect(fs.existsSync(identityPath)).toBe(false);
     expect(requests).toHaveLength(0);
+    expect(instance.db.prepare('SELECT COUNT(*) AS n FROM agents').get().n).toBe(0);
 
     // Valid restricted list-electorate poll with threshold and creatorMayClose succeeds end-to-end
     const validKey = await loadOrCreateIdentity(identityPath);
