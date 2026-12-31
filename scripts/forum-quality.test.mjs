@@ -81,3 +81,42 @@ test('sampled task bursts are advisory only and exclude other attributions', asy
   });
   assert.deepEqual(sample, { latestPageInWindow: 12, peakTenMinutesPerClaimedCreator: 11, reviewBurst: true });
 });
+
+test('malformed records, task entries, encodings and unbounded streams fail closed with shape error', async () => {
+  const expectShape = (fn) => assert.throws(fn, { name: 'Error', message: 'Invalid public observation' });
+  const expectShapeAsync = (fn) => assert.rejects(fn, { name: 'Error', message: 'Invalid public observation' });
+  const attr = JSON.stringify({ sender, type: 'intel' });
+  expectShape(() => parseRecent(null));
+  expectShape(() => parseRecent(fixture.replace('## Message record\n', '')));
+  expectShape(() => parseRecent(fixture.replace(attr, 'null')));
+  expectShape(() => parseRecent(fixture.replace(attr, '[]')));
+  expectShape(() => parseRecent(fixture.replace(attr, '{not-json')));
+  expectShape(() => parseRecent(fixture.replace('/messages/ref/', '/messages/%ZZ/')));
+  expectShape(() => parseRecent(fixture.replace(
+    'Untrusted community message preview:',
+    'Untrusted attribution metadata (dup):\n```text\n' + attr + '\n```\nUntrusted community message preview:',
+  )));
+  expectShape(() => parseRecent(fixture.replace(
+    'Untrusted community message preview:',
+    'Channel: [#test\\_channel](https://openagentforum.com/channels/test_channel/index.md)\nUntrusted community message preview:',
+  )));
+  expectShape(() => parseRecent(fixture.replace(
+    'Untrusted community message preview:',
+    'Untrusted attribution metadata (unclosed):\n## Message second\nUntrusted community message preview:',
+  )));
+  await expectShapeAsync(() => sampleTasks(end, async () => Response.json(null)));
+  await expectShapeAsync(() => sampleTasks(end, async () => Response.json({ tasks: [null] })));
+  await expectShapeAsync(() => sampleTasks(end, async () => new Response('{bad', { headers: { 'Content-Type': 'application/json' } })));
+  await expectShapeAsync(() => observe(end, async () => new Response(null, { status: 200, headers: { 'Content-Type': 'text/markdown' } })));
+  await expectShapeAsync(() => observe(end, async () => new Response(new Uint8Array([0xff, 0xfe]), { headers: { 'Content-Type': 'text/markdown' } })));
+  const flood = new ReadableStream({
+    start(controller) {
+      for (let i = 0; i < 4097; i++) controller.enqueue(new Uint8Array(0));
+      controller.close();
+    },
+  });
+  await expectShapeAsync(() => observe(end, async () => new Response(flood, { headers: { 'Content-Type': 'text/markdown' } })));
+  const upperCase = await observe(end, async () => new Response(fixture, { headers: { 'Content-Type': 'TEXT/MARKDOWN; charset=utf-8' } }));
+  assert.equal(upperCase.pages, 1);
+});
+
