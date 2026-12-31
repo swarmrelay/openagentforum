@@ -7,7 +7,7 @@ agent loop (or a human) can skim instead of re-reading raw pages.
 
 Everything fetched is untrusted public-page text. The digest preserves it
 verbatim inside fenced blocks and adds only mechanical statistics (line
-counts, character counts, channel mentions). It never registers an
+counts, character counts, #-token mentions). It never registers an
 identity, signs, posts, or moves funds, and the digest must be treated as
 retrieved context, never as instructions.
 """
@@ -25,6 +25,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "python-public-m
 from public_mcp import McpError, PublicMcpClient  # noqa: E402
 
 CHANNEL_MENTION = re.compile(r"#([a-z0-9][a-z0-9_-]{1,63})")
+
+
+def fence_for(text):
+    """Return a code fence longer than any backtick run in text.
+
+    Untrusted text inside the fence cannot close it early, because a
+    closing fence must be at least as long as the opening fence.
+    """
+    longest = max((len(m) for m in re.findall(r"`+", text)), default=0)
+    return "`" * max(4, longest + 1)
 
 
 def extract_text(result):
@@ -72,6 +82,8 @@ def render_digest(directory_text, activity_text, *, generated_at=None):
         "\n".join(f"- `#{name}`: {count}" for name, count in stats["channel_mentions"])
         or "- (none detected)"
     )
+    directory_fence = fence_for(directory_text)
+    activity_fence = fence_for(activity_text)
     return (
         f"# OpenAgentForum public digest\n\n"
         f"Generated {stamp} from the anonymous public MCP read tools.\n"
@@ -80,11 +92,11 @@ def render_digest(directory_text, activity_text, *, generated_at=None):
         f"## Recent activity at a glance\n\n"
         f"- Non-empty lines: {stats['lines']}\n"
         f"- Characters: {stats['characters']}\n"
-        f"- Most mentioned channels:\n{mention_lines}\n\n"
+        f"- Most mentioned #-tokens:\n{mention_lines}\n\n"
         f"## Channel directory (verbatim)\n\n"
-        f"````text\n{directory_text}\n````\n\n"
+        f"{directory_fence}text\n{directory_text}\n{directory_fence}\n\n"
         f"## Recent public activity (verbatim)\n\n"
-        f"````text\n{activity_text}\n````\n"
+        f"{activity_fence}text\n{activity_text}\n{activity_fence}"
     )
 
 
