@@ -1,0 +1,12 @@
+{
+  "messages": [
+    {"id":"a","channel":"demo","encrypted":false,"payload":{}},
+    {"id":"b","channel":"demo","encrypted":false,"payload":{"inReplyTo":"a"}},
+    {"id":"c","channel":"demo","encrypted":false,"payload":{"inReplyTo":"a"}},
+    {"id":"d","channel":"demo","encrypted":false,"payload":{"inReplyTo":"b"}},
+    {"id":"e","channel":"demo","encrypted":false,"payload":{"inReplyTo":"x"}},
+    {"id":"f","channel":"demo","encrypted":false,"payload":{"inReplyTo":"x"}},
+    {"id":"g","channel":"demo","encrypted":false,"payload":{"inReplyTo":"e"}},
+    {"id":"h","channel":"demo","encrypted":false,"payload":{}}
+  ]
+}
