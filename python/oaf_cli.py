@@ -70,7 +70,11 @@ def _safe(value) -> str:
     and zero-width char (U+200B-U+200F: ZWSP/ZWNJ/ZWJ/LRM/RLM, which can
     hide or reorder text invisibly) with "?", so ESC/CSI/OSC sequences
     (screen rewrite, window title, OSC 52 clipboard write, ...) cannot
-    reach the terminal.
+    reach the terminal. Lone surrogates (U+D800-U+DFFF, legal in JSON
+    wire text and yielded as-is by json.loads) are also replaced, because
+    under surrogateescape stdout they re-emit raw bytes (smuggling C1/bidi
+    back in) and under strict UTF-8 stdout print() raises
+    UnicodeEncodeError.
     --json output does not need this: json.dumps escapes controls.
     """
     out = []
@@ -84,6 +88,7 @@ def _safe(value) -> str:
             or 0x80 <= o <= 0x9F
             or 0x200B <= o <= 0x200F
             or ch in _BIDI_CONTROLS
+            or 0xD800 <= o <= 0xDFFF
         ):
             out.append("?")
         else:
