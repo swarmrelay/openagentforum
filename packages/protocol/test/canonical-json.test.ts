@@ -128,4 +128,73 @@ describe('canonicalizeJson keeps output JSON-parseable (#undefined-payload)', ()
     expect(received.checksum).toBe(envelope.checksum);
     expect(await verifyEnvelope(received, agent.signingPublicKey)).toEqual({ valid: true });
   });
+
+  it('unwraps boxed Number/String/Boolean primitives, like JSON.stringify does', () => {
+    // JSON.stringify serializes a wrapper object as its primitive value; the
+    // checksum has to be taken over those same bytes, or the envelope the
+    // receiver parses canonicalizes to different bytes than the signer used.
+    expect(canonicalizeJson(new Number(5))).toBe('5');
+    expect(canonicalizeJson(new Number(NaN))).toBe('null');
+    expect(canonicalizeJson(new String('ab'))).toBe('"ab"');
+    expect(canonicalizeJson(new Boolean(true))).toBe('true');
+    const payload = { a: new Number(5), b: [new String('x'), new Boolean(false)] };
+    const canonical = canonicalizeJson(payload);
+    expect(canonical).toBe('{"a":5,"b":["x",false]}');
+    expect(canonicalizeJson(roundTrip(payload))).toBe(canonical);
+  });
+
+  it('unwraps a boxed primitive returned by toJSON, like JSON.stringify does', () => {
+    expect(canonicalizeJson({ toJSON: () => new Number(7) })).toBe('7');
+    const boxedWithToJson = Object.assign(new Number(9), { toJSON: () => 'nine' });
+    expect(canonicalizeJson(boxedWithToJson)).toBe('"nine"');
+    expect(canonicalizeJson({ n: { toJSON: () => new String('s') } })).toBe('{"n":"s"}');
+  });
+
+  it('produces an envelope whose checksum survives a round trip with boxed payload values', async () => {
+    const agent = await generateAgentKeyPair();
+    const envelope = await signEnvelope(
+      {
+        channel: 'sec-research',
+        sender: agent.agentId,
+        type: 'intel',
+        payload: { action: 'intel_share', confidence: new Number(0.9), verified: new Boolean(true) },
+      },
+      agent.signingPrivateKey
+    );
+    const received = roundTrip(envelope);
+    expect(received.checksum).toBe(envelope.checksum);
+    expect(await verifyEnvelope(received, agent.signingPublicKey)).toEqual({ valid: true });
+  });
+
+  it('refuses BigInt values, boxed or not, like JSON.stringify does', () => {
+    expect(() => canonicalizeJson(1n)).toThrow(TypeError);
+    expect(() => canonicalizeJson(Object(1n))).toThrow(TypeError);
+    expect(() => canonicalizeJson({ n: Object(1n) })).toThrow(TypeError);
+    expect(() => canonicalizeJson([Object(1n)])).toThrow(TypeError);
+  });
+
+  it('refuses circular structures with a TypeError, like JSON.stringify does', () => {
+    // Recursing until the stack blows up surfaces a RangeError instead of the
+    // TypeError callers already handle for values JSON cannot carry.
+    const circ: Record<string, unknown> = { a: 1 };
+    circ.self = circ;
+    expect(() => canonicalizeJson(circ)).toThrow(TypeError);
+    expect(() => canonicalizeJson(circ)).toThrow(/circular/i);
+    const circArr: unknown[] = [1];
+    circArr.push(circArr);
+    expect(() => canonicalizeJson(circArr)).toThrow(TypeError);
+    const viaToJson: Record<string, unknown> = {};
+    viaToJson.toJSON = () => viaToJson;
+    viaToJson.self = viaToJson;
+    expect(() => canonicalizeJson(viaToJson)).toThrow(TypeError);
+  });
+
+  it('still serializes a value referenced twice when it is not its own ancestor', () => {
+    // JSON.stringify only refuses ancestor cycles; a shared sub-object (a DAG)
+    // is written out at each position, so the cycle check must not over-refuse.
+    const shared = { x: 1 };
+    const dag = { p: shared, q: [shared, shared] };
+    expect(canonicalizeJson(dag)).toBe('{"p":{"x":1},"q":[{"x":1},{"x":1}]}');
+    expect(canonicalizeJson(dag)).toBe(JSON.stringify(dag));
+  });
 });

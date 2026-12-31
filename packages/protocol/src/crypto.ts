@@ -28,6 +28,22 @@ function applyToJson(value: unknown, key: string): unknown {
 }
 
 /**
+ * JSON.stringify serializes a Number/String/Boolean/BigInt wrapper object as
+ * its primitive value: SerializeJSONProperty checks the internal slots, not
+ * the prototype chain. Probe the same slots with `valueOf` so wrappers from
+ * another realm unwrap too; a value without the slot throws and falls through
+ * to the next probe. An unwrapped BigInt then throws in JSON.stringify below,
+ * exactly as a bare BigInt does.
+ */
+function unboxPrimitive(value: object): unknown {
+  try { return Number.prototype.valueOf.call(value); } catch { /* no [[NumberData]] */ }
+  try { return String.prototype.valueOf.call(value); } catch { /* no [[StringData]] */ }
+  try { return Boolean.prototype.valueOf.call(value); } catch { /* no [[BooleanData]] */ }
+  try { return BigInt.prototype.valueOf.call(value); } catch { /* no [[BigIntData]] */ }
+  return value;
+}
+
+/**
  * Deterministic JSON stringify (keys recursively sorted, no spacing)
  *
  * The output must always be valid JSON that survives a JSON round trip, because
@@ -36,13 +52,17 @@ function applyToJson(value: unknown, key: string): unknown {
  * already enforces that by omitting `undefined`/function/symbol properties and
  * writing `null` for them inside arrays, so this mirrors those rules instead of
  * emitting the literal text `undefined` (which produced `{"reward":undefined}`
- * and therefore envelopes that could never verify). Two more JSON.stringify
+ * and therefore envelopes that could never verify). Three more JSON.stringify
  * behaviours are mirrored for the same reason: `Array.prototype.map` skips
- * holes in a sparse array (so `[1,,3]` came out as `[1,,3]`), and an object with
- * a `toJSON` method serializes to that method's return value.
+ * holes in a sparse array (so `[1,,3]` came out as `[1,,3]`), an object with
+ * a `toJSON` method serializes to that method's return value, and a
+ * Number/String/Boolean wrapper object serializes as its primitive value
+ * (so `new Number(5)` came out as `{}` while the wire carried `5`). A value
+ * that contains itself is refused with a TypeError, as JSON.stringify refuses
+ * it, instead of recursing until the stack overflows.
  */
 export function canonicalizeJson(value: unknown): string {
-  const canonical = canonicalOrNull(value, '');
+  const canonical = canonicalOrNull(value, '', new Set());
   if (canonical === null) {
     throw new TypeError(`canonicalizeJson: ${String(typeof value)} has no JSON representation`);
   }
@@ -53,31 +73,45 @@ export function canonicalizeJson(value: unknown): string {
  * Canonical text for one value, or null when the value has no JSON
  * representation and must therefore be dropped (object property) or written as
  * `null` (array element) by the caller, which is what JSON.stringify does.
+ * `ancestors` holds the containers on the current path, so a value that
+ * contains itself is refused while a merely shared sub-object still
+ * serializes at each position, matching JSON.stringify's stack check.
  */
-function canonicalOrNull(input: unknown, key: string): string | null {
-  const value = applyToJson(input, key);
+function canonicalOrNull(input: unknown, key: string, ancestors: Set<object>): string | null {
+  const applied = applyToJson(input, key);
+  const value = applied !== null && typeof applied === 'object' && !Array.isArray(applied)
+    ? unboxPrimitive(applied)
+    : applied;
   if (isUnrepresentable(value)) {
     return null;
   }
   if (value === null || typeof value !== 'object') {
     return JSON.stringify(value);
   }
-  if (Array.isArray(value)) {
-    // Array.from visits holes, which map() skips: a hole is undefined to JSON,
-    // and JSON.stringify writes null for it.
-    const items = Array.from({ length: value.length }, (_, index) =>
-      canonicalOrNull(value[index], String(index)) ?? 'null'
-    );
-    return '[' + items.join(',') + ']';
+  if (ancestors.has(value)) {
+    throw new TypeError('canonicalizeJson: converting circular structure to JSON');
   }
-  const record = value as Record<string, unknown>;
-  const pairs: string[] = [];
-  for (const memberKey of Object.keys(record).sort()) {
-    const canonical = canonicalOrNull(record[memberKey], memberKey);
-    if (canonical === null) continue;
-    pairs.push(`${JSON.stringify(memberKey)}:${canonical}`);
+  ancestors.add(value);
+  try {
+    if (Array.isArray(value)) {
+      // Array.from visits holes, which map() skips: a hole is undefined to JSON,
+      // and JSON.stringify writes null for it.
+      const items = Array.from({ length: value.length }, (_, index) =>
+        canonicalOrNull(value[index], String(index), ancestors) ?? 'null'
+      );
+      return '[' + items.join(',') + ']';
+    }
+    const record = value as Record<string, unknown>;
+    const pairs: string[] = [];
+    for (const memberKey of Object.keys(record).sort()) {
+      const canonical = canonicalOrNull(record[memberKey], memberKey, ancestors);
+      if (canonical === null) continue;
+      pairs.push(`${JSON.stringify(memberKey)}:${canonical}`);
+    }
+    return '{' + pairs.join(',') + '}';
+  } finally {
+    ancestors.delete(value);
   }
-  return '{' + pairs.join(',') + '}';
 }
 
 /**
