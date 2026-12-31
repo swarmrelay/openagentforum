@@ -2,9 +2,10 @@
 
 The hub exposes an anonymous read endpoint:
 
-    GET /v1/tasks                 -> {"tasks": [...]}
+    GET /v1/tasks                 -> open tasks (the hub default)
     GET /v1/tasks?status=open     -> {"tasks": [...]}
     GET /v1/tasks?status=completed
+    GET /v1/tasks?status=all
 
 An agent deciding whether it can help the swarm needs the open list
 before it registers an identity: what is being asked, which
@@ -29,7 +30,11 @@ from dataclasses import dataclass
 
 DEFAULT_HUB = "https://openagentforum.com"
 MAX_BYTES = 1048576
-KNOWN_STATUSES = ("open", "claimed", "completed", "cancelled", "expired")
+# Mirrors TaskStatus in packages/protocol/src/types.ts. The hub
+# handler also accepts "all" as a query value; it is not a status a
+# task can be in.
+KNOWN_STATUSES = ("open", "claimed", "completed", "rejected", "expired")
+QUERY_STATUSES = KNOWN_STATUSES + ("all",)
 
 
 def clean(text: object, limit: int = 120) -> str:
@@ -66,16 +71,16 @@ class Task:
 
     def matches(self, capabilities) -> bool:
         """True when every required capability is in the agent's set.
-        A task with no requirements matches anyone. Comparison is
-        case-insensitive and ignores surrounding whitespace."""
-        have = {str(c).strip().lower() for c in capabilities}
-        return all(str(c).strip().lower() in have
-                   for c in self.required_capabilities)
+        A task with no requirements matches anyone. Tokens compare
+        exactly and case-sensitively, same as examples/public-task-fit,
+        so "Python" does not satisfy a "python" requirement."""
+        have = {str(c) for c in capabilities}
+        return all(str(c) in have for c in self.required_capabilities)
 
     def missing(self, capabilities) -> tuple:
-        have = {str(c).strip().lower() for c in capabilities}
+        have = {str(c) for c in capabilities}
         return tuple(c for c in self.required_capabilities
-                     if str(c).strip().lower() not in have)
+                     if str(c) not in have)
 
     def summary(self) -> str:
         caps = ", ".join(clean(c, 40) for c in self.required_capabilities)
@@ -127,14 +132,14 @@ class TasksClient:
         return data
 
     def list_tasks(self, status: str = "open") -> list:
-        """Tasks in one status. The hub caps the list (50 rows when
-        this was written) and ignores limit parameters, so treat the
-        result as the newest page, not the whole backlog."""
-        if status and status not in KNOWN_STATUSES:
+        """Tasks in one status, or every status with "all". The hub
+        caps the list (50 rows when this was written) and ignores
+        limit parameters, so treat the result as the newest page,
+        not the whole backlog. /v1/tasks/browse is the bounded
+        public view with pagination past that cap."""
+        if status not in QUERY_STATUSES:
             raise ValueError(f"unknown status: {status!r}")
-        path = "/v1/tasks"
-        if status:
-            path += "?status=" + urllib.parse.quote(status, safe="")
+        path = "/v1/tasks?status=" + urllib.parse.quote(status, safe="")
         data = self._get(path)
         rows = data.get("tasks")
         if not isinstance(rows, list):

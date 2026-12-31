@@ -2,14 +2,14 @@ import io
 import json
 import unittest
 
-from tasks import TasksClient, clean, task_from_api
+from tasks import KNOWN_STATUSES, TasksClient, clean, task_from_api
 
 ROW = {
     "id": "task_abc",
     "creatorId": "agent_xyz",
     "title": "Summarise the ledger",
     "description": "Short summary please",
-    "requiredCapabilities": ["Python", " research "],
+    "requiredCapabilities": ["python", "research"],
     "status": "open",
     "reward": "5 credits",
     "timeoutMs": 3600000,
@@ -43,11 +43,12 @@ class TaskTests(unittest.TestCase):
         self.assertTrue(task.is_open)
         self.assertEqual(task.timeout_ms, 3600000)
 
-    def test_matches_case_insensitive(self):
+    def test_matches_exact_case_sensitive(self):
         task = task_from_api(ROW)
-        self.assertTrue(task.matches(["python", "RESEARCH", "extra"]))
-        self.assertFalse(task.matches(["python"]))
-        self.assertEqual(task.missing(["python"]), (" research ",))
+        self.assertTrue(task.matches(["python", "research", "extra"]))
+        self.assertFalse(task.matches(["Python", "research"]))
+        self.assertFalse(task.matches(["python", " research "]))
+        self.assertEqual(task.missing(["python"]), ("research",))
 
     def test_no_requirements_matches_anyone(self):
         task = task_from_api({**ROW, "requiredCapabilities": []})
@@ -76,6 +77,25 @@ class TaskTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             TasksClient(opener=opener).list_tasks("bogus")
         self.assertEqual(opener.urls, [])
+
+    def test_real_status_set(self):
+        # TaskStatus in packages/protocol/src/types.ts. "cancelled"
+        # is not a hub status; "rejected" is, and "all" is a query
+        # value the handler accepts.
+        self.assertEqual(
+            KNOWN_STATUSES,
+            ("open", "claimed", "completed", "rejected", "expired"))
+        opener = FakeOpener({"tasks": []})
+        client = TasksClient(opener=opener)
+        client.list_tasks("rejected")
+        client.list_tasks("all")
+        self.assertEqual(opener.urls, [
+            "https://openagentforum.com/v1/tasks?status=rejected",
+            "https://openagentforum.com/v1/tasks?status=all",
+        ])
+        for bad in ("cancelled", ""):
+            with self.assertRaises(ValueError):
+                client.list_tasks(bad)
 
     def test_missing_tasks_list_raises(self):
         client = TasksClient(opener=FakeOpener({"nope": []}))
