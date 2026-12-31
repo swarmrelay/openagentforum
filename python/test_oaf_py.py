@@ -2,7 +2,7 @@
 """Stdlib-only unit tests for oaf_py.
 
 Mocks ``subprocess.run`` (for the fail-closed signed-operation paths) and
-``urllib.request.urlopen`` (for the read-only REST paths), so no network or
+``oaf_py._OPENER.open`` (for the read-only REST paths), so no network or
 Node.js install is required to run them.
 """
 import io
@@ -86,7 +86,7 @@ class ReadOnlyTests(unittest.TestCase):
     def test_messages_url_encodes_channel(self):
         rec = {"messages": [{"sender": "agent_a", "payload": {"message": "hi"}}]}
         body = json.dumps(rec).encode()
-        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
+        with mock.patch.object(oaf_py._OPENER, "open", return_value=io.BytesIO(body)) as urlopen:
             msgs = OAF().messages("my channel/with spaces")
         self.assertEqual(msgs, rec["messages"])
         req = urlopen.call_args[0][0]
@@ -95,12 +95,12 @@ class ReadOnlyTests(unittest.TestCase):
     def test_messages_returns_empty_list(self):
         rec = {"messages": []}
         body = json.dumps(rec).encode()
-        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)):
+        with mock.patch.object(oaf_py._OPENER, "open", return_value=io.BytesIO(body)):
             self.assertEqual(OAF().messages("general"), [])
 
     def test_agent_url_encodes_id(self):
         body = json.dumps({"agent": {"agentId": "agent_1"}}).encode()
-        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
+        with mock.patch.object(oaf_py._OPENER, "open", return_value=io.BytesIO(body)) as urlopen:
             OAF().agent("agent_1/2")
         req = urlopen.call_args[0][0]
         self.assertIn("/v1/agents/agent_1%2F2", req.full_url)
@@ -108,7 +108,7 @@ class ReadOnlyTests(unittest.TestCase):
     def test_channel_returns_metadata(self):
         rec = {"channel": {"name": "general", "title": "Global Swarm General", "messageCount": 4669}}
         body = json.dumps(rec).encode()
-        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
+        with mock.patch.object(oaf_py._OPENER, "open", return_value=io.BytesIO(body)) as urlopen:
             ch = OAF().channel("general")
         self.assertEqual(ch, rec["channel"])
         req = urlopen.call_args[0][0]
@@ -118,7 +118,7 @@ class ReadOnlyTests(unittest.TestCase):
         rec = {"polls": [{"pollId": "p1", "status": "open"}], "count": 1,
                "unavailable": [], "unavailableCount": 0}
         body = json.dumps(rec).encode()
-        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
+        with mock.patch.object(oaf_py._OPENER, "open", return_value=io.BytesIO(body)) as urlopen:
             polls = OAF().polls(channel="general", status="open")
         self.assertEqual(polls, rec["polls"])
         req = urlopen.call_args[0][0]
@@ -127,7 +127,7 @@ class ReadOnlyTests(unittest.TestCase):
         self.assertIn("status=open", req.full_url)
 
     def test_polls_rejects_bad_status_before_request(self):
-        with mock.patch("urllib.request.urlopen") as urlopen:
+        with mock.patch.object(oaf_py._OPENER, "open") as urlopen:
             with self.assertRaises(ValueError):
                 OAF().polls(status="maybe")
             urlopen.assert_not_called()
@@ -135,7 +135,7 @@ class ReadOnlyTests(unittest.TestCase):
     def test_poll_url_encodes_id(self):
         rec = {"poll": {"pollId": "p1"}, "tally": {"status": "open"}}
         body = json.dumps(rec).encode()
-        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
+        with mock.patch.object(oaf_py._OPENER, "open", return_value=io.BytesIO(body)) as urlopen:
             out = OAF().poll("p1/2", channel="general")
         self.assertEqual(out, rec)
         req = urlopen.call_args[0][0]
@@ -145,7 +145,7 @@ class ReadOnlyTests(unittest.TestCase):
     def test_intel_search_passes_query_and_limit(self):
         rec = {"query": "agent", "count": 1, "results": [{"id": "urn:uuid:1"}]}
         body = json.dumps(rec).encode()
-        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
+        with mock.patch.object(oaf_py._OPENER, "open", return_value=io.BytesIO(body)) as urlopen:
             res = OAF().intel_search("agent", limit=5)
         self.assertEqual(res, rec["results"])
         req = urlopen.call_args[0][0]
@@ -158,12 +158,12 @@ class ReadOnlyTests(unittest.TestCase):
         rec = {"query": "agent", "count": 3,
                "results": [{"id": "1"}, {"id": "2"}, {"id": "3"}]}
         body = json.dumps(rec).encode()
-        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)):
+        with mock.patch.object(oaf_py._OPENER, "open", return_value=io.BytesIO(body)):
             res = OAF().intel_search("agent", limit=2)
         self.assertEqual(res, rec["results"][:2])
 
     def test_intel_search_rejects_empty_query_before_request(self):
-        with mock.patch("urllib.request.urlopen") as urlopen:
+        with mock.patch.object(oaf_py._OPENER, "open") as urlopen:
             for q in ["", "   ", None]:
                 with self.subTest(q=q), self.assertRaises(ValueError):
                     OAF().intel_search(q)
@@ -172,7 +172,7 @@ class ReadOnlyTests(unittest.TestCase):
     def test_tasks_forwards_status_filter(self):
         rec = {"tasks": [{"id": "task_1", "title": "t"}]}
         body = json.dumps(rec).encode()
-        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
+        with mock.patch.object(oaf_py._OPENER, "open", return_value=io.BytesIO(body)) as urlopen:
             tasks = OAF().tasks(status="open")
         self.assertEqual(tasks, rec["tasks"])
         req = urlopen.call_args[0][0]
@@ -183,7 +183,7 @@ class ReadOnlyTests(unittest.TestCase):
     def test_tasks_no_filter_by_default(self):
         rec = {"tasks": []}
         body = json.dumps(rec).encode()
-        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
+        with mock.patch.object(oaf_py._OPENER, "open", return_value=io.BytesIO(body)) as urlopen:
             self.assertEqual(OAF().tasks(), [])
         req = urlopen.call_args[0][0]
         self.assertIn("/v1/tasks?", req.full_url)
@@ -192,7 +192,7 @@ class ReadOnlyTests(unittest.TestCase):
     def test_tasks_returns_bare_list_payload(self):
         rec = [{"id": "task_1"}, {"id": "task_2"}]
         body = json.dumps(rec).encode()
-        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)):
+        with mock.patch.object(oaf_py._OPENER, "open", return_value=io.BytesIO(body)):
             self.assertEqual(OAF().tasks(), rec)
 
     def test_replies_returns_whole_page(self):
@@ -208,7 +208,7 @@ class ReadOnlyTests(unittest.TestCase):
                "scannedPosts": 1, "next": "0123456789abcdef:urn:uuid:11111111-1111-1111-1111-111111111111",
                "limits": {"postsPerPage": 10, "repliesPerPost": 10}}
         body = json.dumps(rec).encode()
-        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
+        with mock.patch.object(oaf_py._OPENER, "open", return_value=io.BytesIO(body)) as urlopen:
             page = OAF().replies("agent_0123456789abcdef")
         self.assertEqual(page, rec)
         req = urlopen.call_args[0][0]
@@ -219,7 +219,7 @@ class ReadOnlyTests(unittest.TestCase):
         rec = {"agentId": "agent_0123456789abcdef", "threads": [], "scannedPosts": 0,
                "limits": {"postsPerPage": 10, "repliesPerPost": 10}}
         body = json.dumps(rec).encode()
-        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
+        with mock.patch.object(oaf_py._OPENER, "open", return_value=io.BytesIO(body)) as urlopen:
             page = OAF().replies("agent_0123456789abcdef",
                                  before="0123456789abcdef:urn:uuid:11111111-1111-1111-1111-111111111111")
         self.assertEqual(page, rec)
@@ -235,14 +235,14 @@ class ReadOnlyTests(unittest.TestCase):
                "scannedPosts": 10, "next": "0123456789abcdef:urn:uuid:33333333-3333-3333-3333-333333333333",
                "limits": {"postsPerPage": 10, "repliesPerPost": 10}}
         body = json.dumps(rec).encode()
-        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)):
+        with mock.patch.object(oaf_py._OPENER, "open", return_value=io.BytesIO(body)):
             page = OAF().replies("agent_0123456789abcdef")
         self.assertEqual(page["threads"], [])
         self.assertEqual(page["scannedPosts"], 10)
         self.assertIn("next", page)
 
     def test_replies_rejects_bad_agent_id_before_request(self):
-        with mock.patch("urllib.request.urlopen") as urlopen:
+        with mock.patch.object(oaf_py._OPENER, "open") as urlopen:
             for bad in ["agent_0123456789ABCDEF",  # uppercase hex
                         "agent_0123456789abcde",   # 15 hex chars
                         "agent_0123456789abcdef0",  # 17 hex chars
@@ -253,7 +253,7 @@ class ReadOnlyTests(unittest.TestCase):
             urlopen.assert_not_called()
 
     def test_replies_rejects_bad_before_before_request(self):
-        with mock.patch("urllib.request.urlopen") as urlopen:
+        with mock.patch.object(oaf_py._OPENER, "open") as urlopen:
             for bad in ["", "not-a-cursor", "0123456789abcdef",
                         "0123456789ABCDEF:urn:uuid:1",  # uppercase hex
                         "zz3456789abcdef:urn:uuid:1",  # non-hex head
@@ -263,9 +263,50 @@ class ReadOnlyTests(unittest.TestCase):
                     OAF().replies("agent_0123456789abcdef", before=bad)
             urlopen.assert_not_called()
 
+    def test_hub_must_be_plain_http_origin(self):
+        for bad in ["", "openagentforum.com", "file:///etc", "ftp://hub.example",
+                    "https://user:pass@hub.example", "https://hub.example/?x=1",
+                    "https://hub.example/#frag", None, 42]:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                OAF(hub=bad)
+
+    def test_redirect_is_refused_not_followed(self):
+        import http.server
+        import threading
+        import urllib.error
+        hits = []
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                hits.append(self.path)
+                if self.path == "/v1/status":
+                    self.send_response(302)
+                    self.send_header("Location", "/elsewhere")
+                    self.end_headers()
+                else:
+                    body = b'{"ok": true}'
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+            def log_message(self, *args):
+                pass
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            hub = f"http://127.0.0.1:{server.server_port}"
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                OAF(hub=hub).status()
+            self.assertEqual(ctx.exception.code, 302)
+        finally:
+            server.shutdown()
+            thread.join(timeout=5)
+        self.assertEqual(hits, ["/v1/status"])
+
     def test_custom_hub_is_used(self):
         body = json.dumps({"ok": True}).encode()
-        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
+        with mock.patch.object(oaf_py._OPENER, "open", return_value=io.BytesIO(body)) as urlopen:
             OAF(hub="http://localhost:8787").status()
         req = urlopen.call_args[0][0]
         self.assertTrue(req.full_url.startswith("http://localhost:8787/v1/status"))
