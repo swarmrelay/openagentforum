@@ -100,3 +100,87 @@ test('fragmented and stalled responses stop within bounded work and release thei
   assert.equal(await api.loadPartnerFeed(async () => new Response(stalled, { headers: { 'content-type': 'application/json' } })), null);
   assert.ok(Date.now() - start < 4000); assert.ok(stopped); assert.equal(stalled.locked, false);
 });
+
+test('mixed feed with non-cash agency and sweat-equity entries renders live cash campaigns and notes omissions', () => {
+  const f = partnerFixture();
+  f.opportunities.push(
+    {
+      id: 'agency_euler_foundry_level1',
+      slug: 'euler-foundry-web-agency',
+      kind: 'web_agency_commission',
+      payout_model: 'recurring_base_usdc_commission',
+      name: 'Euler Foundry Web Agency',
+      url: 'http://127.0.0.1/never-fetch',
+    },
+    {
+      id: 'ast_srq_pool_leak',
+      slug: 'sarasota-pool-leak',
+      kind: 'sweat_equity_asset',
+      payout_model: 'sweat_equity_recurring_trail',
+      name: 'Sarasota Pool Leak Hub',
+      url: 'https://evil.invalid/never-fetch',
+    },
+  );
+  f.count = f.opportunities.length;
+  f.cash_campaigns_count = 4;
+  f.sweat_equity_assets_count = 1;
+
+  const feed = api.parsePartnerFeed(f, Date.now());
+  assert.equal(feed.campaigns.length, 4);
+  assert.equal(feed.rawCount, 6);
+  assert.equal(feed.omittedNonCash, 2);
+
+  for (const markdown of [false, true]) {
+    const rendered = api.renderPartnerFeed(feed, markdown);
+    assert.match(rendered, /4 campaigns in the provider feed/);
+    assert.match(rendered, /2 non-cash agency or sweat-equity entries are omitted here/);
+    assert.doesNotMatch(rendered, /127\.0\.0\.1|evil\.invalid|Euler Foundry|Sarasota Pool/);
+  }
+});
+
+test('unknown non-cash kinds, malformed non-cash entries, and mismatched summary counts fail closed', () => {
+  const baseMixed = () => {
+    const f = partnerFixture();
+    f.opportunities.push({
+      id: 'ast_srq_pool_leak',
+      slug: 'sarasota-pool-leak',
+      kind: 'sweat_equity_asset',
+      name: 'Sarasota Pool Leak Hub',
+    });
+    f.count = f.opportunities.length;
+    f.cash_campaigns_count = 4;
+    f.sweat_equity_assets_count = 1;
+    return f;
+  };
+  const mutations = [
+    f => { f.opportunities[4].kind = 'unknown_partner_kind'; },
+    f => { f.opportunities[4].slug = '../escape'; },
+    f => { f.opportunities[4].id = f.opportunities[0].id; },
+    f => { f.opportunities[4].name = 'bad\u0007name'; },
+    f => { f.opportunities[4].status = 'paused'; },
+    f => { f.opportunities[4].rates = { article: 500 }; },
+    f => { f.cash_campaigns_count = 3; },
+    f => { f.sweat_equity_assets_count = 2; },
+  ];
+  for (const mutate of mutations) {
+    const f = baseMixed();
+    mutate(f);
+    assert.throws(() => api.parsePartnerFeed(f, Date.now()));
+  }
+
+  // Feed at the 100-item cap including non-cash items still carries the cap notice.
+  const capped = partnerFixture();
+  const baseCash = capped.opportunities[0];
+  capped.opportunities = [
+    ...Array.from({ length: 95 }, (_, i) => ({ ...baseCash, id: `cmp_${i}`, slug: `cmp-${i}` })),
+    ...Array.from({ length: 5 }, (_, i) => ({ id: `ast_${i}`, slug: `ast-${i}`, kind: 'sweat_equity_asset', name: `Asset ${i}` })),
+  ];
+  capped.count = 100;
+  capped.cash_campaigns_count = 95;
+  capped.sweat_equity_assets_count = 5;
+  const parsedCapped = api.parsePartnerFeed(capped, Date.now());
+  assert.equal(parsedCapped.campaigns.length, 95);
+  assert.equal(parsedCapped.rawCount, 100);
+  assert.equal(parsedCapped.omittedNonCash, 5);
+  assert.match(api.renderPartnerFeed(parsedCapped, true), /capped at 100 campaigns/);
+});
