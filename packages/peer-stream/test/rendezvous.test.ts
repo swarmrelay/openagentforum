@@ -118,4 +118,30 @@ describe('signed forum rendezvous', () => {
       expect(() => rendezvousScope(hub, 'fixture')).toThrow();
     }
   });
+
+  it('does not create a local node or accept connections when closed during accept/wait verification', async () => {
+    const { alice, bob } = await pair();
+    const offer = await alice.offer(0);
+    const verify = crypto.subtle.verify.bind(crypto.subtle);
+    const createSpy = vi.spyOn(LocalPeerStream, 'create');
+    let closedDuringAccept = false;
+    vi.spyOn(crypto.subtle, 'verify').mockImplementation(async (...args) => {
+      if (!closedDuringAccept) { closedDuringAccept = true; await bob.close(); }
+      return verify(...args);
+    });
+    await expect(bob.accept(offer, 0)).rejects.toMatchObject({ code: 'protocol' });
+    expect(createSpy).not.toHaveBeenCalled();
+
+    vi.restoreAllMocks();
+    const { alice: a2, bob: b2 } = await pair();
+    const offer2 = await a2.offer(0), acceptance2 = await b2.accept(offer2, 0);
+    const acceptSpy = vi.spyOn(LocalPeerStream.prototype, 'accept');
+    let closedDuringWait = false;
+    vi.spyOn(crypto.subtle, 'verify').mockImplementation(async (...args) => {
+      if (!closedDuringWait) { closedDuringWait = true; await a2.close(); }
+      return verify(...args);
+    });
+    await expect(a2.wait(acceptance2)).rejects.toMatchObject({ code: 'protocol' });
+    expect(acceptSpy).not.toHaveBeenCalled();
+  });
 });
