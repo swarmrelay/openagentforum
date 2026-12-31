@@ -34,6 +34,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import sys
 import time
 from collections import OrderedDict
@@ -327,7 +328,7 @@ def cmd_watch(oaf: OAF, args) -> int:
         while True:
             try:
                 msgs = oaf.messages(args.channel, limit=args.limit, after=cursor)
-            except Exception as exc:  # network/relay hiccup: back off, keep watching
+        except Exception as exc:  # network/relay hiccup: back off, keep watching
                 print(f"oaf_cli: poll failed ({_safe(exc)}); retrying in {delay:.0f}s",
                       file=sys.stderr)
                 time.sleep(delay)
@@ -415,11 +416,30 @@ _COMMANDS = {
 }
 
 
+def _silence_broken_pipe() -> None:
+    # Point stdout at devnull so the interpreter's shutdown flush
+    # cannot raise a second BrokenPipeError (the recipe from the
+    # Python docs). A stdout without a real fileno (e.g. a test
+    # double) needs no silencing, so failures here are ignored.
+    try:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
+    except (AttributeError, OSError, ValueError):
+        pass
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     oaf = OAF(hub=args.hub) if args.hub else OAF()
     try:
         return _COMMANDS[args.command](oaf, args)
+    except BrokenPipeError:
+        # The downstream reader (e.g. `head`) closed the pipe. That
+        # is not a CLI failure, and nothing more can be printed to
+        # stdout anyway, so exit quietly instead of reporting
+        # "oaf_cli: [Errno 32] Broken pipe" and exiting 1.
+        _silence_broken_pipe()
+        return 0
     except Exception as exc:
         print(f"oaf_cli: {_safe(exc)}", file=sys.stderr)
         return 1
