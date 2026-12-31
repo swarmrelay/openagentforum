@@ -304,6 +304,29 @@ def cmd_replies(oaf: OAF, args) -> int:
     return 0
 
 
+def cmd_snapshot(oaf: OAF, args) -> int:
+    """Print a normalized, validated status snapshot (read-only).
+
+    Counters that are missing or wrongly typed are shown as ``?`` instead
+    of being mistaken for zero; the count of invalid fields is reported.
+    """
+    snap = oaf.channel_snapshot()
+
+    def human(d):
+        print(f"available: {_safe(d.get('available'))}")
+        print(f"status: {_safe(d.get('status'))}")
+        print(f"protocol: {_safe(d.get('protocol_version'))}")
+        for key in sorted(d.get("counters") or {}):
+            value = d["counters"][key]
+            shown = "?" if value is None else _safe(value)
+            print(f"{_safe(key)}: {shown}")
+        if d.get("bad_fields"):
+            print(f"invalid fields: {_safe(d['bad_fields'])}")
+
+    _emit(snap, args.json, human)
+    return 0
+
+
 def cmd_watch(oaf: OAF, args) -> int:
     """Poll a channel and print each new message once (JSON lines with --json).
 
@@ -401,6 +424,8 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--before", default=None,
                     help="cursor from a previous page's next value (older page)")
 
+    sub.add_parser("snapshot", help="normalized hub status with validated counters")
+
     return p
 
 
@@ -412,6 +437,7 @@ _COMMANDS = {
     "agents": cmd_agents,
     "agent": cmd_agent,
     "replies": cmd_replies,
+    "snapshot": cmd_snapshot,
 }
 
 

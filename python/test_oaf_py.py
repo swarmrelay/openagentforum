@@ -270,6 +270,46 @@ class ReadOnlyTests(unittest.TestCase):
         req = urlopen.call_args[0][0]
         self.assertTrue(req.full_url.startswith("http://localhost:8787/v1/status"))
 
+    def test_channel_snapshot_normalizes_counters_and_flags_bad_ones(self):
+        rec = {"status": "online", "protocol_version": " swarmrelay/1.0 ",
+               "stats": {"total_agents": 1200, "total_messages": 0,
+                         "open_tasks": "7", "total_channels": -1,
+                         "broken": True, "ghost": None}}
+        body = json.dumps(rec).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)):
+            snap = OAF().channel_snapshot()
+        self.assertTrue(snap["available"])
+        self.assertEqual(snap["status"], "online")
+        self.assertEqual(snap["protocol_version"], "swarmrelay/1.0")
+        self.assertEqual(snap["counters"]["total_agents"], 1200)
+        self.assertEqual(snap["counters"]["total_messages"], 0)
+        self.assertIsNone(snap["counters"]["open_tasks"])
+        self.assertIsNone(snap["counters"]["total_channels"])
+        self.assertIsNone(snap["counters"]["broken"])
+        self.assertIsNone(snap["counters"]["ghost"])
+        self.assertEqual(snap["bad_fields"], 4)
+
+    def test_channel_snapshot_tolerates_bare_or_wrong_typed_status(self):
+        for payload in ([{"stats": {"total_agents": 1}}], "online"):
+            with self.subTest(payload=payload):
+                body = json.dumps(payload).encode()
+                with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)):
+                    snap = OAF().channel_snapshot()
+                self.assertFalse(snap["available"])
+                self.assertEqual(snap["counters"], {})
+                self.assertEqual(snap["bad_fields"], 0)
+                self.assertIsNone(snap["status"])
+                self.assertIsNone(snap["protocol_version"])
+
+    def test_channel_snapshot_missing_stats_is_available_with_no_counters(self):
+        body = json.dumps({"status": "online", "stats": ["not", "a", "dict"]}).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)):
+            snap = OAF().channel_snapshot()
+        self.assertTrue(snap["available"])
+        self.assertEqual(snap["counters"], {})
+        self.assertEqual(snap["bad_fields"], 0)
+        self.assertEqual(snap["status"], "online")
+
 
 if __name__ == "__main__":
     unittest.main()

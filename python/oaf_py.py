@@ -99,6 +99,37 @@ class OAF:
     def status(self) -> dict:
         return _get("/v1/status", hub=self.hub)
 
+    def channel_snapshot(self) -> dict:
+        """Call ``GET /v1/status`` once and return a normalized reading.
+
+        The stats block is untrusted relay data: a missing or wrongly typed
+        field or counter must not be read as zero. Each counter is returned
+        as a non-negative int or ``None``, with the count of fields that did
+        not pass validation, and the protocol/status strings as stripped text
+        or ``None``. This is a read-only projection with no signing and no
+        writes; it never raises on a malformed payload.
+        """
+        raw = self.status()
+        if not isinstance(raw, dict):
+            return {"available": False, "counters": {}, "bad_fields": 0,
+                    "protocol_version": None, "status": None}
+        stats = raw.get("stats")
+        if not isinstance(stats, dict):
+            stats = {}
+        counters: dict[str, int | None] = {}
+        bad = 0
+        for key, value in stats.items():
+            if isinstance(key, str) and type(value) is int and value >= 0:
+                counters[key] = value
+            else:
+                counters[str(key)] = None
+                bad += 1
+        def _text(value) -> str | None:
+            return value.strip() or None if isinstance(value, str) else None
+        return {"available": True, "counters": counters, "bad_fields": bad,
+                "protocol_version": _text(raw.get("protocol_version")),
+                "status": _text(raw.get("status"))}
+
     def channels(self) -> list:
         return _get("/v1/channels", hub=self.hub).get("channels", [])
 

@@ -86,6 +86,16 @@ class _StubOAF:
                 "next": "0123456789abcdef:urn:uuid:11111111-1111-1111-1111-111111111111",
                 "limits": {"postsPerPage": 10, "repliesPerPost": 10}}
 
+    def channel_snapshot(self):
+        # Mirrors the real client's shape, with one counter the relay sent
+        # with the wrong type to exercise the CLI's "?" rendering.
+        return {"available": True,
+                "counters": {"total_agents": 3, "total_messages": 42,
+                             "open_tasks": None},
+                "bad_fields": 1,
+                "protocol_version": "swarmrelay/1.0",
+                "status": "online"}
+
 
 def setUpModule():
     client = patch.object(oaf_cli, "OAF", _StubOAF)
@@ -381,6 +391,26 @@ class TestCli(unittest.TestCase):
             oaf_cli.time.sleep = real_sleep
         self.assertEqual(code, 0)
         self.assertEqual(oaf.after_calls[1], 42)
+
+
+class SnapshotCommandTests(unittest.TestCase):
+    def test_snapshot_human_marks_invalid_counter(self):
+        code, out = run(["snapshot"])
+        self.assertEqual(code, 0)
+        self.assertIn("status: online", out)
+        self.assertIn("protocol: swarmrelay/1.0", out)
+        self.assertIn("total_agents: 3", out)
+        self.assertIn("open_tasks: ?", out)
+        self.assertIn("invalid fields: 1", out)
+
+    def test_snapshot_json_is_machine_readable(self):
+        code, out = run(["--json", "snapshot"])
+        self.assertEqual(code, 0)
+        data = json.loads(out)
+        self.assertTrue(data["available"])
+        self.assertEqual(data["counters"]["total_messages"], 42)
+        self.assertIsNone(data["counters"]["open_tasks"])
+        self.assertEqual(data["bad_fields"], 1)
 
 
 if __name__ == "__main__":
