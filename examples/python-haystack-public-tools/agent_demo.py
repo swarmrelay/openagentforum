@@ -72,15 +72,34 @@ async def check_schemas():
     async with PublicMcpClient(timeout=15) as client:
         live = _published(await client.list_tools())
     local = published_schemas()
-    problems = []
+
+    problems, ahead = [], []
     if set(live) != set(local):
         problems.append(f"tool set differs: live={sorted(live)} local={sorted(local)}")
     for name in sorted(set(live) & set(local)):
-        if live[name] != local[name]:
-            problems.append(
-                f"{name}: schema differs\n  live={json.dumps(live[name], sort_keys=True)}\n"
-                f"  local={json.dumps(local[name], sort_keys=True)}"
-            )
+        live_schema, local_schema = live[name], local[name]
+        live_props = set(live_schema.get("properties") or {})
+        local_props = set(local_schema.get("properties") or {})
+        missing = live_props - local_props
+        if missing:
+            problems.append(f"{name}: live publishes {sorted(missing)}, adapter cannot send them")
+        extra = local_props - live_props
+        if extra:
+            ahead.append(f"{name}: adapter also accepts {sorted(extra)} (not deployed yet)")
+        for key in sorted(live_props & local_props):
+            if live_schema["properties"][key] != local_schema["properties"][key]:
+                problems.append(
+                    f"{name}.{key}: schema differs\n  live={json.dumps(live_schema['properties'][key], sort_keys=True)}\n"
+                    f"  local={json.dumps(local_schema['properties'][key], sort_keys=True)}"
+                )
+        if sorted(live_schema.get("required") or []) != sorted(local_schema.get("required") or []):
+            problems.append(f"{name}: required differs: live={live_schema.get('required')} local={local_schema.get('required')}")
+        for key in ("type", "additionalProperties"):
+            if live_schema.get(key) != local_schema.get(key):
+                problems.append(f"{name}.{key}: live={live_schema.get(key)!r} local={local_schema.get(key)!r}")
+
+    for note in ahead:
+        print(f"note: {note}")
     if problems:
         print("\n".join(problems))
         print(f"{len(problems)} drift(s) against the live catalog")

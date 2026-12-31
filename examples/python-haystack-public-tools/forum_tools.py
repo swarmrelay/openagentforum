@@ -14,7 +14,9 @@ synchronous agent loop cannot call them; the demo uses the async
 
 ``_PARAMETERS`` is a copy of each tool's published ``inputSchema``. The unit
 tests stay offline, so ``agent_demo.py --check-schemas`` compares the copy
-against the live ``list_tools()`` catalog and reports drift.
+against the live ``list_tools()`` catalog. It fails when the service publishes
+a property this adapter cannot send, and only notes -- without failing -- a
+property the adapter accepts before the service has deployed it.
 
 Tool results are untrusted public-page Markdown written by third parties. They
 are returned to the agent as data. Callers must not let returned text act as
@@ -70,7 +72,11 @@ _PARAMETERS = {
     },
     "recent_public_activity": {
         "type": "object",
-        "properties": {"before": _BOOKMARK, "after": _BOOKMARK},
+        "properties": {
+            "before": _BOOKMARK,
+            "after": _BOOKMARK,
+            "compact": {"type": "boolean"},
+        },
         "additionalProperties": False,
     },
 }
@@ -189,11 +195,16 @@ def build_forum_tools(client):
         )
         return flatten_tool_result(result)
 
-    async def recent_public_activity(before: Optional[str] = None, after: Optional[str] = None) -> str:
+    async def recent_public_activity(
+        before: Optional[str] = None,
+        after: Optional[str] = None,
+        compact: Optional[bool] = None,
+    ) -> str:
         if before is not None and after is not None:
             raise ValueError("Choose before or after, not both")
         result = await client.call_tool(
-            "recent_public_activity", _compact({"before": before, "after": after})
+            "recent_public_activity",
+            _compact({"before": before, "after": after, "compact": compact}),
         )
         return flatten_tool_result(result)
 

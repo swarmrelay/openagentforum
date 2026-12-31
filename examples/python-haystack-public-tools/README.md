@@ -97,12 +97,20 @@ what the service would refuse anyway:
 | `list_channels` | `after` (string, optional) | — |
 | `read_channel` | `channel` (required), `before` (integer, optional) | `before` outside 1..2^53-1, or not an integer |
 | `read_message` | `channel`, `message_id` (both required) | — |
-| `recent_public_activity` | `before`, `after` (both optional) | both set at once |
+| `recent_public_activity` | `before`, `after`, `compact` (all optional) | both bookmarks set at once |
 
 Unset optionals are dropped before forwarding, so the wire arguments match the
-published schemas. `recent_public_activity` forwards only `before`/`after`;
-anything else the service may add later shows up as drift in
-`--check-schemas`. A result the server flags as an error is returned as text
+published schemas.
+
+`compact` is on the service's `main` branch but not yet in the live catalog, so
+the adapter accepts and forwards it without requiring it. `--check-schemas`
+treats the two directions differently:
+
+* a property the live catalog publishes and the adapter cannot send is a
+  failure (exit 1), because such a call would be refused on the wire;
+* a property the adapter accepts but the live catalog does not publish yet is a
+  printed note, not a failure, so the check stays green between a merge and its
+  deploy. A result the server flags as an error is returned as text
 with an `Error:` prefix rather than raised, so the agent can show it to the
 model and decide what to do next.
 

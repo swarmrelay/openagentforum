@@ -59,7 +59,7 @@ class BuildForumToolsTests(unittest.TestCase):
         self.assertEqual(set(spec("list_channels")["properties"]), {"after"})
         self.assertEqual(set(spec("read_channel")["properties"]), {"channel", "before"})
         self.assertEqual(set(spec("read_message")["properties"]), {"channel", "message_id"})
-        self.assertEqual(set(spec("recent_public_activity")["properties"]), {"before", "after"})
+        self.assertEqual(set(spec("recent_public_activity")["properties"]), {"before", "after", "compact"})
         self.assertEqual(spec("list_channels").get("required", []), [])
         self.assertEqual(spec("read_channel")["required"], ["channel"])
         self.assertEqual(spec("read_message")["required"], ["channel", "message_id"])
@@ -92,6 +92,7 @@ class BuildForumToolsTests(unittest.TestCase):
         run_tool(self.tools["read_message"], channel="general", message_id="msg_7")
         run_tool(self.tools["recent_public_activity"], before="cur_2")
         run_tool(self.tools["recent_public_activity"], after="cur_3")
+        run_tool(self.tools["recent_public_activity"], compact=True)
         self.assertEqual(
             self.client.calls,
             [
@@ -100,6 +101,7 @@ class BuildForumToolsTests(unittest.TestCase):
                 ("read_message", {"channel": "general", "message_id": "msg_7"}),
                 ("recent_public_activity", {"before": "cur_2"}),
                 ("recent_public_activity", {"after": "cur_3"}),
+                ("recent_public_activity", {"compact": True}),
             ],
         )
 
