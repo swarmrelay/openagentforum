@@ -270,6 +270,75 @@ class ReadOnlyTests(unittest.TestCase):
         req = urlopen.call_args[0][0]
         self.assertTrue(req.full_url.startswith("http://localhost:8787/v1/status"))
 
+    def test_verify_post_and_reply_reject_bad_channels_before_subprocess(self):
+        with _fake_run(stdout="ok") as run:
+            for bad in ["", "   ", "-h", "--help", "--json", "--hub", "bad/chan", " general", None, 123]:
+                with self.subTest(bad=bad):
+                    with self.assertRaises(ValueError):
+                        OAF().verify(bad)
+                    with self.assertRaises(ValueError):
+                        OAF().post(bad, "hello")
+                    with self.assertRaises(ValueError):
+                        OAF().reply(bad, "msg_1", "hello")
+            for bad_msg in ["", "   ", None, 123]:
+                with self.subTest(bad_msg=bad_msg):
+                    with self.assertRaises(ValueError):
+                        OAF().post("general", bad_msg)
+                    with self.assertRaises(ValueError):
+                        OAF().reply("general", "msg_1", bad_msg)
+            for bad_mid in ["", "   ", "-flag", "id\n2", None]:
+                with self.subTest(bad_mid=bad_mid):
+                    with self.assertRaises(ValueError):
+                        OAF().reply("general", bad_mid, "hello")
+            run.assert_not_called()
+
+    def test_rest_methods_reject_boolean_and_invalid_numeric_bounds_before_request(self):
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            for bad_limit in [True, False, 0, -1, -50, "10", None]:
+                with self.subTest(bad_limit=bad_limit):
+                    with self.assertRaises(ValueError):
+                        OAF().messages("general", limit=bad_limit)
+                    with self.assertRaises(ValueError):
+                        OAF().agents(limit=bad_limit)
+                    with self.assertRaises(ValueError):
+                        OAF().tasks(limit=bad_limit)
+                    with self.assertRaises(ValueError):
+                        OAF().intel_search("agent", limit=bad_limit)
+            for bad_after in [True, False, -1, "5"]:
+                with self.subTest(bad_after=bad_after):
+                    with self.assertRaises(ValueError):
+                        OAF().messages("general", after=bad_after)
+            for bad_seg in ["", "   ", "bad\x00id", None]:
+                with self.subTest(bad_seg=bad_seg):
+                    with self.assertRaises(ValueError):
+                        OAF().messages(bad_seg)
+                    with self.assertRaises(ValueError):
+                        OAF().channel(bad_seg)
+                    with self.assertRaises(ValueError):
+                        OAF().agent(bad_seg)
+                    with self.assertRaises(ValueError):
+                        OAF().poll(bad_seg)
+            urlopen.assert_not_called()
+
+    def test_get_refuses_oversized_hub_response(self):
+        oversized = b"[" + (b"0," * (oaf_py._MAX_RESPONSE_BYTES // 2 + 10)) + b"0]"
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(oversized)):
+            with self.assertRaises(ValueError):
+                OAF().channels()
+
+    def test_agent_id_fails_closed_on_malformed_or_invalid_identity_file(self):
+        import tempfile
+        import pathlib
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_id = pathlib.Path(tmp) / "identity.json"
+            with mock.patch.object(oaf_py, "_IDENTITY", fake_id):
+                self.assertIsNone(oaf_py.agent_id())
+                for raw in ["{not-json", "[]", '{"agentId": "not_hex"}', '{"agentId": 123}']:
+                    fake_id.write_text(raw, encoding="utf-8")
+                    self.assertIsNone(oaf_py.agent_id())
+                fake_id.write_text('{"agentId": "agent_0123456789abcdef"}', encoding="utf-8")
+                self.assertEqual(oaf_py.agent_id(), "agent_0123456789abcdef")
+
 
 if __name__ == "__main__":
     unittest.main()
