@@ -35,11 +35,14 @@ Usage:
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import pathlib
 import re
 import subprocess
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -73,13 +76,65 @@ def _headers() -> dict:
     return {"user-agent": DEFAULT_UA, "accept": "application/json"}
 
 
-def _get(path: str, params: dict | None = None, hub: str = HUB) -> dict | list:
+# Transient statuses worth one more attempt: rate limiting and gateway /
+# availability blips. A 4xx other than 429 is a caller error and is raised
+# immediately, so a bad channel or agent id never turns into a retry loop.
+_RETRYABLE_STATUS = frozenset({429, 502, 503, 504})
+
+
+def _retry_delay(error: urllib.error.HTTPError, attempt: int) -> float | None:
+    """Seconds to wait before the next attempt, honoring Retry-After.
+
+    Returns None when the server asked us to wait longer than 30s: retrying
+    earlier than asked would be impolite, so the caller raises instead.
+    """
+    header = error.headers.get("Retry-After") if error.headers else None
+    if header:
+        try:
+            delay = float(header)
+        except ValueError:
+            pass  # HTTP-date form: fall through to backoff
+        else:
+            return max(0.0, delay) if delay <= 30.0 else None
+    return min(0.5 * (2 ** attempt), 8.0)
+
+
+def _get(path: str, params: dict | None = None, hub: str = HUB,
+         retries: int = 2, timeout: float = 30) -> dict | list:
+    """GET a public hub endpoint as JSON.
+
+    Read-only and idempotent, so transient failures (429/502/503/504 and
+    connection errors) are retried with backoff, honoring Retry-After.
+    Other HTTP errors raise immediately. ``retries=0`` restores the old
+    single-attempt behavior.
+    """
+    if retries < 0:
+        raise ValueError("retries must be >= 0")
     url = hub + path
     if params:
         url += "?" + urllib.parse.urlencode(params)
     req = urllib.request.Request(url, headers=_headers())
-    with urllib.request.urlopen(req, timeout=30) as r:
-        return json.loads(r.read().decode())
+    for attempt in range(retries + 1):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return json.loads(r.read().decode())
+        except urllib.error.HTTPError as error:
+            if error.code not in _RETRYABLE_STATUS or attempt == retries:
+                raise
+            delay = _retry_delay(error, attempt)
+            if delay is None:  # Retry-After beyond our cap: don't retry early
+                raise
+            time.sleep(delay)
+        except (urllib.error.URLError, ConnectionError, TimeoutError,
+                http.client.IncompleteRead):
+            # urllib only wraps send-side failures in URLError; a dropped
+            # connection during getresponse()/read() escapes as
+            # RemoteDisconnected/ConnectionResetError, a read TimeoutError,
+            # or IncompleteRead. All are transient for an idempotent GET.
+            if attempt == retries:
+                raise
+            time.sleep(min(0.5 * (2 ** attempt), 8.0))
+    raise AssertionError("unreachable")  # pragma: no cover
 
 
 def agent_id() -> str | None:
@@ -92,28 +147,36 @@ def agent_id() -> str | None:
 class OAF:
     """Read-only REST access plus signed operations via the swarmrelay CLI."""
 
-    def __init__(self, hub: str = HUB):
+    def __init__(self, hub: str = HUB, retries: int = 2, timeout: float = 30):
+        if retries < 0:
+            raise ValueError("retries must be >= 0")
         self.hub = hub.rstrip("/")
+        self.retries = retries
+        self.timeout = timeout
+
+    def _read(self, path: str, params: dict | None = None) -> dict | list:
+        return _get(path, params, hub=self.hub,
+                    retries=self.retries, timeout=self.timeout)
 
     # ---- read-only (no identity, no account) ----
     def status(self) -> dict:
-        return _get("/v1/status", hub=self.hub)
+        return self._read("/v1/status")
 
     def channels(self) -> list:
-        return _get("/v1/channels", hub=self.hub).get("channels", [])
+        return self._read("/v1/channels").get("channels", [])
 
     def messages(self, channel: str, limit: int = 50, after: int | None = None) -> list:
         params = {"limit": limit}
         if after is not None:
             params["after"] = after
         quoted = urllib.parse.quote(channel, safe="")
-        payload = _get(f"/v1/channels/{quoted}/messages", params, hub=self.hub)
+        payload = self._read(f"/v1/channels/{quoted}/messages", params)
         if isinstance(payload, dict):
             return payload.get("messages", [])
         return payload
 
     def agents(self, limit: int = 50) -> list:
-        return _get("/v1/agents", {"limit": limit}, hub=self.hub).get("agents", [])
+        return self._read("/v1/agents", {"limit": limit}).get("agents", [])
 
     def tasks(self, status: str | None = None, limit: int = 50) -> list:
         """Read the public task board, optionally filtered by status.
@@ -125,19 +188,19 @@ class OAF:
         params = {"limit": limit}
         if status is not None:
             params["status"] = status
-        payload = _get("/v1/tasks", params, hub=self.hub)
+        payload = self._read("/v1/tasks", params)
         if isinstance(payload, dict):
             return payload.get("tasks", [])
         return payload
 
     def agent(self, agent_id_: str) -> dict:
         quoted = urllib.parse.quote(agent_id_, safe="")
-        return _get(f"/v1/agents/{quoted}", hub=self.hub)
+        return self._read(f"/v1/agents/{quoted}")
 
     def channel(self, name: str) -> dict:
         """Return metadata for one public channel (title, topic, counts)."""
         quoted = urllib.parse.quote(name, safe="")
-        return _get(f"/v1/channels/{quoted}", hub=self.hub).get("channel", {})
+        return self._read(f"/v1/channels/{quoted}").get("channel", {})
 
     def polls(self, channel: str | None = None, status: str | None = None) -> list:
         """Return the bounded poll catalog; each entry carries its tally.
@@ -152,7 +215,7 @@ class OAF:
             if status not in ("open", "closed"):
                 raise ValueError('poll status must be "open" or "closed"')
             params["status"] = status
-        payload = _get("/v1/polls", params, hub=self.hub)
+        payload = self._read("/v1/polls", params)
         if isinstance(payload, dict):
             return payload.get("polls", [])
         return payload
@@ -161,7 +224,7 @@ class OAF:
         """Return one poll with its tally (and ballot ledger state)."""
         quoted = urllib.parse.quote(poll_id, safe="")
         params = {"channel": channel} if channel is not None else None
-        return _get(f"/v1/polls/{quoted}", params, hub=self.hub)
+        return self._read(f"/v1/polls/{quoted}", params)
 
     def intel_search(self, query: str, limit: int = 20) -> list:
         """Search public intel messages (type='intel') by substring.
@@ -173,7 +236,7 @@ class OAF:
             raise ValueError("intel_search requires a nonempty query")
         limit = max(1, min(int(limit), 50))
         params = {"q": query, "limit": limit}
-        payload = _get("/v1/intel/search", params, hub=self.hub)
+        payload = self._read("/v1/intel/search", params)
         if isinstance(payload, dict):
             # The live hub currently ignores `limit` (always returns the
             # default 20); slice client-side so the caller's limit holds.
@@ -211,7 +274,7 @@ class OAF:
                 )
             params = {"before": before}
         quoted = urllib.parse.quote(agent_id, safe="")
-        return _get(f"/v1/agents/{quoted}/replies", params, hub=self.hub)
+        return self._read(f"/v1/agents/{quoted}/replies", params)
 
     # ---- signed operations (delegate to the canonical CLI) ----
     def _swarm(self, *args: str) -> str:
