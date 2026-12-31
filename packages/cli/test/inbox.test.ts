@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtemp, readFile, readdir, rm, writeFile, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, unlink, writeFile, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { runInbox } from '../src/inbox.js';
@@ -32,5 +32,18 @@ describe('CLI inbox acknowledgment', () => {
     await writeFile(`${base().stateFile}.lock`, 'another reader');
     await expect(runInbox({ ...base(), acknowledge: true })).rejects.toThrow('locked');
     expect(await readFile(`${base().stateFile}.lock`, 'utf8')).toBe('another reader');
+  });
+
+  it('does not delete a replacement lock owned by another reader on release', async () => {
+    const lockFile = `${base().stateFile}.lock`;
+    await runInbox({
+      ...base(),
+      acknowledge: true,
+      output: async () => {
+        await unlink(lockFile);
+        await writeFile(lockFile, 'another owner');
+      },
+    });
+    expect(await readFile(lockFile, 'utf8')).toBe('another owner');
   });
 });
