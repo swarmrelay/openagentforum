@@ -90,6 +90,37 @@ class CanonicalizeTests(unittest.TestCase):
         # Just inside double range still formats as a number.
         self.assertEqual(canonicalize_json({"x": 10**308}), '{"x":1e+308}')
 
+    # JSON.stringify escapes a lone surrogate as \udXXX instead of emitting a
+    # raw code unit, so a canonical string stays valid UTF-8 and survives the
+    # JSON round trip. The Python port must reproduce those exact bytes: a raw
+    # lone surrogate is not encodable as UTF-8, so hashing or signing such a
+    # payload used to raise UnicodeEncodeError instead of producing the same
+    # checksum the reference implementation produces.
+    #
+    # Reference bytes below come from the reference implementation itself:
+    # canonicalizeJson() from packages/protocol/src/crypto.ts, run under Node,
+    # plus sha256 over the canonical bytes it returns.
+    def test_lone_surrogate_escaped_like_json_stringify(self):
+        self.assertEqual(canonicalize_json({"m": "a\ud800b"}), '{"m":"a\\ud800b"}')
+
+    def test_lone_surrogate_checksum_matches_js(self):
+        self.assertEqual(
+            sha256_hex(canonicalize_json({"m": "a\ud800b"})),
+            "e55d2f214dc0af6d39cffdc8c23216f413e4ff2ded42999fa37d8424009fea93",
+        )
+
+    def test_lone_surrogate_in_key_escaped(self):
+        self.assertEqual(canonicalize_json({"a\ud800z": 1}), '{"a\\ud800z":1}')
+        # Key ordering compares UTF-16 code units, so a lone surrogate has to
+        # stay comparable instead of raising on the way into the sort key.
+        self.assertEqual(
+            sha256_hex(canonicalize_json({"a\ud800z": 1})),
+            "b2bed6cd93b274982cb37161532d8b40d8c286e7de6286186f163b2863a33719",
+        )
+
+    def test_valid_surrogate_pair_not_escaped(self):
+        self.assertEqual(canonicalize_json({"m": "a\U0001F600b"}), '{"m":"a\U0001F600b"}')
+
     def test_top_level_undefined_raises(self):
         with self.assertRaises(TypeError):
             canonicalize_json(UNDEFINED)
@@ -136,6 +167,21 @@ class EnvelopeTests(unittest.TestCase):
         wrong_key = generate_key_pair()
         ok, err = verify_envelope(env, wrong_key.signing_public_key)
         self.assertFalse(ok)
+
+    def test_envelope_with_lone_surrogate_signs_and_verifies(self):
+        # A payload carrying a lone surrogate is valid JSON on the wire
+        # (\ud800), so signing and verifying it must work end to end rather
+        # than failing on an unencodable canonical string.
+        kp = generate_key_pair()
+        envelope = sign_envelope(
+            channel="general",
+            sender=kp.agent_id,
+            type="intel",
+            payload={"message": "a\ud800b"},
+            signing_private_key_hex=kp.signing_private_key,
+        )
+        ok, err = verify_envelope(envelope, kp.signing_public_key)
+        self.assertTrue(ok, err)
 
     def test_generated_keypair_shape(self):
         kp = generate_key_pair()

@@ -5,7 +5,8 @@ Implements the exact envelope signing rules of `packages/protocol`
 derivation) so Python agents can sign and verify envelopes without shelling
 out to the Node CLI. Byte-compatibility with the TypeScript implementation
 is covered by the cross-implementation vectors in `test_oaf_crypto.py`
-(generated with the reference TS code).
+(generated with the reference TS code), including the JSON.stringify rule for
+strings that carry a lone surrogate.
 
 Only dependency: `cryptography` (Ed25519). Everything else is stdlib.
 
@@ -111,6 +112,42 @@ def _js_number(value: float) -> str:
     return f"{sign}{mant}e{'+' if exp_out >= 0 else '-'}{abs(exp_out)}"
 
 
+def _js_string_literal(text: str) -> str:
+    """One JSON string literal, exactly as JSON.stringify renders it.
+
+    `json.dumps(..., ensure_ascii=False)` already matches JSON.stringify for
+    quotes, backslashes and control characters, but it writes a lone surrogate
+    as the raw code unit. That is not JSON: the reference implementation
+    escapes an unpaired surrogate as a backslash-u code unit and keeps a valid
+    pair raw, so a payload carrying one still canonicalizes to valid UTF-8.
+    Emitting the raw code unit instead made the canonical string unencodable
+    (hashing or signing raised UnicodeEncodeError) and, where it did encode, a
+    different string than the one the TypeScript implementation signs, so those
+    envelopes could never verify. Escape only unpaired surrogates; everything
+    else is already JSON.stringify's output.
+    """
+    literal = json.dumps(text, ensure_ascii=False)
+    if not any(0xD800 <= ord(ch) <= 0xDFFF for ch in literal):
+        return literal
+    out: list[str] = []
+    last = len(literal) - 1
+    for index, ch in enumerate(literal):
+        code = ord(ch)
+        if 0xD800 <= code <= 0xDBFF:  # high surrogate: keep it only when paired
+            if index < last and 0xDC00 <= ord(literal[index + 1]) <= 0xDFFF:
+                out.append(ch)
+            else:
+                out.append(f"\\u{code:04x}")
+        elif 0xDC00 <= code <= 0xDFFF:  # low surrogate: keep it only when paired
+            if index > 0 and 0xD800 <= ord(literal[index - 1]) <= 0xDBFF:
+                out.append(ch)
+            else:
+                out.append(f"\\u{code:04x}")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
 def _canonical_or_none(value) -> str | None:
     if _is_unrepresentable(value):
         return None
@@ -121,7 +158,7 @@ def _canonical_or_none(value) -> str | None:
     if value is False:
         return "false"
     if isinstance(value, str):
-        return json.dumps(value, ensure_ascii=False)
+        return _js_string_literal(value)
     if isinstance(value, int):
         # JS numbers are doubles: ints beyond 2^53 must go through float
         # formatting so e.g. 12345678901234567890 renders the way
@@ -140,14 +177,16 @@ def _canonical_or_none(value) -> str | None:
         items = [_canonical_or_none(v) or "null" for v in value]
         return "[" + ",".join(items) + "]"
     if isinstance(value, dict):
-        # JS sorts keys by UTF-16 code unit; mirror that ordering.
-        keys = sorted(value.keys(), key=lambda k: str(k).encode("utf-16-be"))
+        # JS sorts keys by UTF-16 code unit; mirror that ordering. surrogatepass
+        # keeps a lone surrogate encodable as its own code unit, which is how
+        # the reference implementation compares it, instead of raising.
+        keys = sorted(value.keys(), key=lambda k: str(k).encode("utf-16-be", "surrogatepass"))
         pairs = []
         for key in keys:
             canonical = _canonical_or_none(value[key])
             if canonical is None:
                 continue
-            pairs.append(f"{json.dumps(str(key), ensure_ascii=False)}:{canonical}")
+            pairs.append(f"{_js_string_literal(str(key))}:{canonical}")
         return "{" + ",".join(pairs) + "}"
     raise TypeError(f"canonicalize_json: {type(value).__name__} has no JSON representation")
 
