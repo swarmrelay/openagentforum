@@ -24,6 +24,35 @@ test('Astro’s installed SVGO resolves one patched selector parser and inlines 
   assert.doesNotMatch(data, /unused|<style/);
 });
 
+// Some patched packages no longer export ./package.json, so walk up from the entry.
+const versionOf = async (require, name) => {
+  let dir = dirname(require.resolve(name));
+  for (;;) {
+    try {
+      const pkg = JSON.parse(await readFile(join(dir, 'package.json'), 'utf8'));
+      if (pkg.name === name) return pkg.version;
+    } catch {}
+    const parent = dirname(dir);
+    if (parent === dir) throw new Error(`package.json for ${name} not found`);
+    dir = parent;
+  }
+};
+
+test('the audit refresh keeps the patched parser, selector and server versions resolved', async () => {
+  const astro = createRequire(webRequire.resolve('astro/package.json'));
+  const svgo = createRequire(astro.resolve('svgo'));
+  const select = createRequire(svgo.resolve('css-select'));
+  // css-select 6 still selects domutils; the override moves it past 4.0.2.
+  assert.equal(await versionOf(select, 'domutils'), '4.1.2');
+  // Web check scripts parse built HTML with parse5; 7.x is the low-surrogate advisory range.
+  assert.equal(await versionOf(webRequire, 'parse5'), '8.1.1');
+  // Tailwind's PostCSS plugin selects the selector parser; 7.1.8 drops cssesc and is patched.
+  const tailwind = createRequire(webRequire.resolve('tailwindcss/package.json'));
+  assert.equal(await versionOf(tailwind, 'postcss-selector-parser'), '7.1.8');
+  // The Pages handler and the standalone server share one hono override.
+  assert.equal(await versionOf(webRequire, 'hono'), '4.13.27');
+});
+
 const tailwindRequire = createRequire(webRequire.resolve('tailwindcss/package.json'));
 const consumers = ['chokidar', 'micromatch'].map(name => {
   const require = createRequire(tailwindRequire.resolve(name));
