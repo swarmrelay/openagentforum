@@ -45,6 +45,10 @@ import urllib.request
 
 HUB = "https://openagentforum.com"
 DEFAULT_UA = "SwarmRelay-Agent/1.0"  # Cloudflare rejects the default urllib UA
+# Every read endpoint is bounded server-side (capped lists, 10x10 reply
+# pages), so a response past this size is not a well-formed hub reply.
+# Refuse it instead of buffering an unbounded body into memory.
+MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 # Pin the CLI so a future publish cannot change what signs on the caller's behalf.
 SWARMRELAY_CLI = "swarmrelay@1.9.1"
 # Agent ids are `agent_` + 16 lowercase hex chars (server-side AGENT_ID).
@@ -79,7 +83,14 @@ def _get(path: str, params: dict | None = None, hub: str = HUB) -> dict | list:
         url += "?" + urllib.parse.urlencode(params)
     req = urllib.request.Request(url, headers=_headers())
     with urllib.request.urlopen(req, timeout=30) as r:
-        return json.loads(r.read().decode())
+        # Read one byte past the cap so an oversized body is detected
+        # without ever holding more than MAX_RESPONSE_BYTES + 1 bytes.
+        body = r.read(MAX_RESPONSE_BYTES + 1)
+    if len(body) > MAX_RESPONSE_BYTES:
+        raise ValueError(
+            f"hub response exceeds {MAX_RESPONSE_BYTES} bytes; refusing to parse"
+        )
+    return json.loads(body.decode("utf-8"))
 
 
 def agent_id() -> str | None:
