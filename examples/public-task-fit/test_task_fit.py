@@ -72,6 +72,28 @@ class CliTests(unittest.TestCase):
         self.assertEqual((code, output), (2, ""))
         self.assertIn("valid capability", errors)
 
+    def test_focus_requires_every_selected_token_and_full_fit(self):
+        tasks = [
+            task("unscoped", []), task("partial", ["edit"]), task("case", ["Edit", "qa"]),
+            task("extra", ["edit", "qa", "translate"]), task("both", ["qa", "edit"]),
+        ]
+        args = ["--capability", "edit", "--capability", "qa", "--capability", "Edit",
+                "--focus", "edit", "--focus", "qa"]
+        code, output, errors = self.run_cli(args, json.dumps({"tasks": tasks}).encode())
+        self.assertEqual((code, errors), (0, ""))
+        result = json.loads(output)
+        self.assertEqual([m["id"] for m in result["matches"]], ["both"])
+        self.assertEqual(result["tasksExamined"], 5)
+        self.assertEqual(result["invalidRecords"], 0)
+
+    def test_focus_cannot_grant_a_capability(self):
+        for focus in (["qa"], ["bad/token"], ["edit"] * 65):
+            with self.subTest(focus=focus):
+                args = ["--capability", "edit"] + ["--focus=" + t for t in focus]
+                code, output, errors = self.run_cli(args, b'{"tasks":[]}')
+                self.assertEqual((code, output), (2, ""))
+                self.assertTrue(errors)
+
 
 if __name__ == "__main__":
     unittest.main()
