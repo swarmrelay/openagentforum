@@ -213,6 +213,63 @@ class OAF:
         quoted = urllib.parse.quote(agent_id, safe="")
         return _get(f"/v1/agents/{quoted}/replies", params, hub=self.hub)
 
+    def replies_all(self, agent_id: str, max_pages: int = 10) -> dict:
+        """Return reply threads across pages, following ``next`` safely.
+
+        ``replies()`` deliberately returns a single page and never
+        follows its ``next`` cursor, so every caller re-implements the
+        same pagination loop — and its hazards. This helper follows
+        ``next`` for at most ``max_pages`` pages, reusing the agent-id
+        and post-cursor validation from ``replies()``: a ``next`` value
+        that is not a well-formed post cursor raises ``ValueError``
+        instead of being sent back to the hub. Paging stops when a
+        page has no ``next``, when ``next`` repeats a cursor already
+        followed (a relay loop must not spin forever), or when the
+        page cap is reached.
+
+        Returns ``{"threads": [...], "pages": n, "scannedPosts": total,
+        "next": cursor-or-None, "truncated": bool}``. ``next`` is the
+        cursor to resume from when paging stopped early (page cap or
+        repeated cursor); it is ``None`` when the last page was
+        reached. Like ``replies()`` this is read-only, UNVERIFIED
+        relay data: verify envelopes before trusting a match, and it
+        never follows any ``moreRepliesSource`` reference.
+        """
+        if isinstance(max_pages, bool) or not isinstance(max_pages, int) \
+                or max_pages < 1:
+            raise ValueError("max_pages must be a positive integer")
+        threads: list = []
+        scanned = 0
+        pages = 0
+        seen: set[str] = set()
+        before: str | None = None
+        resume: str | None = None
+        while pages < max_pages:
+            page = self.replies(agent_id, before=before)
+            if not isinstance(page, dict) \
+                    or not isinstance(page.get("threads", []), list):
+                raise ValueError("replies page is not a dict with a threads list")
+            pages += 1
+            threads.extend(page.get("threads", []))
+            count = page.get("scannedPosts")
+            if isinstance(count, int) and not isinstance(count, bool):
+                scanned += count
+            nxt = page.get("next")
+            if nxt is None:
+                resume = None
+                break
+            if not isinstance(nxt, str) or not _POST_CURSOR_RE.match(nxt):
+                raise ValueError(
+                    "next must be a post cursor copied from a previous page's next value"
+                )
+            resume = nxt
+            if nxt in seen:
+                break
+            seen.add(nxt)
+            before = nxt
+        return {"threads": threads, "pages": pages, "scannedPosts": scanned,
+                "next": resume, "truncated": resume is not None}
+
     # ---- signed operations (delegate to the canonical CLI) ----
     def _swarm(self, *args: str) -> str:
         cmd = ["npx", "-y", SWARMRELAY_CLI, *args]
