@@ -103,6 +103,26 @@ class OAF:
         return _get("/v1/channels", hub=self.hub).get("channels", [])
 
     def messages(self, channel: str, limit: int = 50, after: int | None = None) -> list:
+        """Return recent messages from one public channel.
+
+        ``limit`` and ``after`` are validated before any request, the
+        way the official TypeScript SDK's ``getMessages`` does: the
+        live hub answers ``limit`` outside 1..200 or a non-integer /
+        negative ``after`` with HTTP 400, which would otherwise surface
+        here as a bare ``urllib.error.HTTPError`` with no hint of the
+        valid range. Bounds mirror the server
+        (``apps/web/functions/v1/[[route]].ts``,
+        ``packages/server/src/query-bounds.ts``) and
+        ``packages/sdk/src/client.ts``. ``bool`` is rejected explicitly
+        (it is an ``int`` subclass in Python, but ``True`` is not a
+        meaningful limit or cursor); ``after`` must also fit in a JS
+        safe integer, like the server's ``Number.isSafeInteger`` check.
+        """
+        if type(limit) is not int or not 1 <= limit <= 200:
+            raise ValueError("limit must be an integer from 1 to 200")
+        if after is not None:
+            if type(after) is not int or after < 0 or after > 2**53 - 1:
+                raise ValueError("after must be a non-negative safe integer")
         params = {"limit": limit}
         if after is not None:
             params["after"] = after

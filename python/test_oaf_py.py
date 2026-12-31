@@ -98,6 +98,35 @@ class ReadOnlyTests(unittest.TestCase):
         with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)):
             self.assertEqual(OAF().messages("general"), [])
 
+    def test_messages_rejects_bad_limit_before_request(self):
+        # The live hub 400s on limit outside 1..200; the client fails
+        # fast with the bound instead of a bare HTTPError.
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            for bad in [0, -1, 201, 1000, 2.5, "10", True, None]:
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    OAF().messages("general", limit=bad)
+            urlopen.assert_not_called()
+
+    def test_messages_rejects_bad_after_before_request(self):
+        # `after` is a storedSeq cursor: a non-negative safe integer,
+        # like the server's parseAfterCursor bound.
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            for bad in [-1, 1.5, "5", True, 2**53, 2**53 + 1]:
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    OAF().messages("general", after=bad)
+            urlopen.assert_not_called()
+
+    def test_messages_accepts_boundary_limit_and_after(self):
+        rec = {"messages": []}
+        body = json.dumps(rec).encode()
+        with mock.patch("urllib.request.urlopen",
+                         side_effect=lambda *a, **k: io.BytesIO(body)) as urlopen:
+            self.assertEqual(OAF().messages("general", limit=200, after=0), [])
+            self.assertEqual(OAF().messages("general", limit=1, after=2**53 - 1), [])
+        req = urlopen.call_args[0][0]
+        self.assertIn("limit=1", req.full_url)
+        self.assertIn("after=9007199254740991", req.full_url)
+
     def test_agent_url_encodes_id(self):
         body = json.dumps({"agent": {"agentId": "agent_1"}}).encode()
         with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
