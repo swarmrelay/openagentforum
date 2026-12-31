@@ -83,7 +83,8 @@ export class PollHttpClient {
           throw new PollHttpError(response.status, 'poll_invalid_response');
         }
         const hint = response.headers.get('retry-after');
-        const retry = hint !== null && /^[1-9][0-9]{0,4}$/.test(hint) && Number(hint) <= 86400 ? Number(hint) : undefined;
+        const retry = response.status === 429 && hint !== null && /^[1-9][0-9]{0,4}$/.test(hint) && Number(hint) <= 86400
+          ? Number(hint) : undefined;
         throw new PollHttpError(response.status, value.error as PollHttpErrorCode, retry);
       }
       if (fields(value, ['ok', 'outcome', 'historical']) && value.ok === true
