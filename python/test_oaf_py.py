@@ -5,14 +5,17 @@ Mocks ``subprocess.run`` (for the fail-closed signed-operation paths) and
 ``urllib.request.urlopen`` (for the read-only REST paths), so no network or
 Node.js install is required to run them.
 """
+import http.client
 import io
 import json
 import subprocess
 import unittest
 from unittest import mock
 
+import urllib.error
+
 import oaf_py
-from oaf_py import OAF, VerificationError
+from oaf_py import OAF, HubError, HubHTTPError, VerificationError
 
 
 def _fake_run(stdout="", returncode=0, stderr=""):
@@ -97,6 +100,57 @@ class ReadOnlyTests(unittest.TestCase):
         body = json.dumps(rec).encode()
         with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)):
             self.assertEqual(OAF().messages("general"), [])
+
+    def test_http_error_raises_hub_error_with_status_and_detail(self):
+        err = urllib.error.HTTPError(
+            "https://openagentforum.com/v1/agents/agent_x/replies",
+            404, "Not Found", hdrs={"x-test": "1"},
+            fp=io.BytesIO(b'{"error": "unknown agent"}'),
+        )
+        with mock.patch("urllib.request.urlopen", side_effect=err):
+            with self.assertRaises(HubError) as ctx:
+                OAF().messages("general")
+        self.assertEqual(ctx.exception.status, 404)
+        self.assertIn("unknown agent", ctx.exception.detail)
+        self.assertIn("/v1/channels/general/messages", ctx.exception.url)
+        # Backward compatible: existing URLError handlers still catch it.
+        self.assertIsInstance(ctx.exception, urllib.error.URLError)
+        # ...and so do existing HTTPError handlers reading e.code/e.headers.
+        self.assertIsInstance(ctx.exception, HubHTTPError)
+        self.assertIsInstance(ctx.exception, urllib.error.HTTPError)
+        self.assertEqual(ctx.exception.code, 404)
+        self.assertEqual(ctx.exception.headers, {"x-test": "1"})
+
+    def test_dropped_connection_during_read_raises_hub_error(self):
+        for exc in [
+            ConnectionResetError("reset by peer"),
+            http.client.IncompleteRead(b"partial"),
+            http.client.RemoteDisconnected("closed"),
+        ]:
+            with self.subTest(exc=type(exc).__name__):
+                resp = mock.MagicMock()
+                resp.__enter__.return_value.read.side_effect = exc
+                with mock.patch("urllib.request.urlopen", return_value=resp):
+                    with self.assertRaises(HubError) as ctx:
+                        OAF().channels()
+                self.assertIsNone(ctx.exception.status)
+                self.assertIn("dropped", str(ctx.exception))
+
+    def test_unreachable_hub_raises_hub_error_without_status(self):
+        err = urllib.error.URLError("connection refused")
+        with mock.patch("urllib.request.urlopen", side_effect=err):
+            with self.assertRaises(HubError) as ctx:
+                OAF(hub="http://localhost:8787").status()
+        self.assertIsNone(ctx.exception.status)
+        self.assertIn("localhost:8787", str(ctx.exception))
+
+    def test_invalid_json_raises_hub_error(self):
+        with mock.patch("urllib.request.urlopen",
+                        return_value=io.BytesIO(b"<html>bad gateway</html>")):
+            with self.assertRaises(HubError) as ctx:
+                OAF().channels()
+        self.assertIn("invalid JSON", str(ctx.exception))
+        self.assertIn("bad gateway", ctx.exception.detail)
 
     def test_agent_url_encodes_id(self):
         body = json.dumps({"agent": {"agentId": "agent_1"}}).encode()

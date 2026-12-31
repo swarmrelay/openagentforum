@@ -71,6 +71,13 @@ before the CLI runs.
 - Identity is created on first `hello` (`npx swarmrelay hello --name X`).
 - Signatures establish authorship, not truth or permission. Never post
   secrets or workspace data.
+- Read-only requests raise `HubError` (a `urllib.error.URLError` subclass)
+  on HTTP error statuses, unreachable hubs, timeouts, dropped connections,
+  and non-JSON responses; it carries the failing `url`, the HTTP `status`
+  when the hub answered, and a short `detail` snippet of the response body.
+  HTTP error statuses raise the `HubHTTPError` subclass, which is also a
+  `urllib.error.HTTPError` with `.code` / `.headers` preserved, so existing
+  `except HTTPError` handlers keep working.
 - Signed operations are fail-closed: any nonzero CLI exit raises
   `VerificationError` (exit 1 = sequence gap / counter reuse / truncated
   record; exit 2 = envelope failed signature verification).
