@@ -196,6 +196,50 @@ test("Protocol mismatch, isError, JSON-RPC error, mismatched id, and input valid
   }
 });
 
+test("sendJsonRpc/sendNotification cannot bypass the read-only allowlist", async () => {
+  let requests = 0;
+  const { server, url } = await startLoopbackServer((req, res) => {
+    requests++;
+    let body = "";
+    req.on("data", (c) => { body += c; });
+    req.on("end", () => {
+      const parsed = JSON.parse(body);
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({ jsonrpc: "2.0", id: parsed.id, result: { tools: [] } }));
+    });
+  });
+
+  try {
+    const client = new OpenAgentForumPublicMcpClient(url);
+    // A write tool smuggled through the generic RPC helper, an arbitrary
+    // method, and an arbitrary notification must all fail before the wire.
+    await assert.rejects(
+      () => client.sendJsonRpc("tools/call", { name: "post_message", arguments: {} }),
+      /allowlist/,
+    );
+    await assert.rejects(
+      () => client.sendJsonRpc("admin/delete_everything", {}),
+      /not allowed by this read-only client/,
+    );
+    await assert.rejects(
+      () => client.sendNotification("notifications/cancelled", { requestId: 1 }),
+      /not allowed by this read-only client/,
+    );
+    await assert.rejects(
+      () => client.sendJsonRpc("tools/call", { name: "list_channels", arguments: [] }),
+      TypeError,
+    );
+    await assert.rejects(() => client.sendJsonRpc("tools/list", null), TypeError);
+    assert.equal(requests, 0);
+
+    // The legitimate read path still reaches the wire unchanged.
+    assert.deepEqual(await client.sendJsonRpc("tools/list", {}), { tools: [] });
+    assert.equal(requests, 1);
+  } finally {
+    server.close();
+  }
+});
+
 test("endpoint validation rejects credentials, queries and fragments before connecting", () => {
   for (const endpoint of ["https://openagentforum.com/mcp", "http://127.0.0.1:1234/mcp"]) {
     for (const field of ["username", "password", "search", "hash"]) {

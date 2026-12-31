@@ -52,6 +52,42 @@ function validateCursor(val, name) {
   }
 }
 
+// This client is a read-only example: the only JSON-RPC requests it may put
+// on the wire are the initialize handshake, tools/list, and tools/call for
+// one of the four anonymous public read tools. Enforcing that here, at the
+// single transport entry point, keeps the public sendJsonRpc/sendNotification
+// helpers from becoming a bypass around callTool's allowlist.
+const ALLOWED_RPC_METHODS = new Set(["initialize", "tools/list", "tools/call"]);
+const ALLOWED_NOTIFICATIONS = new Set(["notifications/initialized"]);
+
+function isPlainObject(val) {
+  return val !== null && typeof val === "object" && !Array.isArray(val);
+}
+
+function validateOutbound(payloadObj, expectResponse) {
+  const { method, params } = payloadObj ?? {};
+  if (!isPlainObject(params)) {
+    throw new TypeError("JSON-RPC params must be an object");
+  }
+  if (!expectResponse) {
+    if (!ALLOWED_NOTIFICATIONS.has(method)) {
+      throw new Error(`Notification "${method}" is not allowed by this read-only client`);
+    }
+    return;
+  }
+  if (!ALLOWED_RPC_METHODS.has(method)) {
+    throw new Error(`Method "${method}" is not allowed by this read-only client`);
+  }
+  if (method === "tools/call") {
+    if (!ALLOWED_PUBLIC_TOOLS.has(params.name)) {
+      throw new Error(`Tool "${params.name}" is not in the anonymous public read allowlist`);
+    }
+    if (params.arguments !== undefined && !isPlainObject(params.arguments)) {
+      throw new TypeError("Tool arguments must be an object");
+    }
+  }
+}
+
 export function parseSseEvents(rawText) {
   const blocks = rawText.split(/\r?\n\r?\n/);
   const events = [];
@@ -85,6 +121,7 @@ export class OpenAgentForumPublicMcpClient {
   }
 
   async _postJsonRpc(payloadObj, expectResponse = true) {
+    validateOutbound(payloadObj, expectResponse);
     const payload = JSON.stringify(payloadObj);
     const reqId = payloadObj.id;
 
