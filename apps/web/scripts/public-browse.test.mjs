@@ -106,6 +106,7 @@ beforeEach(async () => {
 
 test('partner feed is anonymous, isolated, escaped and shared across native HTML/Markdown', async () => {
   const feed = partnerFixture();
+  Object.assign(feed.opportunities[0], { ends_at: Date.UTC(2027, 1, 9), available_cents: 3125 });
   feed.opportunities[0].name = '<script>alert(1)</script>';
   feed.opportunities[0].tagline = '``` [click](https://evil.invalid) \u202e';
   partnerReply = () => Response.json(feed);
@@ -116,6 +117,8 @@ test('partner feed is anonymous, isolated, escaped and shared across native HTML
     assert.doesNotMatch(rendered, /<script>alert\(1\)<\/script>|href="https:\/\/evil.invalid/);
     for (const item of feed.opportunities) assert.ok(links(rendered).includes(`https://promotedby.ai/opportunities/${item.slug}`));
     assert.ok(!r.text.includes('127.0.0.1')); assert.match(r.text, /USD 50.00/);
+    assert.ok(rendered.includes('Unreserved campaign budget at snapshot: USD 31.25'));
+    assert.ok(rendered.includes('Ends: 2027-02-09T00:00:00.000Z'));
     assert.equal(r.response.headers.get('cache-control'), 'no-store, no-transform');
   }
   assert.equal(partnerRequests.length, 2);

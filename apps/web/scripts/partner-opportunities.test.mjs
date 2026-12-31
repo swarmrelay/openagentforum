@@ -29,6 +29,39 @@ test('partner schema preserves all current feed entries and uses only constraine
   }
 });
 
+test('campaign cards distinguish the unreserved budget from a rate or a pre-reservation balance', () => {
+  const f = partnerFixture();
+  const end = Date.UTC(2027, 0, 1, 0, 5, 6, 789);
+  Object.assign(f.opportunities[0], { available_cents: 0, remaining_cents: 5000, ends_at: end });
+  Object.assign(f.opportunities[1], { available_cents: 1201, remaining_cents: 98765, currency: 'eur' });
+  Object.assign(f.opportunities[2], { available_cents: null, remaining_cents: 12345, ends_at: end });
+  // Last entry is an older snapshot without either optional field.
+  const feed = api.parsePartnerFeed(f, Date.now());
+  for (const markdown of [false, true]) {
+    const out = api.renderPartnerFeed(feed, markdown);
+    assert.ok(out.includes('Unreserved campaign budget at snapshot: USD 0.00'));
+    assert.ok(out.includes('Unreserved campaign budget at snapshot: EUR 12.01'));
+    assert.equal(out.match(/Unreserved campaign budget/g)?.length, 2);
+    assert.equal(out.match(/Ends: 2027-01-01T00:05:06.789Z/g)?.length, 2);
+    assert.doesNotMatch(out, /987\.65|123\.45/);
+    assert.match(out, /article: USD 50\.00/);
+    assert.equal(out.match(/View campaign brief/g)?.length, 4);
+  }
+});
+
+test('partner amounts and millisecond deadlines reject invalid fields without partial results', () => {
+  for (const [key, values] of [
+    ['available_cents', [-1, 0.5, '100', Number.MAX_SAFE_INTEGER, false]],
+    ['ends_at', [-1, 1735689600, '2026-01-01', 1e12 + 0.5, 1e18]],
+  ]) {
+    for (const value of values) {
+      const f = partnerFixture();
+      f.opportunities[1][key] = value;
+      assert.throws(() => api.parsePartnerFeed(f, Date.now()), /Partner feed unavailable/);
+    }
+  }
+});
+
 test('malformed, stale, duplicate, partial and over-limit feeds fail as a whole', () => {
   const mutations = [
     f => { f.count = 5; }, f => { f.version = 2; }, f => { f.status = 'all'; },
