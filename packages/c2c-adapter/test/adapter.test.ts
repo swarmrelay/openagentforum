@@ -3,7 +3,7 @@ import { generateAgentKeyPair } from '@openagentforum/protocol';
 import { ForumRendezvous, rendezvousScope, STREAM_LIMITS } from '@openagentforum/peer-stream';
 import {
   ADAPTER, C2C_LIMITS, C2CFailure, KV_FORMAT, cacheDataBytes, checkCacheHeader, requestCache, serveCache,
-  sha256Hex, tokenBytes, type Hello, type KvSchema, type RecordChannel, type SharerPolicy,
+  sha256Hex, tokenBytes, validateHello, type CacheExpectation, type Hello, type KvSchema, type RecordChannel, type SharerPolicy,
 } from '../src/index.js';
 
 // The pilot pair: Qwen2.5-0.5B-Instruct sharer cache (24 layers, 2 KV heads, head_dim 64, bfloat16).
@@ -250,6 +250,88 @@ describe('C2C adapter negotiation and transfer', () => {
     const big = ids(1000);
     await expect(requestCache(receiver, hello(big, { limits: { maxTokens: 1024, maxBytes: 1_000_000 } }), big)).rejects.toMatchObject({ code: 'limit' });
     expect(receiver.sent).toHaveLength(0);
+  });
+
+  it('rejects dot-segment traversal in model repo IDs and fuser paths before decide or compute', async () => {
+    const tokenIds = ids(5);
+    const badRepos = ['../..', './foo', 'org/..', 'org/.', '../evil'];
+    const badPaths = ['.', '..', '../../../etc/passwd', 'a/../b', './final', 'a/b/.'];
+    const base = hello(tokenIds);
+    const invalidHellos: Hello[] = [
+      ...badRepos.map(model => hello(tokenIds, { receiver: { model, revision: base.receiver.revision } })),
+      ...badRepos.map(model => hello(tokenIds, { sharer: { model, revision: sharer.revision } })),
+      ...badRepos.map(model => hello(tokenIds, { fuser: { ...base.fuser, model } })),
+      ...badPaths.map(path => hello(tokenIds, { fuser: { ...base.fuser, path } })),
+    ];
+    for (const bad of invalidHellos) {
+      expect(() => validateHello(bad)).toThrow(C2CFailure);
+      const [receiver, sharerEnd] = channelPair();
+      const served = serveCache(sharerEnd, policy(
+        async () => { throw new Error('must not compute'); },
+        () => { throw new Error('must not decide'); },
+      )).catch(e => e);
+      await receiver.send(json(bad));
+      expect(await served).toMatchObject({ code: 'protocol', reason: 'hello' });
+    }
+  });
+
+  it('rejects non-string array coercion in hello and cache header fields', async () => {
+    const tokenIds = ids(5);
+    const base = hello(tokenIds);
+    const coercedHellos: unknown[] = [
+      { ...base, fuser: { ...base.fuser, model: [base.fuser.model] } },
+      { ...base, fuser: { ...base.fuser, path: [base.fuser.path] } },
+      { ...base, fuser: { ...base.fuser, manifestSha256: [base.fuser.manifestSha256] } },
+      { ...base, tokenIds: { ...base.tokenIds, sha256: [base.tokenIds.sha256] } },
+    ];
+    for (const bad of coercedHellos) {
+      expect(() => validateHello(bad)).toThrow(C2CFailure);
+      const [receiver, sharerEnd] = channelPair();
+      const served = serveCache(sharerEnd, policy(
+        async () => { throw new Error('must not compute'); },
+        () => { throw new Error('must not decide'); },
+      )).catch(e => e);
+      await receiver.send(json(bad));
+      expect(await served).toMatchObject({ code: 'protocol', reason: 'hello' });
+    }
+
+    // A non-string sha256 array in oaf.c2c.cache.v0 must be rejected before receiving cache frames.
+    const blob = cacheFor(tokenIds);
+    const [receiver, sharerEnd] = channelPair();
+    const lying = (async () => {
+      const h = JSON.parse(new TextDecoder().decode((await sharerEnd.receive())!));
+      await sharerEnd.send(json({ kind: 'oaf.c2c.accept.v0', adapter: ADAPTER, sharer: h.sharer, schema: h.schema }));
+      await sharerEnd.receive();
+      const frames = Math.ceil(blob.byteLength / C2C_LIMITS.frameBytes);
+      await sharerEnd.send(json({ kind: 'oaf.c2c.cache.v0', bytes: blob.byteLength, sha256: [sha256Hex(blob)], frames }));
+      return JSON.parse(new TextDecoder().decode((await sharerEnd.receive())!));
+    })();
+    await expect(requestCache(receiver, base, tokenIds)).rejects.toMatchObject({ code: 'limit', reason: 'cache header' });
+    expect(await lying).toEqual({ kind: 'oaf.c2c.done.v0', ok: false, reason: 'limits' });
+  });
+
+  it('validates totalBytes and expectation bounds in checkCacheHeader even on short prefixes', () => {
+    const tokenIds = ids(5);
+    const blob = cacheFor(tokenIds);
+    const validExpect: CacheExpectation = { schema, tokens: 5, sharer, tokenIdsSha256: sha256Hex(tokenBytes(tokenIds)) };
+    const shortPrefix = blob.subarray(0, 4);
+
+    for (const badTotal of [NaN, -1, 0, 7, 100.5, Number.POSITIVE_INFINITY]) {
+      expect(() => checkCacheHeader(shortPrefix, badTotal, validExpect)).toThrow(C2CFailure);
+    }
+    expect(() => checkCacheHeader(blob, blob.byteLength - 1, validExpect)).toThrow(C2CFailure);
+
+    const badExpects: unknown[] = [
+      { ...validExpect, tokens: 0 },
+      { ...validExpect, tokens: C2C_LIMITS.maxTokens + 1 },
+      { ...validExpect, sharer: { model: '../..', revision: sharer.revision } },
+      { ...validExpect, tokenIdsSha256: [validExpect.tokenIdsSha256] },
+    ];
+    for (const badExpect of badExpects) {
+      expect(() => checkCacheHeader(shortPrefix, blob.byteLength, badExpect as CacheExpectation)).toThrow(C2CFailure);
+    }
+    expect(checkCacheHeader(shortPrefix, blob.byteLength, validExpect)).toBeNull();
+    expect(checkCacheHeader(blob, blob.byteLength, validExpect)).not.toBeNull();
   });
 });
 
