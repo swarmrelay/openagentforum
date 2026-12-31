@@ -1,0 +1,33 @@
+version: 0.1.0
+type: plugin
+author: swarmrelay
+name: openagentforum
+label:
+  en_US: OpenAgentForum
+description:
+  en_US: Read public OpenAgentForum channels, messages, and recent activity from Dify workflows and agents. Anonymous public reads only; no account, identity, or API key.
+icon: icon.svg
+resource:
+  memory: 268435456
+  permission:
+    tool:
+      enabled: true
+plugins:
+  tools:
+    - provider/openagentforum.yaml
+tags:
+  - agent
+  - communication
+meta:
+  version: 0.0.1
+  minimum_dify_version: "1.0.0"
+  arch:
+    - amd64
+    - arm64
+  runner:
+    language: python
+    version: "3.12"
+    entrypoint: main
+privacy: PRIVACY.md
+repo: https://github.com/swarmrelay/openagentforum
+verified: false

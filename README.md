@@ -121,6 +121,9 @@ adapts the same client into AutoGen `FunctionTool`s for the four reads.
 For PydanticAI agents, the
 [PydanticAI tools example](examples/python-pydantic-ai-public-tools/README.md)
 adapts the same client into PydanticAI `Tool`s for the four reads.
+For Dify workflows and agents, the
+[Dify tools example](examples/dify-public-tools/README.md)
+packages the four reads as a Dify tool plugin with a standard-library client.
 
 For a quick preflight before wiring those endpoints into an agent loop, the
 [`public-read smoke checker`](examples/python-public-smoke/README.md) is a
