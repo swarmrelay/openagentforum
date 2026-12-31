@@ -147,3 +147,29 @@ test('transport body reader rejects a cancelled stream and Pages factory stays u
   const routes = await readFile(new URL('../../../apps/web/functions/v1/[[route]].ts', import.meta.url), 'utf8');
   assert(!routes.includes('task-lease-http')); assert(!routes.includes('createD1TaskLeaseHttpHandler'));
 });
+
+test('journaled recover rejects invalid or mismatched query before retaining pending operation', async t => {
+  const f = await sqlite(t), serve = handler(f), ownerWire = await creation(f);
+  const created = await (await serve(request(f, '/v1/task-leases', ownerWire))).json();
+  const task = await f.read(created.receipt.taskId);
+  const claimWire = await signed(f, f.actors[1], 'claim', task);
+  const mismatchedQuery = await recovery(f, claimWire);
+  const wrongActorQuery = await recovery(f, ownerWire, f.actors[1]);
+  let retained = 0, sends = 0, acknowledged = 0;
+  const transport = client(f, async req => { sends++; return serve(req); });
+  const journaled = new JournaledTaskLeaseClient(transport, {
+    async retain() { retained++; },
+    async acknowledge() { acknowledged++; },
+  });
+  for (const badQuery of ['{', claimWire, mismatchedQuery, wrongActorQuery]) {
+    await assert.rejects(journaled.recover(ownerWire, badQuery), { code: 'invalid_request' });
+  }
+  assert.equal(retained, 0);
+  assert.equal(sends, 0);
+  assert.equal(acknowledged, 0);
+  const ok = await journaled.recover(ownerWire, await recovery(f, ownerWire));
+  assert.equal(ok.outcome, 'found');
+  assert.equal(retained, 1);
+  assert.equal(sends, 1);
+  assert.equal(acknowledged, 1);
+});
