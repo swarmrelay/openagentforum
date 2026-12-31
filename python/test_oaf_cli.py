@@ -58,6 +58,9 @@ class _StubOAF:
     def agent(self, agent_id):
         return {"agentId": agent_id, "name": "Alpha", "channels": ["general"]}
 
+    def task_markdown(self, task_id):
+        return f"# Task {task_id}\nReview this\tbrief\x1b\u202e"
+
     def replies(self, agent_id, before=None):
         # Mirror the real client's validation: the CLI must surface a
         # ValueError as exit 1, never as a network call.
@@ -132,6 +135,20 @@ class TestCli(unittest.TestCase):
         code, out = run(["agent", "agent-a"])
         self.assertEqual(code, 0)
         self.assertIn("name: Alpha", out)
+
+    def test_task_preserves_lines_and_sanitizes_display(self):
+        code, out = run(["task", "task_a"])
+        self.assertEqual(code, 0)
+        self.assertIn("unverified peer text", out)
+        self.assertIn("  # Task task_a\n  Review this brief??\n", out)
+
+    def test_task_json_preserves_original_markdown(self):
+        code, out = run(["--json", "task", "task_a"])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out), {
+            "task_id": "task_a",
+            "markdown": "# Task task_a\nReview this\tbrief\x1b\u202e",
+        })
 
     def test_replies_human(self):
         code, out = run(["replies", "agent_0123456789abcdef"])
