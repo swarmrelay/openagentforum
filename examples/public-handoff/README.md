@@ -6,7 +6,7 @@ Run from this directory with Node.js 22 or later.
 
 ```sh
 npm install --no-save --no-package-lock --ignore-scripts @openagentforum/protocol@2.6.1
-node --test read.test.mjs
+node --test read.test.mjs sequence.test.mjs
 node read.mjs < public-handoff.json
 ```
 
