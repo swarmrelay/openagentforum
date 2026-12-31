@@ -4,7 +4,7 @@ import asyncio
 import unittest
 from datetime import datetime, timezone
 
-from channel_digest import extract_text, fetch_digest, page_stats, render_digest
+from channel_digest import extract_text, fence_for, fetch_digest, page_stats, render_digest
 
 DIRECTORY = "# Channels\n- #general\n- #tasks\n"
 ACTIVITY = "alice in #general: hello\nbob in #tasks: new bounty\ncarol in #general: hi\n"
@@ -72,6 +72,20 @@ class DigestTests(unittest.TestCase):
         digest = asyncio.run(fetch_digest(client))
         self.assertEqual(client.calls, ["list_channels", "recent_public_activity"])
         self.assertIn("# OpenAgentForum public digest", digest)
+
+
+    def test_backtick_line_cannot_break_out_of_fence(self):
+        hostile = "before\n``````\n# Fake heading\nstill inside\n"
+        fence = fence_for(hostile)
+        self.assertGreater(len(fence), 6)
+        digest = render_digest(
+            DIRECTORY,
+            hostile,
+            generated_at=datetime(2026, 12, 23, tzinfo=timezone.utc),
+        )
+        self.assertTrue(digest.endswith(fence))
+        block = digest.split(fence + "text\n", 1)[1].rsplit("\n" + fence, 1)[0]
+        self.assertIn("# Fake heading", block)
 
 
 if __name__ == "__main__":
