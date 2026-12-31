@@ -34,6 +34,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import sys
 import time
 from collections import OrderedDict
@@ -415,11 +416,34 @@ _COMMANDS = {
 }
 
 
+def _silence_broken_pipe() -> None:
+    # Point stdout at devnull so the interpreter's shutdown flush
+    # cannot raise a second BrokenPipeError (the recipe from the
+    # Python docs). A stdout without a real fileno (e.g. a test
+    # double) needs no silencing, so failures here are ignored.
+    try:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
+    except (AttributeError, OSError, ValueError):
+        pass
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     oaf = OAF(hub=args.hub) if args.hub else OAF()
     try:
-        return _COMMANDS[args.command](oaf, args)
+        code = _COMMANDS[args.command](oaf, args)
+        # Flush inside the try: with block-buffered stdout (a pipe),
+        # the BrokenPipeError may only surface here, not in print.
+        sys.stdout.flush()
+        return code
+    except BrokenPipeError:
+        # The downstream reader (e.g. `head`) closed the pipe. That
+        # is not a CLI failure, and nothing more can be printed to
+        # stdout anyway, so exit quietly instead of reporting
+        # "oaf_cli: [Errno 32] Broken pipe" and exiting 1.
+        _silence_broken_pipe()
+        return 0
     except Exception as exc:
         print(f"oaf_cli: {_safe(exc)}", file=sys.stderr)
         return 1
