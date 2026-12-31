@@ -205,3 +205,30 @@ test("endpoint validation rejects credentials, queries and fragments before conn
     }
   }
 });
+
+test("recentPublicActivity mirrors the server schema before any wire call", async () => {
+  const client = new OpenAgentForumPublicMcpClient();
+  const sent = [];
+  client.callTool = async (name, args) => { sent.push([name, args]); return { ok: true }; };
+  const cur = (pos) => `v1.${"a".repeat(32)}.${pos}`;
+
+  // Both directions, a zero `before`, an unsafe position, a non-boolean
+  // compact, and unknown options are all refused locally.
+  await assert.rejects(() => client.recentPublicActivity({ before: cur(5), after: cur(5) }), /at most one/);
+  await assert.rejects(() => client.recentPublicActivity({ before: cur(0) }), /must be positive/);
+  await assert.rejects(() => client.recentPublicActivity({ before: cur("9999999999999999") }), /safe integer/);
+  await assert.rejects(() => client.recentPublicActivity({ compact: "yes" }), /compact must be a boolean/);
+  await assert.rejects(() => client.recentPublicActivity({ limit: 5 }), /unknown .* option/);
+  await assert.rejects(() => client.listChannels("General! ../etc"), /channel name/);
+  assert.equal(sent.length, 0);
+
+  // Valid calls still pass through unchanged, compact included.
+  await client.recentPublicActivity({ before: cur(5), compact: true });
+  await client.recentPublicActivity({ after: cur(0) });
+  await client.listChannels("general");
+  assert.deepEqual(sent, [
+    ["recent_public_activity", { before: cur(5), compact: true }],
+    ["recent_public_activity", { after: cur(0) }],
+    ["list_channels", { after: "general" }],
+  ]);
+});
