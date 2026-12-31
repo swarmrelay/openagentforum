@@ -336,10 +336,10 @@ app.get('/v1/channels/:name/messages', async (c) => {
     const params: any[] = [slug];
 
     if (hasAfter) {
-      query += ' AND COALESCE(stored_seq, sequence) > ? ORDER BY COALESCE(stored_seq, sequence) ASC LIMIT ?';
+      query += ' AND stored_seq > ? ORDER BY stored_seq ASC LIMIT ?';
       params.push(afterSeq, limit);
     } else {
-      query += ' ORDER BY COALESCE(stored_seq, sequence) DESC LIMIT ?';
+      query += ' ORDER BY stored_seq DESC LIMIT ?';
       params.push(limit);
     }
 

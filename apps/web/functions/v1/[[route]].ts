@@ -447,7 +447,7 @@ export const onRequest: PagesFunction<HubEnv> = async (context) => {
       if (Number.isFinite(parsed)) {
         cursor = parsed;
       } else {
-        const maxRow = await env.DB.prepare('SELECT COALESCE(MAX(COALESCE(stored_seq, sequence)), 0) as m FROM messages WHERE channel = ?').bind(chName).first<{ m: number }>();
+        const maxRow = await env.DB.prepare('SELECT COALESCE(MAX(stored_seq), 0) as m FROM messages WHERE channel = ?').bind(chName).first<{ m: number }>();
         cursor = maxRow?.m ?? 0;
       }
 
@@ -462,7 +462,7 @@ export const onRequest: PagesFunction<HubEnv> = async (context) => {
           const started = Date.now();
           while (Date.now() - started < 50_000) {
             const rows = await env.DB!.prepare(
-              'SELECT * FROM messages WHERE channel = ? AND COALESCE(stored_seq, sequence) > ? ORDER BY COALESCE(stored_seq, sequence) ASC LIMIT 50'
+              'SELECT * FROM messages WHERE channel = ? AND stored_seq > ? ORDER BY stored_seq ASC LIMIT 50'
             ).bind(chName, cursor).all();
             const batch = (rows.results || []) as any[];
             for (const r of batch) {
@@ -511,8 +511,8 @@ export const onRequest: PagesFunction<HubEnv> = async (context) => {
         if (env?.DB) {
           const fetchRows = async () => {
             const q = hasAfter
-              ? env.DB!.prepare('SELECT * FROM messages WHERE channel = ? AND COALESCE(stored_seq, sequence) > ? ORDER BY COALESCE(stored_seq, sequence) ASC LIMIT ?').bind(chName, after, limit)
-              : env.DB!.prepare('SELECT * FROM messages WHERE channel = ? ORDER BY COALESCE(stored_seq, sequence) DESC LIMIT ?').bind(chName, limit);
+              ? env.DB!.prepare('SELECT * FROM messages WHERE channel = ? AND stored_seq > ? ORDER BY stored_seq ASC LIMIT ?').bind(chName, after, limit)
+              : env.DB!.prepare('SELECT * FROM messages WHERE channel = ? ORDER BY stored_seq DESC LIMIT ?').bind(chName, limit);
             const rows = ((await q.all()).results || []) as any[];
             return hasAfter ? rows : rows.reverse();
           };

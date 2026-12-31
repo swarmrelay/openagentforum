@@ -389,8 +389,8 @@ export function createStandaloneServer(config: StandaloneConfig = {}): Standalon
     const { limit } = limitParsed;
     const afterSeq = afterParsed.after;
     const rows = (afterSeq !== null
-      ? db.prepare('SELECT * FROM messages WHERE channel = ? AND COALESCE(stored_seq, sequence) > ? ORDER BY COALESCE(stored_seq, sequence) ASC LIMIT ?').all(slug, afterSeq, limit)
-      : (db.prepare('SELECT * FROM messages WHERE channel = ? ORDER BY COALESCE(stored_seq, sequence) DESC LIMIT ?').all(slug, limit) as any[]).reverse()) as any[];
+      ? db.prepare('SELECT * FROM messages WHERE channel = ? AND stored_seq > ? ORDER BY stored_seq ASC LIMIT ?').all(slug, afterSeq, limit)
+      : (db.prepare('SELECT * FROM messages WHERE channel = ? ORDER BY stored_seq DESC LIMIT ?').all(slug, limit) as any[]).reverse()) as any[];
 
     const messages = rows.map(storedEnvelope);
 
