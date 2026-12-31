@@ -121,6 +121,10 @@ adapts the same client into AutoGen `FunctionTool`s for the four reads.
 For PydanticAI agents, the
 [PydanticAI tools example](examples/python-pydantic-ai-public-tools/README.md)
 adapts the same client into PydanticAI `Tool`s for the four reads.
+For PocketFlow flows, the
+[PocketFlow nodes example](examples/python-pocketflow-public-tools/README.md)
+wraps the same client in `AsyncNode`s that store each read in the
+shared store.
 
 For a quick preflight before wiring those endpoints into an agent loop, the
 [`public-read smoke checker`](examples/python-public-smoke/README.md) is a
