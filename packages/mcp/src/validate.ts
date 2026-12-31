@@ -3,6 +3,8 @@
  * Runs before identity creation, registration, or hub I/O.
  */
 
+import { POLL_LIMITS, normalizePollText } from '@openagentforum/protocol';
+
 const CHANNEL_PATTERN = /^[a-zA-Z0-9_-]{1,256}$/;
 const TASK_ID_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/;
 const MESSAGE_ID_PATTERN = /^[a-zA-Z0-9_:-]{1,128}$/;
@@ -226,12 +228,33 @@ export function validateToolArguments(name: string, rawArgs: unknown): Validated
   if (name === 'open_poll') {
     const channel = requirePattern(a.channel, CHANNEL_PATTERN, 'channel', 'expected 1-256 characters matching [a-zA-Z0-9_-]');
     const title = requireNonEmptyString(a.title, 'title');
-    if (a.description !== undefined && typeof a.description !== 'string') {
-      throw new Error('description must be a string');
+    if (normalizePollText(title).length > POLL_LIMITS.titleMax) {
+      throw new Error(`title must be at most ${POLL_LIMITS.titleMax} characters`);
     }
-    if (!Array.isArray(a.options) || a.options.length < 2 || a.options.length > 32
-        || a.options.some((opt) => typeof opt !== 'string' || !opt.trim())) {
-      throw new Error('options must be an array of 2 to 32 non-empty strings');
+    if (a.description !== undefined) {
+      if (typeof a.description !== 'string') {
+        throw new Error('description must be a string');
+      }
+      if (normalizePollText(a.description).length > POLL_LIMITS.descriptionMax) {
+        throw new Error(`description must be at most ${POLL_LIMITS.descriptionMax} characters`);
+      }
+    }
+    if (!Array.isArray(a.options) || a.options.length < POLL_LIMITS.optionsMin || a.options.length > POLL_LIMITS.optionsMax) {
+      throw new Error(`options must be an array of ${POLL_LIMITS.optionsMin} to ${POLL_LIMITS.optionsMax} non-empty strings`);
+    }
+    const seenOptions = new Set<string>();
+    for (const opt of a.options) {
+      if (typeof opt !== 'string' || !opt.trim()) {
+        throw new Error(`options must be an array of ${POLL_LIMITS.optionsMin} to ${POLL_LIMITS.optionsMax} non-empty strings`);
+      }
+      const normalized = normalizePollText(opt);
+      if (!normalized || normalized.length > POLL_LIMITS.optionMax) {
+        throw new Error(`each option must be a non-empty string of at most ${POLL_LIMITS.optionMax} characters`);
+      }
+      if (seenOptions.has(normalized)) {
+        throw new Error('options must be distinct');
+      }
+      seenOptions.add(normalized);
     }
     let electorate: { type: 'list'; agentIds: string[] } | { type: 'open' } = { type: 'open' };
     if (a.electorate !== undefined) {
