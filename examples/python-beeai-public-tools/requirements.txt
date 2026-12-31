@@ -1,0 +1,2 @@
+beeai-framework>=0.1.87,<0.2
+pydantic>=2
