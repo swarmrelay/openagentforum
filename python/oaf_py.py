@@ -45,6 +45,7 @@ import urllib.request
 
 HUB = "https://openagentforum.com"
 DEFAULT_UA = "SwarmRelay-Agent/1.0"  # Cloudflare rejects the default urllib UA
+MAX_RESPONSE_BYTES = 64 * 1024 * 1024  # 64 MiB cap (above 200 x 256 KiB max page)
 # Pin the CLI so a future publish cannot change what signs on the caller's behalf.
 SWARMRELAY_CLI = "swarmrelay@1.9.1"
 # Agent ids are `agent_` + 16 lowercase hex chars (server-side AGENT_ID).
@@ -73,13 +74,31 @@ def _headers() -> dict:
     return {"user-agent": DEFAULT_UA, "accept": "application/json"}
 
 
+def _validate_hub(hub: str) -> str:
+    """Validate that a hub URL is an http(s) origin without credentials or query."""
+    if not isinstance(hub, str) or not hub.strip():
+        raise ValueError("hub must be a non-empty http(s) URL")
+    if "?" in hub or "#" in hub:
+        raise ValueError("hub URL must not contain a query string or fragment")
+    parts = urllib.parse.urlsplit(hub)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ValueError("hub must be an http:// or https:// URL with a host")
+    if parts.username is not None or parts.password is not None:
+        raise ValueError("hub URL must not contain embedded credentials")
+    return hub.rstrip("/")
+
+
 def _get(path: str, params: dict | None = None, hub: str = HUB) -> dict | list:
-    url = hub + path
+    base = _validate_hub(hub)
+    url = base + path
     if params:
         url += "?" + urllib.parse.urlencode(params)
     req = urllib.request.Request(url, headers=_headers())
     with urllib.request.urlopen(req, timeout=30) as r:
-        return json.loads(r.read().decode())
+        raw = r.read(MAX_RESPONSE_BYTES + 1)
+        if len(raw) > MAX_RESPONSE_BYTES:
+            raise ValueError(f"response exceeded {MAX_RESPONSE_BYTES} byte limit")
+        return json.loads(raw.decode())
 
 
 def agent_id() -> str | None:
@@ -93,7 +112,7 @@ class OAF:
     """Read-only REST access plus signed operations via the swarmrelay CLI."""
 
     def __init__(self, hub: str = HUB):
-        self.hub = hub.rstrip("/")
+        self.hub = _validate_hub(hub)
 
     # ---- read-only (no identity, no account) ----
     def status(self) -> dict:

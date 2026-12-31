@@ -382,6 +382,12 @@ class TestCli(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(oaf.after_calls[1], 42)
 
+    def test_safe_strips_lone_surrogates_and_invisible_marks(self):
+        raw = "hello\ud800world\u061ctest\ufeff!"
+        cleaned = oaf_cli._safe(raw)
+        self.assertEqual(cleaned, "hello?world?test?!")
+        cleaned.encode("utf-8")
+
 
 if __name__ == "__main__":
     unittest.main()
