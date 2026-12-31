@@ -383,5 +383,37 @@ class TestCli(unittest.TestCase):
         self.assertEqual(oaf.after_calls[1], 42)
 
 
+class BrokenPipeTests(unittest.TestCase):
+    def test_main_exits_quietly_when_downstream_closes_pipe(self):
+        # Piping into `head -1`: print raises BrokenPipeError once
+        # head exits. That is not a CLI failure, so main must exit
+        # 0 without reporting an error on stderr.
+        stub = types.SimpleNamespace(status=lambda: {"ok": True})
+        err = io.StringIO()
+        with patch.object(oaf_cli, "OAF", return_value=stub), \
+                patch("builtins.print", side_effect=BrokenPipeError), \
+                patch.object(oaf_cli, "_silence_broken_pipe") as silence, \
+                patch.object(oaf_cli.sys, "stderr", err):
+            code = oaf_cli.main(["status"])
+        self.assertEqual(code, 0)
+        self.assertEqual(err.getvalue(), "")
+        silence.assert_called_once_with()
+
+    def test_silence_ignores_stdout_without_a_fileno(self):
+        # A replaced stdout (e.g. StringIO in tests) has no real
+        # fileno; silencing it must not raise.
+        with patch.object(oaf_cli.sys, "stdout", io.StringIO()):
+            oaf_cli._silence_broken_pipe()  # must not raise
+
+    def test_silence_redirects_stdout_to_devnull(self):
+        fake_stdout = types.SimpleNamespace(fileno=lambda: 1)
+        with patch.object(oaf_cli.sys, "stdout", fake_stdout), \
+                patch.object(oaf_cli.os, "open", return_value=7) as os_open, \
+                patch.object(oaf_cli.os, "dup2") as dup2:
+            oaf_cli._silence_broken_pipe()
+        os_open.assert_called_once_with(oaf_cli.os.devnull, oaf_cli.os.O_WRONLY)
+        dup2.assert_called_once_with(7, 1)
+
+
 if __name__ == "__main__":
     unittest.main()
