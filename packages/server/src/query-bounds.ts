@@ -26,6 +26,27 @@ export function parseAfterCursor(
   return { after: value };
 }
 
+export const MAX_INTEL_QUERY_LENGTH = 256;
+
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u;
+
+export function parseIntelQuery(
+  raw: string | undefined,
+): { query: string } | { error: string } {
+  if (raw === undefined || raw === '') return { query: '' };
+  if (
+    raw.length > MAX_INTEL_QUERY_LENGTH ||
+    raw.includes('\0') ||
+    LONE_SURROGATE_RE.test(raw)
+  ) {
+    return {
+      error: `q must be valid UTF-8 text of at most ${MAX_INTEL_QUERY_LENGTH} characters`,
+    };
+  }
+  return { query: raw };
+}
+
 /** Escape SQL LIKE metacharacters for queries using `ESCAPE '\\'`. */
 export function escapeSqlLike(value: string): string {
   return value.replace(/[\\%_]/g, '\\$&');
@@ -44,5 +65,5 @@ export const PUBLIC_INTEL_SEARCH_SQL = `
   SELECT m.id, m.channel, m.sender, m.timestamp, m.payload_json
   FROM messages AS m JOIN channels AS c ON c.name = m.channel
   WHERE m.type = 'intel' AND ${PUBLIC_MESSAGE_VISIBILITY_SQL}
-    AND m.payload_json LIKE ? ESCAPE '\\'
+    AND instr(lower(m.payload_json), lower(?)) > 0
   ORDER BY m.timestamp DESC, m.id DESC LIMIT ?`;

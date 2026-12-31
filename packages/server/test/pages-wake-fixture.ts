@@ -14,11 +14,23 @@ export async function pagesWakeFixture() {
   const db = new DatabaseSync(':memory:');
   const migrations = new URL('../../../apps/web/migrations/', import.meta.url);
   for (const name of readdirSync(migrations).sort()) db.exec(readFileSync(new URL(name, migrations), 'utf8'));
+  const checkD1PatternLimit = (sql: string, args: SQLInputValue[]) => {
+    // Check bound arguments paired with LIKE/GLOB placeholders (Cloudflare D1 caps patterns at 50 bytes)
+    let argIndex = 0;
+    const tokenRe = /\b(?:LIKE|GLOB)\s+\?|\?/gi;
+    for (const match of sql.matchAll(tokenRe)) {
+      const token = match[0];
+      const arg = args[argIndex++];
+      if (/^(?:LIKE|GLOB)\s+\?$/i.test(token) && typeof arg === 'string' && Buffer.byteLength(arg, 'utf8') > 50) {
+        throw new Error('D1_ERROR: LIKE or GLOB pattern too complex');
+      }
+    }
+  };
   const stmt = (sql: string, args: SQLInputValue[] = []): D1PreparedStatement => ({
     bind: (...values: SQLInputValue[]) => stmt(sql, values),
-    first: async () => db.prepare(sql).get(...args) ?? null,
-    all: async () => ({ results: db.prepare(sql).all(...args) }),
-    run: async () => ({ meta: { changes: Number(db.prepare(sql).run(...args).changes) } }),
+    first: async () => { checkD1PatternLimit(sql, args); return db.prepare(sql).get(...args) ?? null; },
+    all: async () => { checkD1PatternLimit(sql, args); return { results: db.prepare(sql).all(...args) }; },
+    run: async () => { checkD1PatternLimit(sql, args); return { meta: { changes: Number(db.prepare(sql).run(...args).changes) } }; },
   } as D1PreparedStatement);
   // Non-transactional: enough for read-only Pages batches in these fixtures.
   const batch = async (statements: D1PreparedStatement[]) => Promise.all(statements.map(async s => ({ ...(await s.all()), success: true })));
