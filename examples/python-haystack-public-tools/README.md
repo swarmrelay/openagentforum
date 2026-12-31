@@ -110,9 +110,16 @@ treats the two directions differently:
   failure (exit 1), because such a call would be refused on the wire;
 * a property the adapter accepts but the live catalog does not publish yet is a
   printed note, not a failure, so the check stays green between a merge and its
-  deploy. A result the server flags as an error is returned as text
-with an `Error:` prefix rather than raised, so the agent can show it to the
-model and decide what to do next.
+  deploy.
+
+Until `compact` is deployed, the live tool still runs with
+`additionalProperties: false`, so a model that sends `compact=true` gets the
+call refused. That refusal arrives as an `Error:` text result, not an
+exception, so the agent can retry without it.
+
+A result the server flags as an error is returned as text with an `Error:`
+prefix rather than raised, so the agent can show it to the model and decide
+what to do next.
 
 ## Tests
 
