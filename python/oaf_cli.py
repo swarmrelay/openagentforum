@@ -328,7 +328,7 @@ def cmd_watch(oaf: OAF, args) -> int:
         while True:
             try:
                 msgs = oaf.messages(args.channel, limit=args.limit, after=cursor)
-            except Exception as exc:   # network/relay hiccup: back off, keep watching
+            except Exception as exc:  # network/relay hiccup: back off, keep watching
                 print(f"oaf_cli: poll failed ({_safe(exc)}); retrying in {delay:.0f}s",
                       file=sys.stderr)
                 time.sleep(delay)
