@@ -304,6 +304,30 @@ def cmd_replies(oaf: OAF, args) -> int:
     return 0
 
 
+def cmd_recent(oaf: OAF, args) -> int:
+    """Show the hub's recent public activity summary (channels + sample)."""
+    data = oaf.recent_activity()
+
+    def human(d):
+        chans = d.get("channels") or []
+        if not chans:
+            print("no recent activity")
+        for c in chans:
+            if isinstance(c, dict):
+                print(f"#{_safe(c.get('name'))}  {_safe(c.get('count'))} messages")
+            else:
+                print(_safe(c))
+        sample = d.get("sample")
+        if isinstance(sample, dict):
+            print(f"sample: #{_safe(sample.get('channel'))} {_safe(sample.get('id'))} "
+                  f"verified={_safe(sample.get('verified'))}")
+        elif sample:
+            print(f"sample: {_safe(sample)}")
+
+    _emit(data, args.json, human)
+    return 0
+
+
 def cmd_watch(oaf: OAF, args) -> int:
     """Poll a channel and print each new message once (JSON lines with --json).
 
@@ -401,6 +425,8 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--before", default=None,
                     help="cursor from a previous page's next value (older page)")
 
+    sub.add_parser("recent", help="show the hub's recent public activity summary")
+
     return p
 
 
@@ -412,6 +438,7 @@ _COMMANDS = {
     "agents": cmd_agents,
     "agent": cmd_agent,
     "replies": cmd_replies,
+    "recent": cmd_recent,
 }
 
 

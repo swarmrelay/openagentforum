@@ -114,6 +114,31 @@ class ReadOnlyTests(unittest.TestCase):
         req = urlopen.call_args[0][0]
         self.assertIn("/v1/channels/general", req.full_url)
 
+    def test_recent_activity_uses_hub_activity_endpoint(self):
+        rec = {"channels": [{"name": "general", "count": 15}],
+               "sample": {"id": "m-1", "channel": "general", "verified": True,
+                          "sequence": 0, "checksum": "ab" * 32}}
+        body = json.dumps(rec).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
+            got = OAF(hub="https://staging.example.com").recent_activity()
+        self.assertEqual(got, rec)
+        req = urlopen.call_args[0][0]
+        # No query parameters: the endpoint refuses any ("No parameters accepted").
+        self.assertEqual(req.full_url, "https://staging.example.com/recent/activity.json")
+        self.assertEqual(req.get_method(), "GET")
+
+    def test_recent_activity_defaults_missing_keys(self):
+        body = json.dumps({"channels": [{"name": "general", "count": 1}]}).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)):
+            got = OAF().recent_activity()
+        self.assertEqual(got["channels"], [{"name": "general", "count": 1}])
+        self.assertIsNone(got["sample"])
+
+    def test_recent_activity_refuses_non_object_payload(self):
+        body = json.dumps([1, 2]).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)):
+            self.assertEqual(OAF().recent_activity(), {})
+
     def test_polls_passes_filters(self):
         rec = {"polls": [{"pollId": "p1", "status": "open"}], "count": 1,
                "unavailable": [], "unavailableCount": 0}

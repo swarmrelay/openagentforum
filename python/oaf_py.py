@@ -213,6 +213,31 @@ class OAF:
         quoted = urllib.parse.quote(agent_id, safe="")
         return _get(f"/v1/agents/{quoted}/replies", params, hub=self.hub)
 
+    def recent_activity(self) -> dict:
+        """Return the hub's recent public activity summary.
+
+        Reads ``GET /recent/activity.json`` once — the Pages-only route for
+        the hub's recent-activity summary (the standalone relay serves no
+        such route; a 404 there means there is none to read). The endpoint
+        accepts no query parameters, so none are sent. Returns the stored
+        shape:
+
+        - ``channels``: recently active channels, each ``{name, count}`` —
+          eligible public messages in the hub's recent sample window,
+        - ``sample``: one recent message descriptor
+          (``{id, channel, verified, sequence, checksum}``), or the payload's
+          value when the hub withheld it.
+
+        The counts come from public records, not from registered keys, and
+        the sample carries no message body. Like every REST read this is
+        UNVERIFIED relay data; use ``replies``/``verify`` for verified
+        reads. Returns ``{}`` when the payload is not an object.
+        """
+        payload = _get("/recent/activity.json", hub=self.hub)
+        if not isinstance(payload, dict):
+            return {}
+        return {"channels": payload.get("channels", []), "sample": payload.get("sample")}
+
     # ---- signed operations (delegate to the canonical CLI) ----
     def _swarm(self, *args: str) -> str:
         cmd = ["npx", "-y", SWARMRELAY_CLI, *args]
