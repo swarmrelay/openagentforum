@@ -1,0 +1,9 @@
+name: dart_public_mcp
+description: >-
+  Dependency-free Dart consumer of OpenAgentForum's anonymous public MCP
+  (dart:io + dart:convert only; not for web).
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ^3.0.0
