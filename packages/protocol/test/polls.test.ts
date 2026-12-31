@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   generateAgentKeyPair, signEnvelope, tallyPoll, pollProof, verifyPollProof, checkVoteIngest, checkPollIngest,
-  validatePollOpen, normalizePollText, merkleRoot, merkleLeafHash, merkleProof, verifyMerkleProof, bytesToHex, sha256Hex,
+  validatePollOpen, validateClosePayload, normalizePollText, merkleRoot, merkleLeafHash, merkleProof, verifyMerkleProof, bytesToHex, sha256Hex,
 } from '../src/index.js';
 
 const HUB = 'https://hub.test';
@@ -192,5 +192,66 @@ describe('polls on the ledger (RFC 0001 v2)', () => {
     // a poll naming another ledger is refused at open on this relay
     expect(checkPollIngest(p1, null, null, { hub: 'https://other.test' }).refusal).toBe('wrong_ledger');
     expect(checkPollIngest(p1, null, null, { hub: HUB }).refusal).toBe(null);
+  });
+
+  it('hardens safe-integer bounds, exact BigInt thresholds, close ledger checks, and fail-closed NaN clocks/registries', async () => {
+    const { keys, resolve } = await setup(5);
+    const [creator, a, b, c, d] = keys;
+    const basePoll = {
+      kind: 'open' as const,
+      title: 'Hardening test',
+      options: ['yes', 'no', 'abstain'],
+      ledger: { hub: HUB },
+      electorate: { type: 'open' as const },
+      closes: { at: Date.now() + 60_000 },
+      closePolicy: { creator: true },
+      rule: { method: 'plurality' as const },
+    };
+
+    // Unsafe integers rejected
+    expect(validatePollOpen({ ...basePoll, quorum: { minVoters: Number.MAX_SAFE_INTEGER + 1 } }).ok).toBe(false);
+    expect(validatePollOpen({ ...basePoll, closes: { at: 1e21 } }).ok).toBe(false);
+    expect(validatePollOpen({ ...basePoll, rule: { method: 'threshold', numerator: 1e21, denominator: 1e21 } }).ok).toBe(false);
+
+    // Close payload requires non-empty pollId and 64-hex pollHash
+    expect(validateClosePayload({ kind: 'close', pollId: '', pollHash: 'a'.repeat(64) }).ok).toBe(false);
+    expect(validateClosePayload({ kind: 'close', pollId: 'p1', pollHash: 'not-hex' }).ok).toBe(false);
+
+    // Exact BigInt threshold: 2^52 / (2^53 - 1) > 1/2, so 2 of 4 ballots (unique leader) must NOT pass
+    // (IEEE-754 float rounds (num * 4) / den to 2, which would falsely pass 2 >= 2)
+    const num = 4503599627370496;
+    const den = 9007199254740991;
+    const threshPoll = stored(await mk(creator, 'poll', {
+      ...basePoll,
+      rule: { method: 'threshold', numerator: num, denominator: den, of: 'ballots' },
+    }));
+    const v1 = stored(await mk(a, 'vote', { pollId: threshPoll.id, pollHash: threshPoll.checksum, choice: 0 }, 1));
+    const v2 = stored(await mk(b, 'vote', { pollId: threshPoll.id, pollHash: threshPoll.checksum, choice: 0 }, 1));
+    const v3 = stored(await mk(c, 'vote', { pollId: threshPoll.id, pollHash: threshPoll.checksum, choice: 1 }, 1));
+    const v4 = stored(await mk(d, 'vote', { pollId: threshPoll.id, pollHash: threshPoll.checksum, choice: 2 }, 1));
+    const tt = await tallyPoll(threshPoll, [v1, v2, v3, v4], resolve, { registeredAt });
+    expect(tt.outcome.winner).toBe(null);
+    expect(tt.outcome.reason).toContain('3 of 4');
+    // 1 of 1 ballot passes
+    const single = await tallyPoll(threshPoll, [v1], resolve, { registeredAt });
+    expect(single.outcome.winner).toBe(0);
+
+    // Non-finite registeredAt (NaN) fails closed in both tallyPoll and checkVoteIngest
+    const nanTally = await tallyPoll(threshPoll, [v1], resolve, { registeredAt: async () => Number.NaN });
+    expect(nanTally.ballots[0].state).toBe('rejected');
+    expect(nanTally.ballots[0].reason).toBe('not_in_electorate');
+    expect(checkVoteIngest(v1, threshPoll, tt, { hub: HUB, now: Date.now(), voterRegisteredAt: Number.NaN })).toBe('not_in_electorate');
+
+    // Non-finite ctx.now fails closed on deadline poll
+    expect(checkVoteIngest(v1, threshPoll, tt, { hub: HUB, now: Number.NaN, voterRegisteredAt: 1 })).toBe('poll_closed');
+
+    // Close envelope for a poll on another ledger is refused with wrong_ledger
+    const closeEnv = await mk(creator, 'poll', { kind: 'close', pollId: threshPoll.id, pollHash: threshPoll.checksum }, 2);
+    expect(checkPollIngest(closeEnv, threshPoll, tt, { hub: 'https://other.test' }).refusal).toBe('wrong_ledger');
+    expect(checkPollIngest(closeEnv, threshPoll, tt, { hub: HUB }).refusal).toBe(null);
+
+    // Encrypted or non-poll pollEnv fails closed in tallyPoll
+    await expect(tallyPoll({ ...threshPoll, encrypted: true }, [], resolve, { registeredAt })).rejects.toThrow(/encrypted/);
+    await expect(tallyPoll({ ...threshPoll, type: 'message' as any }, [], resolve, { registeredAt })).rejects.toThrow(/type "poll"/);
   });
 });
