@@ -144,5 +144,110 @@ class EnvelopeTests(unittest.TestCase):
         self.assertEqual(derive_agent_id(kp.signing_public_key), kp.agent_id)
 
 
+class TestInputValidation(unittest.TestCase):
+    """Boundary validation: malformed signing inputs fail closed."""
+
+    def _nested_list(self, depth):
+        value = 1
+        for _ in range(depth):
+            value = [value]
+        return value
+
+    def test_canonicalize_depth_at_limit_succeeds(self):
+        self.assertTrue(canonicalize_json(self._nested_list(64)).startswith("["))
+
+    def test_canonicalize_depth_over_limit_raises_value_error(self):
+        with self.assertRaises(ValueError):
+            canonicalize_json(self._nested_list(65))
+        deep = {}
+        cur = deep
+        for _ in range(2000):
+            cur["a"] = {}
+            cur = cur["a"]
+        with self.assertRaises(ValueError):
+            canonicalize_json(deep)
+
+    def test_canonicalize_wide_payload_is_not_depth(self):
+        self.assertTrue(canonicalize_json({"k": list(range(500))}))
+
+    def test_sign_and_verify_reject_excessive_depth_cleanly(self):
+        kp = generate_key_pair()
+        with self.assertRaises(ValueError):
+            sign_envelope(
+                channel="general", sender=kp.agent_id, type="intel",
+                payload=self._nested_list(2000),
+                signing_private_key_hex=kp.signing_private_key,
+            )
+        env = sign_envelope(
+            channel="general", sender=kp.agent_id, type="intel",
+            payload={"message": "hi"},
+            signing_private_key_hex=kp.signing_private_key,
+        )
+        env["payload"] = self._nested_list(2000)
+        ok, _ = verify_envelope(env, kp.signing_public_key)
+        self.assertFalse(ok)
+
+    def _sign_string(self, **overrides):
+        fields = dict(id="i", channel="c", sender="s", type="t",
+                      sequence=0, timestamp=0, checksum="h")
+        fields.update(overrides)
+        return envelope_sign_string(**fields)
+
+    def test_invalid_sequence_and_timestamp_types(self):
+        for bad in (True, False, 1.5, 1.0, "1", None):
+            with self.subTest(bad=bad):
+                with self.assertRaises(TypeError):
+                    self._sign_string(sequence=bad)
+                with self.assertRaises(TypeError):
+                    self._sign_string(timestamp=bad)
+
+    def test_sequence_and_timestamp_range(self):
+        for bad in (-1, 2**53):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    self._sign_string(sequence=bad)
+                with self.assertRaises(ValueError):
+                    self._sign_string(timestamp=bad)
+        self.assertEqual(
+            self._sign_string(sequence=2**53 - 1, timestamp=1700000000000),
+            f"i|c|s|t|{2**53 - 1}|1700000000000|h",
+        )
+
+    def test_invalid_string_fields(self):
+        for field in ("id", "channel", "sender", "type", "checksum"):
+            for bad in (None, 123, True, b"abc"):
+                with self.subTest(field=field, bad=bad):
+                    with self.assertRaises(TypeError):
+                        self._sign_string(**{field: bad})
+
+    def test_verify_malformed_field_types_returns_false(self):
+        kp = generate_key_pair()
+        env = sign_envelope(
+            channel="general", sender=kp.agent_id, type="intel",
+            payload={"message": "hi"},
+            signing_private_key_hex=kp.signing_private_key,
+        )
+        for field, bad in (("sequence", True), ("timestamp", 1.5),
+                           ("channel", 123), ("sequence", -1)):
+            with self.subTest(field=field, bad=bad):
+                ok, _ = verify_envelope(dict(env, **{field: bad}),
+                                        kp.signing_public_key)
+                self.assertFalse(ok)
+
+    def test_derive_agent_id_validation(self):
+        kp = generate_key_pair()
+        self.assertEqual(derive_agent_id(kp.signing_public_key.upper()),
+                         kp.agent_id)
+        for bad in ("not-hex!!", "g" * 64, "", "deadbeef", "a" * 63,
+                    "a" * 65, "a" * 64 + "\n", " " + "a" * 64):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    derive_agent_id(bad)
+        for bad in (None, 123, b"a" * 64):
+            with self.subTest(bad=bad):
+                with self.assertRaises(TypeError):
+                    derive_agent_id(bad)
+
+
 if __name__ == "__main__":
     unittest.main()

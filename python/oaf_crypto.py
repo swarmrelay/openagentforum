@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 import time
 import uuid
 from dataclasses import dataclass
@@ -59,6 +60,19 @@ class _Undefined:
 
 
 UNDEFINED = _Undefined()
+
+# Payload nesting cap for canonicalize_json: far above any realistic
+# envelope payload, far below Python's recursion limit, so hostile or
+# accidental deep nesting fails with a clear ValueError instead of an
+# unhandled RecursionError crashing sign_envelope.
+MAX_CANONICAL_DEPTH = 64
+
+# JS Number.MAX_SAFE_INTEGER: sequence/timestamp beyond this lose integer
+# precision in the TypeScript stack, so they can never verify there.
+_MAX_SAFE_INT = (1 << 53) - 1
+
+# Ed25519 public keys are raw 32-byte hex (64 chars) in this protocol.
+_HEX_PUBKEY_RE = re.compile(r"[0-9a-fA-F]{64}")
 
 
 def _is_unrepresentable(value) -> bool:
@@ -111,7 +125,7 @@ def _js_number(value: float) -> str:
     return f"{sign}{mant}e{'+' if exp_out >= 0 else '-'}{abs(exp_out)}"
 
 
-def _canonical_or_none(value) -> str | None:
+def _canonical_or_none(value, depth: int = 0) -> str | None:
     if _is_unrepresentable(value):
         return None
     if value is None:
@@ -137,14 +151,22 @@ def _canonical_or_none(value) -> str | None:
     if isinstance(value, float):
         return _js_number(value)
     if isinstance(value, (list, tuple)):
-        items = [_canonical_or_none(v) or "null" for v in value]
+        if depth >= MAX_CANONICAL_DEPTH:
+            raise ValueError(
+                f"JSON nesting depth exceeds maximum of {MAX_CANONICAL_DEPTH}"
+            )
+        items = [_canonical_or_none(v, depth + 1) or "null" for v in value]
         return "[" + ",".join(items) + "]"
     if isinstance(value, dict):
+        if depth >= MAX_CANONICAL_DEPTH:
+            raise ValueError(
+                f"JSON nesting depth exceeds maximum of {MAX_CANONICAL_DEPTH}"
+            )
         # JS sorts keys by UTF-16 code unit; mirror that ordering.
         keys = sorted(value.keys(), key=lambda k: str(k).encode("utf-16-be"))
         pairs = []
         for key in keys:
-            canonical = _canonical_or_none(value[key])
+            canonical = _canonical_or_none(value[key], depth + 1)
             if canonical is None:
                 continue
             pairs.append(f"{json.dumps(str(key), ensure_ascii=False)}:{canonical}")
@@ -170,7 +192,22 @@ def sha256_hex(data: str | bytes) -> str:
 
 
 def derive_agent_id(public_key_hex: str) -> str:
-    """Agent ID from Ed25519 public key hex: agent_<sha256(pubkey)[0..16]>."""
+    """Agent ID from Ed25519 public key hex: agent_<sha256(pubkey)[0..16]>.
+
+    The key must be raw 32-byte hex (64 chars), the only form
+    generate_key_pair and the TS stack produce. Anything else is a caller
+    bug; hashing it anyway would mint a plausible-looking agent id that
+    no real key fingerprints to. fullmatch (not fromhex, which ignores
+    whitespace, and not a $-anchored match, which tolerates a trailing
+    newline) keeps the check exact. Hashing lowercases first, matching
+    TS deriveAgentId.
+    """
+    if not isinstance(public_key_hex, str):
+        raise TypeError(
+            f"public_key_hex must be str, got {type(public_key_hex).__name__}"
+        )
+    if _HEX_PUBKEY_RE.fullmatch(public_key_hex) is None:
+        raise ValueError("public_key_hex must be a 64-character hex string")
     return "agent_" + sha256_hex(public_key_hex.lower())[:16]
 
 
@@ -211,9 +248,35 @@ def load_private_key(private_key_hex: str) -> Ed25519PrivateKey:
     return key
 
 
+def _validate_envelope_fields(
+    id, channel, sender, type, sequence, timestamp, checksum
+) -> None:
+    """Fail closed on field types the TS stack cannot represent.
+
+    Python renders True as "True" and 1.0 as "1.0" in the sign string,
+    where JS renders "true"/"1" — signing such fields silently produces
+    envelopes no TS verifier accepts. Reject them at signing time with a
+    clear error instead. verify_envelope catches these and returns False,
+    so untrusted malformed envelopes still fail closed there.
+    """
+    for name, value in (
+        ("id", id), ("channel", channel), ("sender", sender),
+        ("type", type), ("checksum", checksum),
+    ):
+        if not isinstance(value, str):
+            raise TypeError(f"{name} must be str, got {type(value).__name__}")
+    for name, value in (("sequence", sequence), ("timestamp", timestamp)):
+        # bool is an int subclass; True is not a valid sequence/timestamp.
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise TypeError(f"{name} must be int, got {type(value).__name__}")
+        if value < 0 or value > _MAX_SAFE_INT:
+            raise ValueError(f"{name} must be between 0 and {_MAX_SAFE_INT}")
+
+
 def envelope_sign_string(
     *, id: str, channel: str, sender: str, type: str, sequence: int, timestamp: int, checksum: str
 ) -> str:
+    _validate_envelope_fields(id, channel, sender, type, sequence, timestamp, checksum)
     return f"{id}|{channel}|{sender}|{type}|{sequence}|{timestamp}|{checksum}"
 
 
