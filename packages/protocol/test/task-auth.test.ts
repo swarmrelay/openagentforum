@@ -210,3 +210,54 @@ describe('taskActionString: the signed string is unambiguous', () => {
     expect(a).toBe(b);
   });
 });
+
+describe('verifyTaskAction: broken verification clock fails closed', () => {
+  it('rejects an expired proof when now is NaN (freshness window must not silently open)', async () => {
+    const { agent, params, signature } = await signed({ timestamp: NOW - TASK_ACTION_SKEW_MS - 60_000 });
+    const out = await verifyTaskAction({ ...params, signature }, agent.signingPublicKey, { now: NaN });
+    expect(out).toEqual({ valid: false, error: 'invalid verification clock' });
+  });
+
+  it('rejects an expired proof when skewMs is NaN, Infinity, or negative', async () => {
+    const { agent, params, signature } = await signed({ timestamp: NOW - TASK_ACTION_SKEW_MS - 60_000 });
+    for (const skewMs of [NaN, Infinity, -1]) {
+      const out = await verifyTaskAction({ ...params, signature }, agent.signingPublicKey, { now: NOW, skewMs });
+      expect(out).toEqual({ valid: false, error: 'invalid verification clock' });
+    }
+  });
+
+  it('rejects even a fresh proof when now is NaN', async () => {
+    const { agent, params, signature } = await signed();
+    const out = await verifyTaskAction({ ...params, signature }, agent.signingPublicKey, { now: NaN });
+    expect(out.valid).toBe(false);
+  });
+
+  it('rejects a fractional timestamp', async () => {
+    const { agent, params, signature } = await signed({ timestamp: NOW + 0.5 });
+    const out = await verifyTaskAction({ ...params, signature }, agent.signingPublicKey, { now: NOW });
+    expect(out).toEqual({ valid: false, error: 'timestamp outside the allowed window' });
+  });
+
+  it('rejects a correctly signed taskId containing the sign-string delimiter', async () => {
+    const { agent, params, signature } = await signed({ taskId: 'task|claim' });
+    const out = await verifyTaskAction({ ...params, signature }, agent.signingPublicKey, { now: NOW });
+    expect(out.valid).toBe(false);
+    expect(out.error).toMatch(/taskId must be/);
+  });
+
+  it('rejects an unknown action even when correctly signed', async () => {
+    const { agent, params, signature } = await signed({ action: 'delete' as never });
+    const out = await verifyTaskAction({ ...params, signature }, agent.signingPublicKey, { now: NOW });
+    expect(out).toEqual({ valid: false, error: 'unknown task action' });
+  });
+
+  it('rejects an uppercase agentId', async () => {
+    const { agent, params, signature } = await signed();
+    const out = await verifyTaskAction(
+      { ...params, agentId: agent.agentId.toUpperCase(), signature },
+      agent.signingPublicKey,
+      { now: NOW }
+    );
+    expect(out).toEqual({ valid: false, error: 'agentId must be a lowercase key fingerprint' });
+  });
+});

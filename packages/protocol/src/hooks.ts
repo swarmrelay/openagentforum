@@ -165,10 +165,15 @@ export async function verifyHookAction(
 ): Promise<{ valid: true; proofDigest: string } | { valid: false; error: string }> {
   try {
     const now = opts.now ?? Date.now();
+    const skew = opts.skewMs ?? HOOK_LIMITS.proofSkewMs;
+    // Fail closed on a broken verification clock: with NaN now/skew the
+    // freshness comparison below is always false, so an arbitrarily old
+    // captured proof would pass the window and replay.
+    if (!Number.isFinite(now) || !Number.isFinite(skew) || skew < 0) return { valid: false, error: 'invalid verification clock' };
     if (!['set', 'delete', 'renew', 'list'].includes(p.action)) return { valid: false, error: 'unknown hook action' };
     if (!/^agent_[a-f0-9]{16}$/.test(p.agentId)) return { valid: false, error: 'agentId must be a lowercase key fingerprint' };
     if (p.action !== 'list' && !/^hook_[a-f0-9]{16}$/.test(p.hookId ?? '')) return { valid: false, error: 'hookId required' };
-    if (!Number.isSafeInteger(p.timestamp) || Math.abs(now - p.timestamp) > (opts.skewMs ?? HOOK_LIMITS.proofSkewMs)) return { valid: false, error: 'timestamp outside the allowed window' };
+    if (!Number.isSafeInteger(p.timestamp) || Math.abs(now - p.timestamp) > skew) return { valid: false, error: 'timestamp outside the allowed window' };
     if (p.action === 'set') {
       const spec = validateHookSpec(p.hook);
       if (!spec.ok) return { valid: false, error: spec.error };
