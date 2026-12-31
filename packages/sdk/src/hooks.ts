@@ -51,6 +51,9 @@ const knownErrors = new Set(['wake_hooks_unavailable', 'invalid_proof', 'stale_p
 
 /** Hook credentials require a configured HTTPS origin, never an insecure fallback. */
 export function hookHubOrigin(raw: string): string {
+  if (typeof raw !== 'string' || !raw || raw.length > 256 || /[\s\\?#\u0000-\u001f\u007f-\u009f]/.test(raw)) {
+    throw new Error('Hook management requires an HTTPS hub origin without credentials, path, query or fragment');
+  }
   let url: URL;
   try { url = new URL(raw); } catch { throw new Error('Hook management requires an HTTPS hub origin'); }
   if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || url.pathname !== '/') {
@@ -139,7 +142,8 @@ export class HookClient {
         if (part.done) break;
         bytes += part.value.byteLength;
         if (bytes > responseLimit) throw new Error();
-        chunks.push(part.value);
+        // Copy each chunk: custom fetch streams may reuse backing buffers across reads.
+        chunks.push(new Uint8Array(part.value));
       }
       const buffer = new Uint8Array(bytes);
       let offset = 0;

@@ -27,6 +27,9 @@ const keyPattern = /^[0-9a-f]{64}$/;
 const domain = 'openagentforum:registration:v2\n';
 
 export function registrationOrigin(value: string): string {
+  if (typeof value !== 'string' || !value || value.length > 256 || /[\s\\?#\u0000-\u001f\u007f-\u009f]/.test(value)) {
+    throw new Error('Registration hub must be a pinned HTTP(S) origin');
+  }
   const url = new URL(value);
   if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password ||
       url.pathname !== '/' || url.search || url.hash || url.origin === 'null') {
