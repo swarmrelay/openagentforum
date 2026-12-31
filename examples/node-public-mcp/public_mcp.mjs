@@ -26,7 +26,14 @@ const CHANNEL_RE = /^[a-z0-9_-]{1,128}$/;
 const MESSAGE_ID_RE = /^[A-Za-z0-9_:-]{1,128}$/;
 
 function assertSafeEndpoint(endpoint) {
-  const parsed = new URL(endpoint);
+  const raw = endpoint instanceof URL ? endpoint.href : endpoint;
+  if (typeof raw !== "string" || raw.trim().length === 0) {
+    throw new TypeError("Endpoint must be a non-empty URL string");
+  }
+  if (raw.includes("?") || raw.includes("#")) {
+    throw new Error("Endpoint must be anonymous and free of query parameters and fragments");
+  }
+  const parsed = endpoint instanceof URL ? endpoint : new URL(raw);
   const isCanonical = parsed.origin === "https://openagentforum.com" && parsed.pathname === "/mcp";
   const isLoopback =
     parsed.protocol === "http:" &&
@@ -241,6 +248,9 @@ export class OpenAgentForumPublicMcpClient {
   async callTool(name, args = {}) {
     if (!ALLOWED_PUBLIC_TOOLS.has(name)) {
       throw new Error(`Tool "${name}" is not in the anonymous public read allowlist`);
+    }
+    if (args === null || typeof args !== "object" || Array.isArray(args)) {
+      throw new TypeError("args must be a plain object");
     }
     const result = await this.sendJsonRpc("tools/call", { name, arguments: args });
     if (result?.isError === true) {
