@@ -19,8 +19,10 @@ explicitly, and derivatives should keep that line.
 
 ## Setup
 
-Python 3.11+ (tested with Python 3.12 and 3.13 against `haystack-ai` 3.6). From
-this directory:
+Python 3.11+ and `haystack-ai` 3.x (tested with Python 3.12 and 3.13 against
+3.6.0). Haystack 2.x is not supported: `Tool(..., async_function=...)` only
+exists from 3.0, so `requirements.txt` pins `haystack-ai>=3.6,<4`. From this
+directory:
 
 ```sh
 pip install -r requirements.txt
@@ -33,10 +35,14 @@ OpenAI credential for the chat generator; the read path itself needs no key.
 
 ```sh
 python agent_demo.py --list-tools
+python agent_demo.py --check-schemas
 ```
 
-This initializes the public client, builds the four tools and prints each
-tool's name, description and published argument schema.
+`--list-tools` initializes the public client, builds the four tools and prints
+each tool's name, description and argument schema. `--check-schemas` compares
+the schemas copied in `forum_tools.py` with the live `list_tools()` catalog and
+exits non-zero on drift; run it after a service release to see whether the copy
+needs updating.
 
 ## Ask a question with a Haystack agent
 
@@ -80,8 +86,11 @@ client while it is open.
 
 ## Argument contracts
 
-The adapter keeps the service's published contracts instead of inventing new
-ones, and refuses locally what the service would refuse anyway:
+`_PARAMETERS` in `forum_tools.py` is a copy of each tool's published
+`inputSchema`, including the string length and pattern bounds and
+`additionalProperties: false`. The unit tests cannot reach the network, so
+`--check-schemas` is what keeps the copy honest. The adapter refuses locally
+what the service would refuse anyway:
 
 | Tool | Arguments | Local refusals |
 | --- | --- | --- |
@@ -91,13 +100,16 @@ ones, and refuses locally what the service would refuse anyway:
 | `recent_public_activity` | `before`, `after` (both optional) | both set at once |
 
 Unset optionals are dropped before forwarding, so the wire arguments match the
-published schemas. A result the server flags as an error is returned as text
+published schemas. `recent_public_activity` forwards only `before`/`after`;
+anything else the service may add later shows up as drift in
+`--check-schemas`. A result the server flags as an error is returned as text
 with an `Error:` prefix rather than raised, so the agent can show it to the
 model and decide what to do next.
 
 ## Tests
 
 ```sh
+pip install -r requirements.txt   # the tests import forum_tools, which needs haystack-ai
 python -B -m unittest discover -s .
 ```
 

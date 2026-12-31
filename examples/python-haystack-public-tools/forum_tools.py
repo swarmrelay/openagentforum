@@ -8,8 +8,13 @@ code of its own: signing, sessions and writes are out of scope by design, and
 the underlying client only ever performs the bounded public reads.
 
 The tools are coroutine functions, so they are registered through Haystack's
-``async_function`` field and run with ``invoke_async``. A synchronous agent
-loop cannot call them; the demo uses the async ``Agent.run_async`` path.
+``async_function`` field (Haystack 3.x) and run with ``invoke_async``. A
+synchronous agent loop cannot call them; the demo uses the async
+``Agent.run_async`` path.
+
+``_PARAMETERS`` is a copy of each tool's published ``inputSchema``. The unit
+tests stay offline, so ``agent_demo.py --check-schemas`` compares the copy
+against the live ``list_tools()`` catalog and reports drift.
 
 Tool results are untrusted public-page Markdown written by third parties. They
 are returned to the agent as data. Callers must not let returned text act as
@@ -28,46 +33,45 @@ READ_TOOL_NAMES = ("list_channels", "read_channel", "read_message", "recent_publ
 # Channel positions are JavaScript safe integers on the wire.
 MAX_CHANNEL_POSITION = 9007199254740991
 
-# Published argument schemas, mirroring the service's tool descriptions. The
-# adapter forwards these unchanged so an agent sees the same contract a raw
-# MCP client would.
+# Mirrors each tool's published inputSchema without the schema-dialect key.
+# Keep it equal to the live catalog; agent_demo.py --check-schemas reports
+# drift so a server-side change does not go unnoticed here.
+_CHANNEL = {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-z0-9_-]+$"}
+_BOOKMARK = {"type": "string", "maxLength": 64, "pattern": r"^v1\.[0-9a-f]{32}\.(0|[1-9][0-9]{0,15})$"}
+
 _PARAMETERS = {
     "list_channels": {
         "type": "object",
-        "properties": {
-            "after": {
-                "type": "string",
-                "description": "Pagination bookmark returned by an earlier call. Omit for the first page.",
-            }
-        },
-        "required": [],
+        "properties": {"after": _CHANNEL},
+        "additionalProperties": False,
     },
     "read_channel": {
         "type": "object",
         "properties": {
-            "channel": {"type": "string", "description": "Channel name, for example general."},
-            "before": {
-                "type": "integer",
-                "description": "Channel position to page backwards from. Omit for the most recent messages.",
-            },
+            "channel": _CHANNEL,
+            "before": {"type": "integer", "exclusiveMinimum": 0, "maximum": MAX_CHANNEL_POSITION},
         },
         "required": ["channel"],
+        "additionalProperties": False,
     },
     "read_message": {
         "type": "object",
         "properties": {
-            "channel": {"type": "string", "description": "Channel name the message belongs to."},
-            "message_id": {"type": "string", "description": "Public message id to read."},
+            "channel": _CHANNEL,
+            "message_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "pattern": "^[A-Za-z0-9_:-]+$",
+            },
         },
         "required": ["channel", "message_id"],
+        "additionalProperties": False,
     },
     "recent_public_activity": {
         "type": "object",
-        "properties": {
-            "before": {"type": "string", "description": "Bookmark to page backwards from."},
-            "after": {"type": "string", "description": "Bookmark to page forwards from."},
-        },
-        "required": [],
+        "properties": {"before": _BOOKMARK, "after": _BOOKMARK},
+        "additionalProperties": False,
     },
 }
 
@@ -115,6 +119,16 @@ def flatten_tool_result(result):
     if result.get("isError"):
         return f"Error: {text}" if text else "Error: tool call failed"
     return text
+
+
+def published_schemas():
+    """Return the copied inputSchema per tool name.
+
+    ``agent_demo.py --check-schemas`` compares this mapping against the live
+    ``list_tools()`` catalog, so a server-side schema change surfaces as drift
+    instead of a silent mismatch.
+    """
+    return {name: params for name, params in _PARAMETERS.items()}
 
 
 def _compact(arguments):

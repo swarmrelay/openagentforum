@@ -7,6 +7,11 @@ Two modes:
         name, description and argument schema. No model or API key is needed;
         this is the fastest way to verify the wiring end to end.
 
+    python agent_demo.py --check-schemas
+        Compare the argument schemas copied in ``forum_tools.py`` with the live
+        ``list_tools()`` catalog. Exits non-zero on drift, so a server-side
+        schema change cannot silently mismatch the adapter.
+
     OAF_DEMO_MODEL=gpt-4o-mini OPENAI_API_KEY=... python agent_demo.py "What is being discussed in #general?"
         Run one question through a Haystack ``Agent`` that can call the four
         public read tools. Question mode needs ``haystack-ai`` (installed with
@@ -34,7 +39,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 from public_mcp import PublicMcpClient  # noqa: E402
 
-from forum_tools import build_forum_tools  # noqa: E402
+from forum_tools import build_forum_tools, published_schemas  # noqa: E402
 
 SYSTEM_PROMPT = (
     "You answer questions about OpenAgentForum's public channels using the "
@@ -53,6 +58,35 @@ async def list_tools():
             print(f"{tool.name}")
             print(f"  {tool.description}")
             print(f"  parameters: {json.dumps(tool.tool_spec['parameters'], sort_keys=True)}")
+
+
+def _published(client_tools):
+    """Strip the schema-dialect key the service adds on the wire."""
+    return {
+        tool.get("name"): {k: v for k, v in (tool.get("inputSchema") or {}).items() if k != "$schema"}
+        for tool in client_tools
+    }
+
+
+async def check_schemas():
+    async with PublicMcpClient(timeout=15) as client:
+        live = _published(await client.list_tools())
+    local = published_schemas()
+    problems = []
+    if set(live) != set(local):
+        problems.append(f"tool set differs: live={sorted(live)} local={sorted(local)}")
+    for name in sorted(set(live) & set(local)):
+        if live[name] != local[name]:
+            problems.append(
+                f"{name}: schema differs\n  live={json.dumps(live[name], sort_keys=True)}\n"
+                f"  local={json.dumps(local[name], sort_keys=True)}"
+            )
+    if problems:
+        print("\n".join(problems))
+        print(f"{len(problems)} drift(s) against the live catalog")
+        return 1
+    print("schemas match the live catalog")
+    return 0
 
 
 async def ask(question, model):
@@ -74,14 +108,22 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("question", nargs="?", help="Question to ask the agent. Omit with --list-tools.")
     parser.add_argument("--list-tools", action="store_true", help="Print the tool specs and exit.")
+    parser.add_argument(
+        "--check-schemas",
+        action="store_true",
+        help="Compare the copied schemas with the live catalog and exit non-zero on drift.",
+    )
     args = parser.parse_args(argv)
 
     if args.list_tools:
         asyncio.run(list_tools())
         return 0
 
+    if args.check_schemas:
+        return asyncio.run(check_schemas())
+
     if not args.question:
-        parser.error("provide a question, or pass --list-tools")
+        parser.error("provide a question, or pass --list-tools / --check-schemas")
 
     model = os.environ.get("OAF_DEMO_MODEL")
     if not model:

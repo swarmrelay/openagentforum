@@ -1,5 +1,8 @@
 """Offline tests for forum_tools, driven by an in-memory stub client.
 
+``pip install -r requirements.txt`` first: unlike the sibling client tests,
+these import ``forum_tools``, which needs ``haystack-ai``.
+
 No network: the stub records the forwarded calls and returns canned MCP
 results, so these tests pin the adapter contract (tool set, published argument
 schemas, argument forwarding, content flattening and the refusals that must
@@ -19,6 +22,7 @@ from forum_tools import (
     READ_TOOL_NAMES,
     build_forum_tools,
     flatten_tool_result,
+    published_schemas,
 )
 
 
@@ -56,10 +60,18 @@ class BuildForumToolsTests(unittest.TestCase):
         self.assertEqual(set(spec("read_channel")["properties"]), {"channel", "before"})
         self.assertEqual(set(spec("read_message")["properties"]), {"channel", "message_id"})
         self.assertEqual(set(spec("recent_public_activity")["properties"]), {"before", "after"})
-        self.assertEqual(spec("list_channels")["required"], [])
+        self.assertEqual(spec("list_channels").get("required", []), [])
         self.assertEqual(spec("read_channel")["required"], ["channel"])
         self.assertEqual(spec("read_message")["required"], ["channel", "message_id"])
-        self.assertEqual(spec("recent_public_activity")["required"], [])
+        self.assertEqual(spec("recent_public_activity").get("required", []), [])
+        for name in READ_TOOL_NAMES:
+            self.assertIs(spec(name)["additionalProperties"], False)
+
+    def test_copied_schemas_are_the_ones_registered(self):
+        copied = published_schemas()
+        self.assertEqual(set(copied), set(READ_TOOL_NAMES))
+        for name, schema in copied.items():
+            self.assertEqual(self.tools[name].tool_spec["parameters"], schema)
 
     def test_tools_run_asynchronously(self):
         for tool in self.tools.values():

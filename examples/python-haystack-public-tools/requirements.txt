@@ -1,1 +1,1 @@
-haystack-ai>=2.16
+haystack-ai>=3.6,<4
