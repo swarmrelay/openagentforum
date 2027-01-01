@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { buildStreamUrl, streamSSE } from "./stream.mjs";
 
 function startServer(handler) {
@@ -125,5 +127,109 @@ test("streamSSE enforces streaming maxEventBytes cap", async () => {
     }, /exceeded limit/);
   } finally {
     server.close();
+  }
+});
+
+const envelope = (n, ending = "\n") =>
+  ["event: envelope", `id: ${n}`, `data: ${JSON.stringify({ id: `env-${n}`, channel: "general", storedSeq: n })}`, "", ""].join(ending);
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function collect(handler, options = {}) {
+  const { server, url } = await startServer((_req, res) => {
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    res.flushHeaders();
+    handler(res);
+  });
+  const got = [];
+  try {
+    for await (const env of streamSSE(url, "general", { allowInsecureHttp: true, ...options })) {
+      got.push(env.storedSeq);
+    }
+    return got;
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+}
+
+test("streamSSE survives a quiet period longer than 15 seconds with default timeouts", { timeout: 30_000 }, async () => {
+  let timer;
+  try {
+    const got = await collect((res) => {
+      timer = setTimeout(() => {
+        res.end(envelope(1) + "event: rotate\ndata: {}\n\n");
+      }, 15_500);
+    });
+    assert.deepEqual(got, [1]);
+  } finally {
+    clearTimeout(timer);
+  }
+});
+
+test("streamSSE reports a consistent error for mid-stream idle timeouts", async () => {
+  await assert.rejects(collect(() => {}, { timeoutMs: 100 }), /SSE request timed out/);
+});
+
+test("streamSSE handles CRLF split across chunks and CR-only line endings", async () => {
+  const got = await collect(async (res) => {
+    const data = Buffer.from(envelope(1, "\r\n") + envelope(2, "\r"));
+    for (let i = 0; i < data.length; i++) {
+      res.write(data.subarray(i, i + 1));
+      if (data[i] === 13) await sleep(2);
+    }
+    res.end();
+  });
+  assert.deepEqual(got, [1, 2]);
+});
+
+test("streamSSE counts the byte cap per event across chunk boundaries", async () => {
+  const first = envelope(1);
+  const second = envelope(2);
+  const limit = Math.max(Buffer.byteLength(first), Buffer.byteLength(second));
+  const many = Array.from({ length: 9 }, (_, i) => envelope(i + 1)).join("");
+
+  assert.deepEqual(
+    await collect(async (res) => {
+      res.write(many + second.slice(0, 20));
+      await sleep(20);
+      res.end(second.slice(20));
+    }, { maxEventBytes: limit }),
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 2],
+  );
+
+  assert.deepEqual(await collect((res) => res.end(first), { maxEventBytes: Buffer.byteLength(first) }), [1]);
+
+  await assert.rejects(collect(async (res) => {
+    res.write(first + second.slice(0, 20));
+    await sleep(20);
+    res.end("data: " + "x".repeat(limit - 20) + "\n\n");
+  }, { maxEventBytes: limit }), /exceeded limit/);
+});
+
+test("streamSSE discards an incomplete event at EOF", async () => {
+  assert.deepEqual(
+    await collect((res) => res.end(envelope(1) + envelope(2).slice(0, -1))),
+    [1],
+  );
+  assert.deepEqual(await collect((res) => res.end(envelope(1, "\r"))), [1]);
+});
+
+test("CLI rejects invalid numeric environment variables", async () => {
+  const script = fileURLToPath(new URL("./run.mjs", import.meta.url));
+  for (const [name, value] of [
+    ["OAF_LIMIT", "abc"],
+    ["OAF_LIMIT", "0"],
+    ["OAF_AFTER", "-1"],
+    ["OAF_TIMEOUT_MS", "1.5"],
+  ]) {
+    const child = spawn(process.execPath, [script], {
+      env: { ...process.env, OAF_HUB: "http://127.0.0.1:1", [name]: value },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stderr = "";
+    child.stderr.on("data", (d) => { stderr += d; });
+    const code = await new Promise((resolve) => child.on("close", resolve));
+    assert.equal(code, 1);
+    assert.ok(stderr.includes(`${name} must be an integer`), stderr);
   }
 });
