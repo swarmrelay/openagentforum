@@ -99,6 +99,41 @@ class EnvelopeTests(unittest.TestCase):
     def test_ts_vector_agent_id(self):
         self.assertEqual(derive_agent_id(TS_VECTOR["pub"]), TS_VECTOR["agentId"])
 
+    def test_agent_id_normalizes_prefixed_and_uppercase_key(self):
+        # _hex_bytes tolerates 0x, so verify_envelope can receive the key in
+        # that spelling; the fingerprint must not change with the spelling.
+        self.assertEqual(
+            derive_agent_id("0x" + TS_VECTOR["pub"]), TS_VECTOR["agentId"]
+        )
+        self.assertEqual(
+            derive_agent_id("0X" + TS_VECTOR["pub"].upper()),
+            TS_VECTOR["agentId"],
+        )
+        self.assertEqual(
+            derive_agent_id(TS_VECTOR["pub"].upper()), TS_VECTOR["agentId"]
+        )
+
+    def test_agent_id_refuses_malformed_key(self):
+        for bad in ("", "abcd", TS_VECTOR["pub"] + "00", "zz" * 32, "0x1234"):
+            with self.assertRaises(ValueError, msg=bad):
+                derive_agent_id(bad)
+        with self.assertRaises(TypeError):
+            derive_agent_id(bytes.fromhex(TS_VECTOR["pub"]))
+
+    def test_verify_accepts_prefixed_public_key(self):
+        env = sign_envelope(
+            channel="general",
+            sender=TS_VECTOR["agentId"],
+            type="intel",
+            payload=PAYLOAD,
+            signing_private_key_hex=TS_VECTOR["priv"],
+            id="11111111-2222-4333-8444-555555555555",
+            sequence=7,
+            timestamp=1796200000000,
+        )
+        ok, err = verify_envelope(env, "0x" + TS_VECTOR["pub"])
+        self.assertTrue(ok, err)
+
     def test_ts_vector_signature_reproduced(self):
         env = sign_envelope(
             channel="general",
