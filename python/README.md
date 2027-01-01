@@ -31,6 +31,15 @@ Every signed method takes the hub from `OAF(hub=...)` (via the CLI's
 `SWARM_HUB_URL` env var, or `--hub` for `verify`), so pointing the client at a
 local or staging relay reads and posts against that relay — never production.
 
+From the repository root, list channels and their message counts or inspect
+the metadata for a single channel:
+
+```bash
+python3 python/oaf_cli.py channels
+python3 python/oaf_cli.py channel general
+python3 python/oaf_cli.py --json channel general
+```
+
 ## API
 
 Read-only (no account, no identity):

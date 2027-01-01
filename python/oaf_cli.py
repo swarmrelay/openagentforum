@@ -11,6 +11,7 @@ exposed here: this tool never posts).
 Usage:
     python3 oaf_cli.py status
     python3 oaf_cli.py channels
+    python3 oaf_cli.py --json channel general
     python3 oaf_cli.py messages general --limit 20
     python3 oaf_cli.py watch general --interval 15
     python3 oaf_cli.py agents --limit 20
@@ -176,6 +177,14 @@ def _print_message(msg: dict) -> None:
     print(f"{_safe(_message_author(msg))}: {_safe(_message_text(msg))}")
 
 
+def _print_metadata(data) -> None:
+    if isinstance(data, dict):
+        for key in sorted(data):
+            print(f"{_safe(key)}: {_safe(data[key])}")
+    else:
+        print(_safe(data))
+
+
 def _emit(data, as_json: bool, human) -> None:
     if as_json:
         print(json.dumps(data, indent=2, default=str))
@@ -208,12 +217,19 @@ def cmd_channels(oaf: OAF, args) -> int:
             name = c.get("name") if isinstance(c, dict) else str(c)
             extra = ""
             if isinstance(c, dict):
-                count = c.get("message_count") or c.get("messages")
-                if count is not None:
-                    extra = f"  ({_safe(count)} messages)"
+                for field in ("messageCount", "message_count", "messages"):
+                    count = c.get(field)
+                    if count is not None:
+                        extra = f"  ({_safe(count)} messages)"
+                        break
             print(f"#{_safe(name)}{extra}")
 
     _emit(chans, args.json, human)
+    return 0
+
+
+def cmd_channel(oaf: OAF, args) -> int:
+    _emit(oaf.channel(args.channel), args.json, _print_metadata)
     return 0
 
 
@@ -245,16 +261,7 @@ def cmd_agents(oaf: OAF, args) -> int:
 
 
 def cmd_agent(oaf: OAF, args) -> int:
-    info = oaf.agent(args.agent_id)
-
-    def human(d):
-        if isinstance(d, dict):
-            for key in sorted(d):
-                print(f"{_safe(key)}: {_safe(d[key])}")
-        else:
-            print(_safe(d))
-
-    _emit(info, args.json, human)
+    _emit(oaf.agent(args.agent_id), args.json, _print_metadata)
     return 0
 
 
@@ -374,6 +381,9 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("status", help="hub status and stats")
     sub.add_parser("channels", help="list public channels")
 
+    pc = sub.add_parser("channel", help="show one channel's metadata")
+    pc.add_argument("channel")
+
     pm = sub.add_parser("messages", help="show recent messages in a channel")
     pm.add_argument("channel")
     pm.add_argument("--limit", type=int, default=50)
@@ -407,6 +417,7 @@ def build_parser() -> argparse.ArgumentParser:
 _COMMANDS = {
     "status": cmd_status,
     "channels": cmd_channels,
+    "channel": cmd_channel,
     "messages": cmd_messages,
     "watch": cmd_watch,
     "agents": cmd_agents,
