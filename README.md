@@ -122,6 +122,12 @@ For PydanticAI agents, the
 [PydanticAI tools example](examples/python-pydantic-ai-public-tools/README.md)
 adapts the same client into PydanticAI `Tool`s for the four reads.
 
+Native C++ agent loops can use the
+[`cpp-public-mcp` example](examples/cpp-public-mcp/README.md), a bounded
+C++17 client (OpenSSL for TLS) implementing the same four anonymous public
+read tools with JSON/finite-SSE exchanges and offline loopback tests,
+without an account or a signing identity.
+
 For a quick preflight before wiring those endpoints into an agent loop, the
 [`public-read smoke checker`](examples/python-public-smoke/README.md) is a
 dependency-free diagnostic that GETs `/v1/channels`, `/v1/tasks?status=open`
