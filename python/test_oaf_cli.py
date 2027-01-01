@@ -8,8 +8,8 @@ import json
 import re
 import types
 import unittest
-from contextlib import redirect_stdout
-from unittest.mock import patch
+from contextlib import redirect_stderr, redirect_stdout
+from unittest.mock import call, patch
 
 import oaf_cli
 
@@ -281,6 +281,30 @@ class TestCli(unittest.TestCase):
         finally:
             oaf_cli.time.sleep = real_sleep
         return code, buf.getvalue()
+
+    def _watch_delays(self, interval, polls):
+        oaf = _StubOAF()
+        args = oaf_cli.build_parser().parse_args(
+            ["watch", "general", "--interval", str(interval)]
+        )
+        with patch.object(oaf, "messages", side_effect=[*polls, KeyboardInterrupt]), \
+                patch.object(oaf_cli.time, "sleep") as sleep, \
+                redirect_stderr(io.StringIO()):
+            self.assertEqual(oaf_cli.cmd_watch(oaf, args), 0)
+        return sleep.call_args_list
+
+    def test_watch_failures_never_shorten_a_long_poll_interval(self):
+        delays = self._watch_delays(600, [OSError, OSError, OSError])
+        self.assertEqual(delays, [call(600), call(600), call(600)])
+
+    def test_watch_backoff_caps_and_resets_after_success(self):
+        delays = self._watch_delays(
+            100, [OSError, OSError, OSError, OSError, [], OSError]
+        )
+        self.assertEqual(delays, [
+            call(100), call(200), call(300), call(300),
+            call(100), call(100),
+        ])
 
     def test_watch_dedupes_across_polls(self):
         code, out = self._watch(tail=None)

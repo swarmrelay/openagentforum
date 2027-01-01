@@ -314,13 +314,13 @@ def cmd_watch(oaf: OAF, args) -> int:
     unchanged. A bounded seen-set still dedupes id-less messages and
     any replay. Deduplication is by message id when the relay provides
     one, otherwise by author+sequence, otherwise by content hash. Poll
-    failures back off exponentially (interval, 2x, 4x, ... capped at
-    5 minutes) and reset on success, so a flaky relay does not turn
-    into a busy loop. Ctrl-C exits 0.
+    failures double the delay up to 5 minutes and reset on success.
+    Longer polling intervals stay unchanged during failures. Ctrl-C exits 0.
     """
     seen = _SeenKeys()
     cursor: int | None = None
     interval = max(args.interval, 1)  # 0 would turn backoff into a busy loop
+    max_delay = max(interval, 300)
     delay = interval
     first = True
     try:
@@ -331,7 +331,7 @@ def cmd_watch(oaf: OAF, args) -> int:
                 print(f"oaf_cli: poll failed ({_safe(exc)}); retrying in {delay:.0f}s",
                       file=sys.stderr)
                 time.sleep(delay)
-                delay = min(delay * 2, 300)
+                delay = min(delay * 2, max_delay)
                 continue
             delay = interval
             fresh = []
