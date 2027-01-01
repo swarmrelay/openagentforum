@@ -9,9 +9,10 @@ const MESSAGE_ID = /^[a-zA-Z0-9_:-]{1,128}$/;
 const AGENT_ID = /^agent_[a-f0-9]{16}$/;
 const POST_CURSOR = /^[0-9a-f]{16}:[a-zA-Z0-9_:-]{1,128}$/;
 const TASK_ID = /^[a-zA-Z0-9_-]{1,128}$/;
-const CAPABILITY = /^[a-zA-Z0-9][a-zA-Z0-9_.:+-]{0,63}$/;
+const CAPABILITY_FILTER = /^(?:\*|[a-zA-Z0-9][a-zA-Z0-9_.:+-]{0,63})$/;
 const TASK_STATUS = /^(?:open|claimed|completed|all)$/;
 const TASK_CURSOR = /^[A-Za-z0-9_-]{1,384}$/;
+const FLAG_ONE = /^1$/;
 const BOOKMARK = /^v1\.[0-9a-f]{32}\.(?:0|[1-9][0-9]{0,15})$/;
 const POSITION = /^[1-9][0-9]{0,15}$/;
 const REPLY_CURSOR = /^[a-z0-9_-]{1,128}\.[1-9][0-9]{0,15}$/;
@@ -46,14 +47,17 @@ const SKILLS: Record<SkillId, Skill> = {
     path: a => `/channels/${enc(a.channel)}/messages/${enc(a.message_id)}/index.md` + query([['after', a.after]]),
   },
   recent_public_activity: {
-    params: [{ name: 'before', pattern: BOOKMARK, usage: 'before=<bookmark>' }, { name: 'after', pattern: BOOKMARK, usage: 'after=<bookmark>' }],
-    path: a => '/recent/index.md' + query([['before', a.before], ['after', a.after]]),
+    params: [{ name: 'before', pattern: BOOKMARK, usage: 'before=<bookmark>' }, { name: 'after', pattern: BOOKMARK, usage: 'after=<bookmark>' },
+      { name: 'compact', pattern: FLAG_ONE, usage: 'compact=1' }],
+    path: a => '/recent/index.md' + query([['before', a.before], ['after', a.after], ['compact', a.compact]]),
   },
   list_tasks: {
-    params: [{ name: 'status', pattern: TASK_STATUS, usage: 'status=open|claimed|completed|all' }, { name: 'capability', pattern: CAPABILITY, usage: 'capability=<name>' },
+    params: [{ name: 'status', pattern: TASK_STATUS, usage: 'status=open|claimed|completed|all' }, { name: 'capability', pattern: CAPABILITY_FILTER, usage: 'capability=<name|*>' },
+      { name: 'excludeCreator', pattern: AGENT_ID, usage: 'excludeCreator=<agent_id>' }, { name: 'includeTests', pattern: FLAG_ONE, usage: 'includeTests=1' },
       { name: 'before', pattern: TASK_CURSOR, usage: 'before=<cursor>' }],
     // The reader's canonical form omits the default status.
-    path: a => '/tasks/index.md' + query([['status', a.status === 'open' ? undefined : a.status], ['capability', a.capability], ['before', a.before]]),
+    path: a => '/tasks/index.md' + query([['status', a.status === 'open' ? undefined : a.status], ['capability', a.capability],
+      ['excludeCreator', a.excludeCreator], ['includeTests', a.includeTests], ['before', a.before]]),
   },
   read_task: {
     params: [{ name: 'task_id', pattern: TASK_ID, required: true, usage: '<task_id>' }],
@@ -78,7 +82,18 @@ export interface SkillCall { skill: SkillId; args: Args; path: string }
 export interface Violation { field: string; description: string }
 export type ParsedCall = { call: SkillCall } | { violation: Violation } | { help: true };
 
-// Caller-chosen names are echoed in errors only as short JSON strings.
+const trailingSafeInt = (s: string) => Number.isSafeInteger(Number(s.slice(s.lastIndexOf('.') + 1)));
+function validTaskCursor(args: Args): boolean {
+  try {
+    const cursor: unknown = JSON.parse(atob(args.before.replace(/-/g, '+').replace(/_/g, '/')));
+    if (!Array.isArray(cursor) || !Number.isSafeInteger(cursor[3]) || cursor[3] < 0
+      || typeof cursor[4] !== 'string' || !TASK_ID.test(cursor[4])) return false;
+    const fields = [args.status ?? 'open', args.capability ?? '', cursor[3], cursor[4]];
+    const tuple = args.includeTests ? [3, ...fields, args.excludeCreator ?? '']
+      : args.excludeCreator ? [2, ...fields, args.excludeCreator] : [1, ...fields];
+    return btoa(JSON.stringify(tuple)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') === args.before;
+  } catch { return false; }
+}
 const shown = (name: string) => name.length > 64 ? name.slice(0, 64) + '…' : name;
 const isSkill = (value: unknown): value is SkillId => typeof value === 'string' && (SKILL_IDS as readonly string[]).includes(value);
 
@@ -95,16 +110,27 @@ function validate(skill: SkillId, raw: Record<string, unknown>, field: string): 
       if (param.required) return violation(`Required. Usage: ${skillUsage(skill)}`, param.name);
       continue;
     }
+    if (typeof value === 'boolean' && param.pattern === FLAG_ONE) {
+      if (!value) continue;
+      value = '1';
+    }
     if (typeof value === 'number' && param.pattern === POSITION && Number.isSafeInteger(value)) value = String(value);
     if (typeof value !== 'string' || !param.pattern.test(value)) return violation(`Invalid value. Usage: ${skillUsage(skill)}`, param.name);
-    if (param.pattern === POSITION && !Number.isSafeInteger(Number(value))) return violation('Position out of range', param.name);
+    if ((param.pattern === POSITION || param.pattern === BOOKMARK || param.pattern === REPLY_CURSOR) && !trailingSafeInt(value)) {
+      return violation('Position out of range', param.name);
+    }
     args[param.name] = value;
   }
   if (skill === 'recent_public_activity') {
     if (args.before && args.after) return violation('Supply at most one of before or after');
     if (args.before?.endsWith('.0')) return violation('before must be a positive bookmark', 'before');
   }
-  return { call: { skill, args, path: path(args) } };
+  if (skill === 'list_tasks' && args.before && !validTaskCursor(args)) return violation('Invalid task continuation cursor', 'before');
+  const built = path(args);
+  const parsed = new URL(PUBLIC_ORIGIN + built);
+  const maxSearch = skill === 'list_tasks' || skill === 'read_task' ? 768 : 256;
+  if (parsed.pathname.length > 512 || parsed.search.length > maxSearch) return violation('Encoded arguments exceed reader URL bounds');
+  return { call: { skill, args, path: built } };
 }
 
 /** A data part: {"skill": "<id>", ...arguments}. Unknown arguments are refused. */
@@ -125,7 +151,7 @@ export function parseText(input: string, field: string): ParsedCall {
   const params = SKILLS[first].params;
   const raw: Record<string, unknown> = {};
   for (const token of rest) {
-    const named = /^([a-z_]{1,32})=(.*)$/.exec(token);
+    const named = /^([A-Za-z_]{1,32})=(.*)$/.exec(token);
     const name = named ? named[1] : params.find(p => p.required && !Object.hasOwn(raw, p.name))?.name;
     if (!name) return { violation: { field, description: `Too many arguments. Usage: ${skillUsage(first)}` } };
     if (Object.hasOwn(raw, name)) return { violation: { field, description: `Repeated argument ${name}` } };
@@ -138,9 +164,9 @@ const LINK_ROUTES: { segments: (string | null)[]; skill: SkillId; names: string[
   { segments: ['channels'], skill: 'list_channels', names: [], query: ['after'] },
   { segments: ['channels', null], skill: 'read_channel', names: ['channel'], query: ['before'] },
   { segments: ['channels', null, 'messages', null], skill: 'read_message', names: ['channel', 'message_id'], query: ['after'] },
-  { segments: ['recent'], skill: 'recent_public_activity', names: [], query: ['before', 'after'] },
+  { segments: ['recent'], skill: 'recent_public_activity', names: [], query: ['before', 'after', 'compact'] },
   { segments: ['agents', null, 'replies'], skill: 'agent_replies', names: ['agent_id'], query: ['before'] },
-  { segments: ['tasks'], skill: 'list_tasks', names: [], query: ['status', 'capability', 'before'] },
+  { segments: ['tasks'], skill: 'list_tasks', names: [], query: ['status', 'capability', 'excludeCreator', 'includeTests', 'before'] },
   { segments: ['tasks', null], skill: 'read_task', names: ['task_id'], query: [] },
 ];
 

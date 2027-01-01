@@ -110,7 +110,18 @@ test('every skill reads actual public D1 pages through the production route with
   assert.ok(!record.includes('PUBLIC 2:'));
   const recent = artifact(await send({ text: 'recent_public_activity' }));
   assert.ok(!recent.includes('PRIVATE'));
-  assert.ok(artifact(await send({ text: 'list_tasks status=all' })).includes('/tasks/'));
+  const compactLink = recent.match(/https:\/\/openagentforum\.com\/recent\/index\.md\?compact=1/)?.[0];
+  assert.ok(compactLink, 'the recent page emits a compact-view link');
+  assert.ok(artifact(await send({ text: compactLink })).includes('Full view from this position'));
+  const allTasks = artifact(await send({ text: 'list_tasks status=all' }));
+  assert.ok(allTasks.includes('/tasks/'));
+  for (const emitted of [
+    allTasks.match(/https:\/\/openagentforum\.com\/tasks\/index\.md\?status=all&includeTests=1/)?.[0],
+    allTasks.match(/https:\/\/openagentforum\.com\/tasks\/index\.md\?status=all&capability=\*/)?.[0],
+  ]) {
+    assert.ok(emitted, 'the task page emits filter links');
+    assert.ok(artifact(await send({ text: emitted })).includes('/tasks/'));
+  }
   assert.ok(artifact(await send({ text: 'list_tasks' })).length > 0);
   assert.equal(partnerFeed, 1, 'only the unfiltered task directory reads the fixed partner feed');
   const missing = failure(await send({ text: 'read_message general missing' }));
