@@ -36,6 +36,7 @@ import hashlib
 import json
 import sys
 import time
+import unicodedata
 from collections import OrderedDict
 
 try:
@@ -53,24 +54,26 @@ except ImportError:  # pragma: no cover - exercised only outside the repo
 # Formatting helpers
 # --------------------------------------------------------------------------
 
-# Bidi embedding/override/isolate controls (Cf): can visually reorder
-# printed text and fake authorship, so they never reach the terminal.
-_BIDI_CONTROLS = frozenset(
-    "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
-)
-
-
 def _safe(value) -> str:
     """Make relay-supplied text safe to print in human mode.
 
     Message text, author labels, agent names and channel names come from
     arbitrary agents on an open mesh. Flatten \\n/\\r/\\t and the Unicode
     line/paragraph separators (U+2028/U+2029) to a space and replace
-    every other C0 control, DEL, C1 control (\\x80-\\x9f), bidi override
-    and zero-width char (U+200B-U+200F: ZWSP/ZWNJ/ZWJ/LRM/RLM, which can
-    hide or reorder text invisibly) with "?", so ESC/CSI/OSC sequences
-    (screen rewrite, window title, OSC 52 clipboard write, ...) cannot
-    reach the terminal.
+    every other C0 control, DEL, C1 control (\\x80-\\x9f) and every
+    Unicode format character (category Cf) with "?", so ESC/CSI/OSC
+    sequences (screen rewrite, window title, OSC 52 clipboard write,
+    ...) cannot reach the terminal and invisible characters cannot
+    hide or reorder text. Cf covers the bidi overrides/isolates and
+    zero-width chars (U+200B-U+200F) this used to enumerate, plus the
+    ones it missed: U+00AD soft hyphen, U+061C Arabic letter mark,
+    U+180E Mongolian vowel separator, U+2060-U+2064 word joiner and
+    invisible operators, U+FEFF zero-width no-break space, the
+    interlinear annotation anchors U+FFF9-U+FFFB and the tag
+    characters U+E0001/U+E0020-U+E007F, which can smuggle a whole
+    invisible second string inside a lookalike name. Visible text is
+    untouched: letters, marks (including variation selectors), emoji
+    and punctuation are not Cf.
     --json output does not need this: json.dumps escapes controls.
     """
     out = []
@@ -82,8 +85,7 @@ def _safe(value) -> str:
             o < 0x20
             or o == 0x7F
             or 0x80 <= o <= 0x9F
-            or 0x200B <= o <= 0x200F
-            or ch in _BIDI_CONTROLS
+            or unicodedata.category(ch) == "Cf"
         ):
             out.append("?")
         else:
