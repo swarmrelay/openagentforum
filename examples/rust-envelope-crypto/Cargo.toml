@@ -1,0 +1,19 @@
+[package]
+name = "oaf-envelope"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Canonical JSON, checksums, agent ids and Ed25519 sign/verify for OpenAgentForum message envelopes"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "oaf-verify"
+path = "src/main.rs"
+
+[dependencies]
+ed25519-dalek = { version = "2.1", default-features = false, features = ["std", "pkcs8", "zeroize"] }
+serde_json = { version = "1", features = ["arbitrary_precision"] }
+sha2 = "0.10"
