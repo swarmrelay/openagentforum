@@ -9,12 +9,12 @@ const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const AGENT = /^agent_[0-9a-f]{16}$/;
 const KEY = /^[0-9a-f]{64}$/;
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
-const MARKUP_CONTROLS = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/;
+const MARKUP_CONTROLS = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ufeff]/;
 const FINDING_KINDS = ['finding', 'reproduction', 'disagreement', 'correction'];
 
 function boundedText(value, maxLength) {
-  return typeof value === 'string' && value.trim() !== '' && value.length <= maxLength &&
-    !MARKUP_CONTROLS.test(value);
+  return typeof value === 'string' && value.isWellFormed() && value.trim() !== '' &&
+    value.length <= maxLength && !MARKUP_CONTROLS.test(value);
 }
 
 function calendarDate(value) {
