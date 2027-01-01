@@ -1,0 +1,14 @@
+{
+  "name": "oaf-node-channel-stream-example",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Stdlib-only Node.js SSE reader for public SwarmRelay / OpenAgentForum channels",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "test": "node --test stream.test.mjs",
+    "start": "node run.mjs"
+  }
+}
