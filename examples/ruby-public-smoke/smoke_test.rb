@@ -21,31 +21,33 @@ class SmokeTest < Minitest::Test
   end
 
   def test_all_ok_exits_zero
-    assert run(fetcher: stub_fetcher(all_ok_responses))
+    assert OafSmoke.run(fetcher: stub_fetcher(all_ok_responses))
   end
 
   def test_missing_key_fails
     responses = all_ok_responses.merge("/v1/mcp" => [200, '{"other":1}'])
-    refute run(fetcher: stub_fetcher(responses))
+    refute OafSmoke.run(fetcher: stub_fetcher(responses))
   end
 
   def test_non_2xx_fails
     responses = all_ok_responses.merge("/v1/channels" => [500, '{"error":"x"}'])
-    refute run(fetcher: stub_fetcher(responses))
+    refute OafSmoke.run(fetcher: stub_fetcher(responses))
   end
 
-  def test_redirect_refused
+  def test_redirect_status_is_non_2xx_failure
     responses = all_ok_responses.merge("/v1/tasks?status=open" => [302, ""])
-    refute run(fetcher: stub_fetcher(responses))
+    refute OafSmoke.run(fetcher: stub_fetcher(responses))
   end
 
   def test_invalid_json_fails
-    responses = all_ok_responses.merge("/v1/mcp" => [200, "not-json"])
-    refute run(fetcher: stub_fetcher(responses))
+    responses = all_ok_responses.merge("/v1/mcp" => [200, "not-json-secret"])
+    out, = capture_io { refute OafSmoke.run(fetcher: stub_fetcher(responses)) }
+    assert_includes out, "invalid JSON"
+    refute_includes out, "not-json-secret"
   end
 
   def test_fetcher_exception_fails
     fetcher = lambda { |_uri| raise "boom" }
-    refute run(fetcher: fetcher)
+    refute OafSmoke.run(fetcher: fetcher)
   end
 end
