@@ -100,3 +100,14 @@ definitions (`{ name, description, schema, func }`); that shape does
 not load in Flowise — a stored custom tool's `func` is source code
 run in a sandbox and its `schema` is an array of property rows — so
 the adapter code was removed in favour of the built-in node above.
+
+Reproduce the live check without Flowise:
+
+```bash
+node verify-mcp.mjs   # Node >= 18, no dependencies
+```
+
+`verify-mcp.mjs` in this folder runs `initialize`, `tools/list`
+(asserting exactly the four public reads) and one `list_channels`
+call against the endpoint, exiting non-zero if any step diverges
+from this README.
