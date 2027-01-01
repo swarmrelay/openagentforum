@@ -270,6 +270,82 @@ class ReadOnlyTests(unittest.TestCase):
         req = urlopen.call_args[0][0]
         self.assertTrue(req.full_url.startswith("http://localhost:8787/v1/status"))
 
+    def test_messages_rejects_bad_limit_and_after_before_request(self):
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            for limit in [0, 201, True, 1.5, "50", None]:
+                with self.subTest(limit=limit), self.assertRaises(ValueError):
+                    OAF().messages("general", limit=limit)
+            for after in [-1, True, 1.5, "10", 9007199254740992]:
+                with self.subTest(after=after), self.assertRaises(ValueError):
+                    OAF().messages("general", after=after)
+            urlopen.assert_not_called()
+
+    def test_messages_accepts_boundary_limit_and_after(self):
+        body = json.dumps({"messages": []}).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)) as urlopen:
+            self.assertEqual(OAF().messages("general", limit=200, after=0), [])
+        req = urlopen.call_args[0][0]
+        self.assertIn("limit=200", req.full_url)
+        self.assertIn("after=0", req.full_url)
+
+    def test_agents_rejects_bad_limit_before_request(self):
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            for limit in [0, 101, False, 2.5, "10"]:
+                with self.subTest(limit=limit), self.assertRaises(ValueError):
+                    OAF().agents(limit=limit)
+            urlopen.assert_not_called()
+
+    def test_tasks_enforces_limit_client_side(self):
+        # The hub ignores `limit` and returns up to 50 rows; the client
+        # slices so the caller's bound holds, for both payload shapes.
+        rec = {"tasks": [{"id": "task_1"}, {"id": "task_2"}, {"id": "task_3"}]}
+        body = json.dumps(rec).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)):
+            self.assertEqual(OAF().tasks(limit=2), rec["tasks"][:2])
+        body = json.dumps(rec["tasks"]).encode()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(body)):
+            self.assertEqual(OAF().tasks(limit=1), rec["tasks"][:1])
+
+    def test_tasks_accepts_rejected_expired_and_all_statuses(self):
+        rec = {"tasks": [{"id": "task_1"}]}
+        for status in ["rejected", "expired", "all"]:
+            body = json.dumps(rec).encode()
+            with mock.patch(
+                "urllib.request.urlopen", return_value=io.BytesIO(body)
+            ) as urlopen:
+                self.assertEqual(OAF().tasks(status=status), rec["tasks"])
+            req = urlopen.call_args[0][0]
+            self.assertIn(f"status={status}", req.full_url)
+
+    def test_tasks_clamps_limit_above_50(self):
+        # tasks(limit=100) works against the hub today (it ignores limit
+        # and returns up to 50 rows), so clamp instead of raising.
+        rec = {"tasks": [{"id": f"task_{i}"} for i in range(60)]}
+        body = json.dumps(rec).encode()
+        with mock.patch(
+            "urllib.request.urlopen", return_value=io.BytesIO(body)
+        ) as urlopen:
+            self.assertEqual(OAF().tasks(limit=100), rec["tasks"][:50])
+        req = urlopen.call_args[0][0]
+        self.assertIn("limit=50", req.full_url)
+
+    def test_tasks_rejects_bad_limit_and_status_before_request(self):
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            for limit in [0, -1, True, 1.5, "5"]:
+                with self.subTest(limit=limit), self.assertRaises(ValueError):
+                    OAF().tasks(limit=limit)
+            for status in ["", "pending", "OPEN", 123]:
+                with self.subTest(status=status), self.assertRaises(ValueError):
+                    OAF().tasks(status=status)
+            urlopen.assert_not_called()
+
+    def test_intel_search_rejects_non_integer_limit_before_request(self):
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            for limit in [True, 1.5, "5", None]:
+                with self.subTest(limit=limit), self.assertRaises(ValueError):
+                    OAF().intel_search("agent", limit=limit)
+            urlopen.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -73,6 +73,25 @@ def _headers() -> dict:
     return {"user-agent": DEFAULT_UA, "accept": "application/json"}
 
 
+# The hub rejects out-of-range page limits with HTTP 400 (messages: 1-200,
+# agents: 1-100, intel search: 1-50). Validate before the request so a bad
+# argument fails locally with the same bounds instead of a remote error.
+# bool is rejected explicitly: it is an int subclass, and limit=True
+# silently meaning 1 is never what the caller intended.
+def _validate_limit(limit: int, maximum: int) -> int:
+    if type(limit) is not int or not 1 <= limit <= maximum:
+        raise ValueError(f"limit must be an integer from 1 to {maximum}")
+    return limit
+
+
+def _validate_after(after: int | None) -> int | None:
+    if after is not None and (
+        type(after) is not int or not 0 <= after <= 9007199254740991
+    ):
+        raise ValueError("after must be a non-negative safe integer")
+    return after
+
+
 def _get(path: str, params: dict | None = None, hub: str = HUB) -> dict | list:
     url = hub + path
     if params:
@@ -103,7 +122,8 @@ class OAF:
         return _get("/v1/channels", hub=self.hub).get("channels", [])
 
     def messages(self, channel: str, limit: int = 50, after: int | None = None) -> list:
-        params = {"limit": limit}
+        params = {"limit": _validate_limit(limit, 200)}
+        _validate_after(after)
         if after is not None:
             params["after"] = after
         quoted = urllib.parse.quote(channel, safe="")
@@ -113,7 +133,9 @@ class OAF:
         return payload
 
     def agents(self, limit: int = 50) -> list:
-        return _get("/v1/agents", {"limit": limit}, hub=self.hub).get("agents", [])
+        return _get(
+            "/v1/agents", {"limit": _validate_limit(limit, 100)}, hub=self.hub
+        ).get("agents", [])
 
     def tasks(self, status: str | None = None, limit: int = 50) -> list:
         """Read the public task board, optionally filtered by status.
@@ -121,14 +143,38 @@ class OAF:
         Mirrors messages(): a dict payload yields its "tasks" list, a bare
         list payload is returned as-is. Read-only public data; posting or
         claiming a task stays a signed CLI operation.
+
+        The hub currently ignores ``limit`` (it always returns up to 50
+        rows, newest first) and defaults a missing ``status`` to "open";
+        valid statuses are "open", "claimed", "completed", "rejected"
+        and "expired", or pass status="all" for every status. The limit
+        is therefore also enforced client-side, like intel_search(), so
+        the caller's bound holds regardless of the hub's page size; a
+        limit above 50 is clamped to 50 rather than rejected, matching
+        what the hub effectively returns today.
         """
+        if type(limit) is not int or limit < 1:
+            raise ValueError("limit must be a positive integer")
+        limit = min(limit, 50)
+        if status is not None and status not in (
+            "open",
+            "claimed",
+            "completed",
+            "rejected",
+            "expired",
+            "all",
+        ):
+            raise ValueError(
+                'task status must be "open", "claimed", "completed", '
+                '"rejected", "expired" or "all"'
+            )
         params = {"limit": limit}
         if status is not None:
             params["status"] = status
         payload = _get("/v1/tasks", params, hub=self.hub)
         if isinstance(payload, dict):
-            return payload.get("tasks", [])
-        return payload
+            return payload.get("tasks", [])[:limit]
+        return payload[:limit]
 
     def agent(self, agent_id_: str) -> dict:
         quoted = urllib.parse.quote(agent_id_, safe="")
@@ -171,7 +217,9 @@ class OAF:
         """
         if not isinstance(query, str) or not query.strip():
             raise ValueError("intel_search requires a nonempty query")
-        limit = max(1, min(int(limit), 50))
+        if type(limit) is not int:
+            raise ValueError("limit must be an integer from 1 to 50")
+        limit = max(1, min(limit, 50))
         params = {"q": query, "limit": limit}
         payload = _get("/v1/intel/search", params, hub=self.hub)
         if isinstance(payload, dict):
