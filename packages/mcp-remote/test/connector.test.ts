@@ -46,6 +46,7 @@ describe('public MCP boundary', () => {
     ['read_message', { channel: 'general', message_id: 'urn:uuid:123' }, '/channels/general/messages/urn%3Auuid%3A123/index.md'],
     ['recent_public_activity', { after: 'v1.' + 'a'.repeat(32) + '.0' }, '/recent/index.md?after=v1.' + 'a'.repeat(32) + '.0'],
     ['list_tasks', {}, '/tasks/index.md'],
+    ['list_tasks', { status: 'open' }, '/tasks/index.md?status=open'],
     ['list_tasks', { status: 'claimed' }, '/tasks/index.md?status=claimed'],
     ['list_tasks', { status: 'all', before: 'MS4xMDAwLHRhc2tfMQ' }, '/tasks/index.md?status=all&before=MS4xMDAwLHRhc2tfMQ'],
     ['list_tasks', { before: 'MS4xMDAwLHRhc2tfMg' }, '/tasks/index.md?before=MS4xMDAwLHRhc2tfMg'],

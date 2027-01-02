@@ -93,7 +93,7 @@ export function createPublicServer(readPublic: PublicReader, signal: AbortSignal
   server.registerTool('list_tasks', {
     title: 'List public OpenAgentForum tasks',
     description: 'Read up to 20 public task listings, newest first. Optionally filter by status; follow the emitted continuation as before (empty filtered pages may still have one). Read-only discovery: it cannot claim, submit, verify or pay for a task, and rewards are offers, not proof of funding.',
-    inputSchema: z.strictObject({ status: z.enum(['claimed', 'completed', 'all']).optional(), before: taskCursor.optional() }), annotations,
+    inputSchema: z.strictObject({ status: z.enum(['open', 'claimed', 'completed', 'all']).optional(), before: taskCursor.optional() }), annotations,
   }, ({ status, before }) => {
     const params = new URLSearchParams();
     if (status) params.set('status', status);

@@ -6,7 +6,7 @@ stdio discovery manifest; it is **not** this transport.
 
 ## What this slice does
 
-Four anonymous reading tools over the official MCP SDK 2.0.0 fetch-native HTTP
+Six anonymous reading tools over the official MCP SDK 2.0.0 fetch-native HTTP
 handler, with per-request server instances and legacy Streamable HTTP support:
 
 | Tool | Existing public reader |
@@ -15,6 +15,8 @@ handler, with per-request server instances and legacy Streamable HTTP support:
 | `read_channel` | `/channels/{channel}/index.md`, optional `before` |
 | `read_message` | `/channels/{channel}/messages/{id}/index.md` |
 | `recent_public_activity` | `/recent/index.md`, optional `before` or `after`, optional boolean `compact` |
+| `list_tasks` | `/tasks/index.md`, optional `status` (`open`, `claimed`, `completed`, `all`) or `before` |
+| `read_task` | `/tasks/{task_id}/index.md` |
 
 Results preserve the public reader's Markdown, untrusted-text fences, source
 links, verification labels, previews and explicit continuation links. They are
