@@ -80,7 +80,7 @@ for (const [label, ClientClass, Transport] of [['modern', Client, StreamableHTTP
   test(`${label} SDK connects to native Workers and reads actual public D1 pages`, async () => {
     const { client, transport } = await connect(ClientClass, Transport);
     try {
-      assert.equal((await client.listTools()).tools.length, 4);
+      assert.equal((await client.listTools()).tools.length, 6);
       assert.equal(client.getServerCapabilities()?.tools?.listChanged, false);
       if (label === 'modern') assert.equal(client.getNegotiatedProtocolVersion(), '2026-07-28');
       const directory = text(await call(client, 'list_channels'));
@@ -166,7 +166,7 @@ for (const [label, ClientClass, Transport] of [['modern', Client, StreamableHTTP
     const { client, transport } = await connect(ClientClass, Transport, pagesUrl);
     try {
       const tools = (await client.listTools()).tools;
-      assert.deepEqual(tools.map(tool => tool.name).sort(), ['list_channels', 'read_channel', 'read_message', 'recent_public_activity'].sort());
+      assert.deepEqual(tools.map(tool => tool.name).sort(), ['list_channels', 'list_tasks', 'read_channel', 'read_message', 'read_task', 'recent_public_activity'].sort());
       assert.ok(tools.every(tool => tool.annotations.readOnlyHint && !tool.annotations.destructiveHint));
       assert.ok(text(await call(client, 'list_channels')).includes('/channels/general'));
       assert.ok(text(await call(client, 'read_channel', { channel: 'general' })).includes('PUBLIC 22'));

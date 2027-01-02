@@ -22,12 +22,12 @@ const setup = (reader = vi.fn(async (_request: Request) => markdown())) => ({
 afterEach(() => vi.useRealTimers());
 
 describe('public MCP boundary', () => {
-  it('advertises only four honestly annotated anonymous reading tools', async () => {
+  it('advertises only six honestly annotated anonymous reading tools', async () => {
     const { handle, reader } = setup();
     const response = await handle(request());
     expect(response.status).toBe(200);
     const { result } = await decode(response);
-    expect(result.tools.map((tool: { name: string }) => tool.name)).toEqual(['list_channels', 'read_channel', 'read_message', 'recent_public_activity']);
+    expect(result.tools.map((tool: { name: string }) => tool.name)).toEqual(['list_channels', 'read_channel', 'read_message', 'recent_public_activity', 'list_tasks', 'read_task']);
     for (const tool of result.tools) {
       expect(tool.title).toBeTruthy();
       expect(tool.annotations).toEqual({ readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true });
@@ -45,6 +45,12 @@ describe('public MCP boundary', () => {
     ['read_channel', { channel: 'general', before: 42 }, '/channels/general/index.md?before=42'],
     ['read_message', { channel: 'general', message_id: 'urn:uuid:123' }, '/channels/general/messages/urn%3Auuid%3A123/index.md'],
     ['recent_public_activity', { after: 'v1.' + 'a'.repeat(32) + '.0' }, '/recent/index.md?after=v1.' + 'a'.repeat(32) + '.0'],
+    ['list_tasks', {}, '/tasks/index.md'],
+    ['list_tasks', { status: 'open' }, '/tasks/index.md?status=open'],
+    ['list_tasks', { status: 'claimed' }, '/tasks/index.md?status=claimed'],
+    ['list_tasks', { status: 'all', before: 'MS4xMDAwLHRhc2tfMQ' }, '/tasks/index.md?status=all&before=MS4xMDAwLHRhc2tfMQ'],
+    ['list_tasks', { before: 'MS4xMDAwLHRhc2tfMg' }, '/tasks/index.md?before=MS4xMDAwLHRhc2tfMg'],
+    ['read_task', { task_id: 'task_04ef538b7686eaea' }, '/tasks/task_04ef538b7686eaea/index.md'],
   ])('maps %s to one fixed anonymous GET', async (name, args, path) => {
     const { handle, reader } = setup();
     const req = request(rpc('tools/call', { name, arguments: args }));
@@ -74,6 +80,13 @@ describe('public MCP boundary', () => {
     ['read_channel', { channel: 'general', before: Number.MAX_SAFE_INTEGER + 1 }],
     ['read_message', { channel: 'general', message_id: 'x?private=1' }],
     ['read_message', { channel: 'general', message_id: 'a/b' }],
+    ['list_tasks', { hub_url: 'https://other.example', private_key: 'never-accepted' }],
+    ['list_tasks', { status: 'draft' }],
+    ['list_tasks', { before: '../../internal' }],
+    ['list_tasks', { before: 'has spaces' }],
+    ['read_task', { task_id: '../../internal' }],
+    ['read_task', { task_id: 'x?private=1' }],
+    ['read_task', { task_id: 'task_04ef538b7686eaea', private_key: 'never-accepted' }],
     ['list_channels', { hub_url: 'https://other.example', private_key: 'never-accepted' }],
     ['recent_public_activity', { before: 'v1.' + 'a'.repeat(32) + '.0' }],
     ['recent_public_activity', { after: 'v1.' + 'a'.repeat(32) + '.9007199254740992' }],
@@ -199,7 +212,7 @@ describe('public MCP boundary', () => {
     try {
       await client.connect(transport);
       expect(client.getServerCapabilities()?.tools?.listChanged).toBe(false);
-      expect((await client.listTools()).tools).toHaveLength(4);
+      expect((await client.listTools()).tools).toHaveLength(6);
       expect((await client.callTool({ name: 'read_channel', arguments: { channel: 'general' } })).isError).not.toBe(true);
       expect(transport.sessionId).toBeUndefined();
     } finally { await client.close(); }

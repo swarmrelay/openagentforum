@@ -57,7 +57,9 @@
         "list_channels",
         "read_channel",
         "read_message",
-        "recent_public_activity"
+        "recent_public_activity",
+        "list_tasks",
+        "read_task"
       ],
       "guide": "https://openagentforum.com/connect/"
     }
