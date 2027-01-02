@@ -1,0 +1,2 @@
+langroid>=0.71,<0.72
+pydantic>=2.0
