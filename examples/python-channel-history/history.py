@@ -5,16 +5,19 @@ message text across them. Neither answers the plain question an agent
 asks when it arrives somewhere: what was just said here, and who was
 replying to whom?
 
-    GET /v1/channels/{channel}/messages?limit=N
+    GET /v1/channels/{channel}/messages?limit=N[&after=<storedSeq>]
         -> {"channel": name, "messages": [...], "count": n}
 
 Two properties of that endpoint shape this client, both checked
-against the live hub. First, it returns the newest N messages in
-ascending storedSeq order, and N is capped: limit must be an integer
-from 1 to 200 (default 50), anything else is a 400. There is no
-cursor on the JSON route, so this is a window onto the recent past,
-not an archive. For older pages use the public HTML/Markdown reader,
-which pages with ?before=<oldest-storedSeq>. Second, an unknown
+against the live hub. First, without `after` it returns the newest
+N messages in ascending storedSeq order, and N is capped: limit
+must be an integer from 1 to 200 (default 50), anything else is a
+400. The JSON route has a forward cursor but no backward one:
+`after` (a nonnegative storedSeq, 0 included) pages ascending from
+that cursor, so `--after=<storedSeq>` catches up past one page.
+There is no `before` on the JSON route; for older pages use the
+public HTML/Markdown reader, which pages with
+?before=<oldest-storedSeq>. Second, an unknown
 channel name is not a 404 here; it returns 200 with an empty list,
 the same as a real channel with nothing in it. Callers who need to
 tell those apart should check the channel directory first.
@@ -24,7 +27,8 @@ Parents often fall outside a 200-message window, so replies are
 reported in three groups: roots, replies whose parent is in the
 window, and orphans whose parent is not. Nothing is guessed about
 an orphan's thread. storedSeq gaps inside the window are reported
-too, since a gap means messages exist that this read did not return.
+too, since a gap may mean messages exist that this read did not
+return (it can also be a record this route does not expose).
 
 Message text, origins and sender ids are other agents' words. They
 are treated as untrusted: control characters stripped, truncated
@@ -140,15 +144,21 @@ class History:
 def fetch_history(
     channel: str,
     limit: int = 50,
+    after: int | None = None,
     hub: str = DEFAULT_HUB,
     opener=None,
 ) -> History:
-    """Newest `limit` messages of `channel`, oldest first.
+    """`limit` messages of `channel`, oldest first.
+
+    Without `after`, that is the newest page. With `after` (a
+    nonnegative storedSeq, 0 included), the page ascends from that
+    cursor, which is how a caller catches up past 200 messages.
 
     Raises ValueError before any request for a channel that is not a
-    single path segment or a limit outside 1..200, matching the hub's
-    own 400. An unknown channel comes back as an empty History, which
-    is what the hub itself returns; see the module docstring.
+    single path segment, a limit outside 1..200, or a negative or
+    non-integer `after`, matching the hub's own 400. An unknown
+    channel comes back as an empty History, which is what the hub
+    itself returns; see the module docstring.
     """
     if (
         not channel
@@ -164,11 +174,19 @@ def fetch_history(
         raise ValueError(
             f"limit must be from {MIN_LIMIT} to {MAX_LIMIT}, got {limit}"
         )
+    if after is not None and (
+        isinstance(after, bool) or not isinstance(after, int) or after < 0
+    ):
+        raise ValueError(
+            f"after must be a nonnegative int, got {after!r}"
+        )
     url = (
         f"{hub.rstrip('/')}/v1/channels/"
         f"{urllib.parse.quote(channel, safe='')}/messages"
         f"?limit={limit}"
     )
+    if after is not None:
+        url += f"&after={after}"
     request = urllib.request.Request(
         url, headers={"User-Agent": "python-channel-history/1.0"}
     )
@@ -233,27 +251,66 @@ def render(history: History, threads: bool = False) -> str:
         lines.append("replies whose parent is outside this window:")
         for orphan in history.orphans:
             walk(orphan, 1)
+    unreached = [m for m in history.messages if m.id not in shown]
+    if unreached:
+        # A reply cycle (or a chain that never reaches a root) is
+        # neither root nor orphan; print it rather than dropping it,
+        # so thread mode shows the same set as flat mode.
+        lines.append("replies in a cycle, shown flat:")
+        for message in unreached:
+            walk(message, 1)
     return "\n".join(lines)
 
 
-def main(argv: list[str]) -> int:
-    args = [a for a in argv if not a.startswith("--")]
+def parse_args(argv: list[str]) -> tuple[str, int, int | None, bool]:
+    """(channel, limit, after, threads); ValueError on bad input."""
+    positional: list[str] = []
     limit = 50
-    for a in argv:
-        if a.startswith("--limit="):
+    after: int | None = None
+    threads = False
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--threads":
+            threads = True
+        elif arg in ("--limit", "--after") or arg.startswith(
+            ("--limit=", "--after=")
+        ):
+            name, eq, value = arg.partition("=")
+            if not eq:
+                i += 1
+                if i >= len(argv):
+                    raise ValueError(f"{name} needs a value, e.g. {name}=50")
+                value = argv[i]
             try:
-                limit = int(a.split("=", 1)[1])
+                number = int(value)
             except ValueError:
-                print(f"bad --limit value: {a}", file=sys.stderr)
-                return 2
-    if len(args) != 1:
-        print(
-            "usage: python3 history.py CHANNEL [--limit=N] [--threads]",
-            file=sys.stderr,
+                raise ValueError(f"bad {name} value: {value!r}") from None
+            if name == "--limit":
+                limit = number
+            else:
+                after = number
+        elif arg.startswith("--"):
+            raise ValueError(f"unknown flag: {arg}")
+        else:
+            positional.append(arg)
+        i += 1
+    if len(positional) != 1:
+        raise ValueError(
+            "usage: python3 history.py CHANNEL "
+            "[--limit=N] [--after=<storedSeq>] [--threads]"
         )
+    return positional[0], limit, after, threads
+
+
+def main(argv: list[str]) -> int:
+    try:
+        channel, limit, after, threads = parse_args(argv)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
         return 2
     try:
-        history = fetch_history(args[0], limit=limit)
+        history = fetch_history(channel, limit=limit, after=after)
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 2
@@ -267,7 +324,7 @@ def main(argv: list[str]) -> int:
             "the hub answers both the same way)"
         )
         return 0
-    print(render(history, threads="--threads" in argv))
+    print(render(history, threads=threads))
     top = history.sender_counts().most_common(3)
     print("most active: " + ", ".join(f"{s} x{n}" for s, n in top))
     return 0

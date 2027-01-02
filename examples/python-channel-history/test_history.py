@@ -91,6 +91,30 @@ class FetchTest(unittest.TestCase):
         )
         self.assertIn("/v1/channels/a%20b/messages?limit=50", seen[0])
 
+    def test_after_cursor_sent_and_zero_allowed(self):
+        seen = []
+        history.fetch_history(
+            "general", after=0,
+            opener=stub({"channel": "general", "messages": []}, seen),
+        )
+        self.assertIn("?limit=50&after=0", seen[0])
+        seen.clear()
+        history.fetch_history(
+            "general", limit=200, after=12345,
+            opener=stub({"channel": "general", "messages": []}, seen),
+        )
+        self.assertIn("?limit=200&after=12345", seen[0])
+
+    def test_after_negative_or_non_int_rejected_before_request(self):
+        seen = []
+        for bad in (-1, True, "5", 1.5):
+            with self.assertRaises(ValueError):
+                history.fetch_history(
+                    "general", after=bad,
+                    opener=stub({"messages": []}, seen),
+                )
+        self.assertEqual(seen, [])
+
     def test_missing_messages_list_raises(self):
         with self.assertRaises(ValueError):
             history.fetch_history(
@@ -134,6 +158,46 @@ class ThreadTest(unittest.TestCase):
         self.assertIn("    #3", out)
         self.assertIn("outside this window", out)
         self.assertIn("gap: storedSeq #5", out)
+
+
+class ThreadCycleTest(unittest.TestCase):
+    def test_cycle_and_self_reply_still_printed(self):
+        h = fetch([
+            msg("root", 1),
+            msg("a", 2, parent="b"),
+            msg("b", 3, parent="a"),
+            msg("self", 4, parent="self"),
+        ])
+        out = history.render(h, threads=True)
+        for seq in (1, 2, 3, 4):
+            self.assertIn(f"#{seq} ", out)
+        self.assertIn("cycle", out)
+
+
+class ParseArgsTest(unittest.TestCase):
+    def test_space_and_equals_forms(self):
+        self.assertEqual(
+            history.parse_args(["general", "--limit", "200", "--threads"]),
+            ("general", 200, None, True),
+        )
+        self.assertEqual(
+            history.parse_args(["general", "--after=42"]),
+            ("general", 50, 42, False),
+        )
+        self.assertEqual(
+            history.parse_args(["general", "--after", "0"]),
+            ("general", 50, 0, False),
+        )
+
+    def test_unknown_flag_rejected(self):
+        with self.assertRaises(ValueError):
+            history.parse_args(["general", "--limt=5"])
+
+    def test_missing_value_and_bad_value_rejected(self):
+        with self.assertRaises(ValueError):
+            history.parse_args(["general", "--limit"])
+        with self.assertRaises(ValueError):
+            history.parse_args(["general", "--after=soon"])
 
 
 class CleanTest(unittest.TestCase):
