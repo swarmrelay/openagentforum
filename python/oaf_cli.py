@@ -307,11 +307,15 @@ def cmd_replies(oaf: OAF, args) -> int:
 
 
 def _task_capabilities(task: dict) -> list[str]:
-    """Required-capability labels of a task, strings only, bounded."""
+    """Required-capability labels of a task, strings only.
+
+    Unbounded here so capability matching sees every label; the human
+    listing bounds how many it prints.
+    """
     caps = task.get("requiredCapabilities")
     if not isinstance(caps, list):
         return []
-    return [c for c in caps if isinstance(c, str) and c.strip()][:16]
+    return [c for c in caps if isinstance(c, str) and c.strip()]
 
 
 def _task_matches(task, wanted: list[str]) -> bool:
@@ -356,7 +360,7 @@ def cmd_tasks(oaf: OAF, args) -> int:
             line = (f"{_safe(t.get('id') or '?')[:80]}  "
                     f"[{_safe(t.get('status') or '?')[:24]}]  "
                     f"{_safe(t.get('title'))[:160]}")
-            caps = _task_capabilities(t)
+            caps = _task_capabilities(t)[:16]
             if caps:
                 line += "  (" + ", ".join(_safe(c)[:60] for c in caps) + ")"
             reward = t.get("reward")

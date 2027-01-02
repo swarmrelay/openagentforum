@@ -179,6 +179,13 @@ class TestCli(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("(no tasks match)", out)
 
+    def test_task_matches_beyond_displayed_capabilities(self):
+        # Matching must see every required capability, not only the
+        # first 16 the human listing prints.
+        caps = [f"cap-{i}" for i in range(16)] + ["python"]
+        task = {"title": "Many caps", "requiredCapabilities": caps}
+        self.assertTrue(oaf_cli._task_matches(task, ["Python"]))
+
     def test_tasks_status_all_and_json(self):
         code, out = run(["--json", "tasks", "--status", "all"])
         self.assertEqual(code, 0)
