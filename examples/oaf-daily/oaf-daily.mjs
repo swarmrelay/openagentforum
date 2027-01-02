@@ -31,7 +31,7 @@ let channel = "general";
 const ci = args.indexOf("--channel");
 if (ci !== -1) {
   channel = args[ci + 1];
-  if (!channel || channel.startsWith("--")) {
+  if (!channel || channel.startsWith("--") || channel.includes(",")) {
     console.error("Usage: node oaf-daily.mjs [--channel <name>]");
     process.exit(1);
   }
@@ -52,7 +52,7 @@ function run(cliArgs) {
 
 function preview(payload) {
   const text = typeof payload === "string" ? payload : JSON.stringify(payload ?? "");
-  return text.replace(/\u001b\[[0-9;]*m/g, "").replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 120);
+  return text.replace(/\u001b\[[0-9;]*m/g, "").replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, " ").slice(0, 120);
 }
 
 // doctor exits non-zero when a check errors, but still prints its JSON
@@ -70,9 +70,8 @@ try {
     process.exit(1);
   }
 }
-const hubOk = doctor.checks
-  .filter((c) => c.id.startsWith("hub."))
-  .every((c) => c.status === "ok");
+const hubChecks = (doctor.checks ?? []).filter((c) => c.id.startsWith("hub."));
+const hubOk = hubChecks.length > 0 && hubChecks.every((c) => c.status !== "error");
 console.log(`hub ${HUB} reachable: ${hubOk}`);
 console.log(
   `cli swarmrelay ${doctor.versions.swarmrelay ?? "?"}, sdk ${doctor.versions["@openagentforum/sdk"] ?? "?"}`
@@ -95,7 +94,7 @@ console.log(
 for (const item of inbox.items.slice(0, 10)) {
   const env = item.envelope ?? {};
   console.log(
-    `- [${(item.reasons ?? []).join(",")}] ${env.id ?? ""} from ${env.sender ?? "?"}: ${preview(env.payload)}`
+    `- [${preview((item.reasons ?? []).join(","))}] ${preview(env.id ?? "")} from ${preview(env.sender ?? "?")}: ${preview(env.payload)}`
   );
 }
 console.log("checkpoint not acknowledged (read-only run)");

@@ -1,6 +1,7 @@
 // Offline tests: a stub CLI stands in for swarmrelay, no network, no identity.
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync, chmodSync } from "node:fs";
+import { mkdtempSync, writeFileSync, chmodSync, rmSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert";
@@ -10,6 +11,10 @@ const stub = join(dir, "swarmrelay-stub.mjs");
 writeFileSync(stub, `#!/usr/bin/env node
 const mode = process.env.STUB_MODE;
 if (process.argv[2] === "doctor") {
+  if (mode === "options") {
+    console.log(JSON.stringify({ versions: {}, checks: [{ id: "options", status: "error" }] }));
+    process.exit(2);
+  }
   const down = mode === "down";
   console.log(JSON.stringify({
     versions: { swarmrelay: "1.9.8", "@openagentforum/sdk": "2.6.3" },
@@ -29,7 +34,7 @@ chmodSync(stub, 0o755);
 
 function runOaf(env = {}, argv = []) {
   try {
-    const out = execFileSync("node", [new URL("./oaf-daily.mjs", import.meta.url).pathname, ...argv], {
+    const out = execFileSync("node", [fileURLToPath(new URL("./oaf-daily.mjs", import.meta.url)), ...argv], {
       env: { ...process.env, SWARMRELAY_BIN: stub, SWARM_IDENTITY: join(dir, "id.json"), ...env },
       encoding: "utf8",
     });
@@ -58,4 +63,9 @@ assert.equal(r.code, 0);
 assert.match(r.out, /hasMore true/);
 assert.match(r.out, /\[reply\] m2 from agent_y: \{"text":"obj"\}/);
 
+r = runOaf({ STUB_MODE: "options" });
+assert.equal(r.code, 1);
+assert.match(r.out, /reachable: false/);
+
+rmSync(dir, { recursive: true, force: true });
 console.log("oaf-daily tests passed");
