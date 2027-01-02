@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { merkleRoot, merkleLeafHash, merkleProof, verifyMerkleProof, bytesToHex, sha256Hex } from '../src/index.js';
+import { runInNewContext } from 'node:vm';
+import { merkleRoot, merkleLeafHash, merkleProof, verifyMerkleProof, verifyPollProof, bytesToHex, sha256Hex } from '../src/index.js';
 
 /**
  * Independent reference implementation, transcribed from RFC 6962 section 2.1 rather
@@ -132,6 +133,57 @@ describe('merkleProof / verifyMerkleProof', () => {
     expect(await verifyMerkleProof(set[1], huge, root)).toBe(false);
     expect(Date.now() - started).toBeLessThan(1000);
   });
+
+  it('returns false for a missing or non-object proof instead of throwing', async () => {
+    const set = await hashes(3);
+    const root = bytesToHex(await merkleRoot(set));
+    for (const candidate of [null, undefined, 'proof', 42]) {
+      expect(await verifyMerkleProof(set[0], candidate as any, root)).toBe(false);
+    }
+  });
+
+  it('requires the leaf hash to be a 32-byte Uint8Array', async () => {
+    // Single-leaf tree: without the length check any byte string whose hex
+    // equals the root would verify, e.g. 0xab against root "ab".
+    const single = { leafIndex: 0, leafCount: 1, path: [] };
+    expect(await verifyMerkleProof(new Uint8Array([0xab]), single, 'ab')).toBe(false);
+    const set = await hashes(3);
+    const root = bytesToHex(await merkleRoot(set));
+    const proof = await merkleProof(0, set);
+    expect(await verifyMerkleProof(set[0].slice(0, 31), proof, root)).toBe(false);
+    expect(await verifyMerkleProof(new Uint8Array(33), proof, root)).toBe(false);
+    expect(await verifyMerkleProof(bytesToHex(set[0]) as any, proof, root)).toBe(false);
+  });
+
+  it('accepts a leaf hash from another realm (node:vm Uint8Array)', async () => {
+    const set = await hashes(3);
+    const root = bytesToHex(await merkleRoot(set));
+    const proof = await merkleProof(0, set);
+    const ForeignUint8Array = runInNewContext('Uint8Array') as typeof Uint8Array;
+    const foreign = new ForeignUint8Array(set[0]);
+    expect(foreign instanceof Uint8Array).toBe(false);
+    expect(await verifyMerkleProof(foreign, proof, root)).toBe(true);
+  });
+
+  it('verifyPollProof returns false for null leafBytes instead of throwing', async () => {
+    const set = await hashes(3);
+    const root = bytesToHex(await merkleRoot(set));
+    const proof = await merkleProof(0, set);
+    expect(await verifyPollProof(null as any, proof, root)).toBe(false);
+    expect(await verifyPollProof(undefined as any, proof, root)).toBe(false);
+    expect(await verifyPollProof(42 as any, proof, root)).toBe(false);
+  });
+
+  it('validates rootHex like a sibling: 64 hex digits, optional 0x, either case', async () => {
+    const set = await hashes(3);
+    const root = bytesToHex(await merkleRoot(set));
+    const proof = await merkleProof(0, set);
+    expect(await verifyMerkleProof(set[0], proof, root.toUpperCase())).toBe(true);
+    expect(await verifyMerkleProof(set[0], proof, `0x${root}`)).toBe(true);
+    for (const bad of [null, 42, root.slice(0, 62), 'z'.repeat(64)]) {
+      expect(await verifyMerkleProof(set[0], proof, bad as any)).toBe(false);
+    }
+  });
 });
 
 describe('merkleProof input validation', () => {
@@ -139,5 +191,7 @@ describe('merkleProof input validation', () => {
     const set = await hashes(3);
     await expect(merkleProof(-1, set)).rejects.toThrow('leafIndex out of range');
     await expect(merkleProof(3, set)).rejects.toThrow('leafIndex out of range');
+    await expect(merkleProof(0.5, set)).rejects.toThrow('leafIndex out of range');
+    await expect(merkleProof(Number.NaN, set)).rejects.toThrow('leafIndex out of range');
   });
 });
