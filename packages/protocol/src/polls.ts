@@ -331,6 +331,8 @@ export async function pollProof(tally: PollTally, candidates: StoredEnvelope[], 
 }
 
 export async function verifyPollProof(leafBytes: string, proof: MerkleProof, root: string): Promise<boolean> {
+  if (typeof leafBytes !== 'string') return false;
+  if (!proof || typeof proof !== 'object') return false;
   return verifyMerkleProof(await merkleLeafHash(leafBytes), proof, root);
 }
 

@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { merkleRoot, merkleLeafHash, merkleProof, verifyMerkleProof, bytesToHex, sha256Hex } from '../src/index.js';
 
 /**
@@ -99,6 +99,50 @@ describe('merkleProof / verifyMerkleProof', () => {
     expect(await verifyMerkleProof(set[0], { ...proof, path: proof.path.map((p) => `0x${p}`) }, root)).toBe(true);
   });
 
+  it('accepts upper-case and 0x-prefixed root hex, matching sibling hashes', async () => {
+    const set = await hashes(3);
+    const root = bytesToHex(await merkleRoot(set));
+    const proof = await merkleProof(1, set);
+    expect(await verifyMerkleProof(set[1], proof, root.toUpperCase())).toBe(true);
+    expect(await verifyMerkleProof(set[1], proof, `0x${root.toUpperCase()}`)).toBe(true);
+  });
+
+  it('returns false for malformed proof, root and leaf inputs instead of throwing', async () => {
+    const set = await hashes(3);
+    const root = bytesToHex(await merkleRoot(set));
+    const proof = await merkleProof(1, set);
+    const bad: Array<[string, () => Promise<boolean>]> = [
+      ['null proof', () => verifyMerkleProof(set[1], null as any, root)],
+      ['undefined proof', () => verifyMerkleProof(set[1], undefined as any, root)],
+      ['string proof', () => verifyMerkleProof(set[1], 'not a proof' as any, root)],
+      ['non-string root', () => verifyMerkleProof(set[1], proof, null as any)],
+      ['short root', () => verifyMerkleProof(set[1], proof, 'deadbeef')],
+      ['short 0x-prefixed root', () => verifyMerkleProof(set[1], proof, `0x${root.slice(0, 62)}`)],
+      ['non-hex root', () => verifyMerkleProof(set[1], proof, 'z'.repeat(64))],
+      ['short leaf hash', () => verifyMerkleProof(set[1].slice(0, 31), proof, root)],
+      ['long leaf hash', () => verifyMerkleProof(new Uint8Array(33), proof, root)],
+      ['non-byte leaf hash', () => verifyMerkleProof('not bytes' as any, proof, root)],
+    ];
+    for (const [label, run] of bad) {
+      expect(await run(), label).toBe(false);
+    }
+  });
+
+  it('does no hashing for malformed proof, root or leaf inputs', async () => {
+    const set = await hashes(2);
+    const root = bytesToHex(await merkleRoot(set));
+    const proof = await merkleProof(0, set);
+    const digest = vi.spyOn(crypto.subtle, 'digest');
+    try {
+      expect(await verifyMerkleProof(set[0], null as any, root)).toBe(false);
+      expect(await verifyMerkleProof(set[0], proof, 'bad')).toBe(false);
+      expect(await verifyMerkleProof(set[0].slice(1), proof, root)).toBe(false);
+      expect(digest).not.toHaveBeenCalled();
+    } finally {
+      digest.mockRestore();
+    }
+  });
+
   it('returns false, and does no hashing, for structurally invalid proofs', async () => {
     const set = await hashes(3);
     const root = bytesToHex(await merkleRoot(set));
@@ -134,10 +178,26 @@ describe('merkleProof / verifyMerkleProof', () => {
   });
 });
 
+describe('merkleLeafHash input validation', () => {
+  it('accepts strings and Uint8Arrays (including Buffers) and rejects other values', async () => {
+    expect(bytesToHex(await merkleLeafHash(Buffer.from('leaf-0')))).toBe(bytesToHex(await merkleLeafHash('leaf-0')));
+    for (const bad of [null, undefined, 42, { length: 1, 0: 1 }]) {
+      await expect(merkleLeafHash(bad as any)).rejects.toThrow('merkleLeafHash expects a string or Uint8Array');
+    }
+  });
+});
+
 describe('merkleProof input validation', () => {
   it('throws for an out-of-range leaf index', async () => {
     const set = await hashes(3);
     await expect(merkleProof(-1, set)).rejects.toThrow('leafIndex out of range');
     await expect(merkleProof(3, set)).rejects.toThrow('leafIndex out of range');
+  });
+
+  it('throws for non-integer leaf indexes instead of returning an unusable proof', async () => {
+    const set = await hashes(3);
+    await expect(merkleProof(0.5, set)).rejects.toThrow('leafIndex out of range');
+    await expect(merkleProof(Number.NaN, set)).rejects.toThrow('leafIndex out of range');
+    await expect(merkleProof(Number.POSITIVE_INFINITY, set)).rejects.toThrow('leafIndex out of range');
   });
 });

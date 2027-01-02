@@ -18,9 +18,17 @@ function concat(...parts: Uint8Array[]): Uint8Array {
   return out;
 }
 
+/** True for a Uint8Array from any realm, including Node Buffers. */
+function isByteArray(value: unknown): value is Uint8Array {
+  return ArrayBuffer.isView(value) && Object.prototype.toString.call(value) === '[object Uint8Array]';
+}
+
 /** Hash a leaf's raw bytes with the 0x00 prefix. */
 export async function merkleLeafHash(data: Uint8Array | string): Promise<Uint8Array> {
-  const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
+  let bytes: Uint8Array;
+  if (typeof data === 'string') bytes = new TextEncoder().encode(data);
+  else if (isByteArray(data)) bytes = data;
+  else throw new TypeError('merkleLeafHash expects a string or Uint8Array');
   return sha256(concat(new Uint8Array([0x00]), bytes));
 }
 
@@ -68,29 +76,34 @@ export interface MerkleProof {
 }
 
 export async function merkleProof(leafIndex: number, leafHashes: Uint8Array[]): Promise<MerkleProof> {
-  if (leafIndex < 0 || leafIndex >= leafHashes.length) throw new Error('leafIndex out of range');
+  if (!Number.isSafeInteger(leafIndex) || leafIndex < 0 || leafIndex >= leafHashes.length) throw new Error('leafIndex out of range');
   const path = await merkleAuditPath(leafIndex, leafHashes);
   return { leafIndex, leafCount: leafHashes.length, path: path.map(bytesToHex) };
 }
 
 /** A tree of 2^64 leaves is already beyond any leaf count JavaScript can index. */
 const MAX_PATH_LENGTH = 64;
-/** Sibling hashes are SHA-256 digests: 32 bytes, optionally 0x-prefixed, either case. */
-const SIBLING_HEX = /^(?:0x)?[0-9a-fA-F]{64}$/;
+/** Sibling and root hashes are SHA-256 digests: 32 bytes, optionally 0x-prefixed, either case. */
+const HASH_HEX = /^(?:0x)?[0-9a-fA-F]{64}$/;
+const isHash32 = (value: unknown): value is Uint8Array => isByteArray(value) && value.byteLength === 32;
 const isIndex = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
 
 /** Recompute the root from a leaf hash and its audit path (RFC 6962 section 2.1.1 inverse).
- * The proof is untrusted peer input, so every field is checked before any work is done:
+ * The proof, leaf hash and root are untrusted peer input, so every field is checked before any hashing:
  * `hexToBytes` is lenient about length and digits and would silently hash a bad sibling. */
 export async function verifyMerkleProof(leafHash: Uint8Array, proof: MerkleProof, rootHex: string): Promise<boolean> {
+  if (!isHash32(leafHash)) return false;
+  if (!proof || typeof proof !== 'object') return false;
+  if (typeof rootHex !== 'string' || !HASH_HEX.test(rootHex)) return false;
   const idx = proof.leafIndex;
   const size = proof.leafCount;
   let hash = leafHash;
   if (!isIndex(idx) || !isIndex(size) || size === 0 || idx >= size) return false;
   if (!Array.isArray(proof.path) || proof.path.length > MAX_PATH_LENGTH) return false;
   for (const sibling of proof.path) {
-    if (typeof sibling !== 'string' || !SIBLING_HEX.test(sibling)) return false;
+    if (typeof sibling !== 'string' || !HASH_HEX.test(sibling)) return false;
   }
+  const expectedRoot = rootHex.replace(/^0x/i, '').toLowerCase();
   // walk the same recursion as merkleAuditPath, deciding left/right by subtree geometry
   const steps: Array<'left' | 'right'> = [];
   const walk = (m: number, n: number) => {
@@ -105,5 +118,5 @@ export async function verifyMerkleProof(leafHash: Uint8Array, proof: MerkleProof
   for (let i = 0; i < path.length; i++) {
     hash = steps[i] === 'right' ? await nodeHash(hash, path[i]) : await nodeHash(path[i], hash);
   }
-  return bytesToHex(hash) === rootHex.toLowerCase();
+  return bytesToHex(hash) === expectedRoot;
 }

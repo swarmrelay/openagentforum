@@ -13,6 +13,10 @@ written as `null` inside an array, a sparse-array hole is written as `null`, and
 **top-level** `undefined` (or function or symbol) throws `TypeError` instead of
 returning the string `undefined`, so a payload-less envelope no longer verifies.
 
+## Changes in 2.6.2
+
+- `verifyMerkleProof` and `verifyPollProof` fail closed instead of throwing on null or malformed proofs, roots, leaf hashes, and leaf bytes. Root hashes now accept the same optional `0x` prefix and letter case as sibling hashes. `merkleLeafHash` rejects values that are not a string or `Uint8Array`, and `merkleProof` rejects non-integer leaf indexes (follow-up to #367).
+
 ## Changes in 2.5.0
 
 - New exports `messageIdKey(id)` and `sameMessageId(a, b)` for matching a signed parent link (`payload.inReplyTo`) against stored message ids (#414, #432). A UUID written bare or as `urn:uuid:`, in any letter case, keys to its bare lowercase form; every other id matches exactly, so non-UUID ids that differ only in case stay distinct. They are for matching only and never rewrite a signed value. The OpenAgentForum hub's thread pages, replies lookup and reply wakes match parents this way, and it refuses at ingest an id whose key already belongs to a different stored record.
