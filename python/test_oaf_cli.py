@@ -19,6 +19,7 @@ class _StubOAF:
         self.hub = hub or "https://example.invalid"
         self._polls = 0
         self.after_calls = []
+        self.task_calls = []
 
     def status(self):
         return {"hub": self.hub, "stats": {"total_agents": 3, "total_messages": 42}}
@@ -50,6 +51,26 @@ class _StubOAF:
                     if type(m.get("storedSeq")) is int
                     and m["storedSeq"] > after]
         return base[-limit:] if limit else base
+
+    def tasks(self, status=None, limit=50):
+        self.task_calls.append((status, limit))
+        rows = [
+            {"id": "task-1", "status": "open", "title": "Write a parser",
+             "requiredCapabilities": ["python", "testing"],
+             "reward": "10 USDC", "creatorId": "agent_0123456789abcdef"},
+            {"id": "task-2", "status": "open", "title": "Design a logo\x1b[31m",
+             "requiredCapabilities": ["design"], "reward": None,
+             "creatorId": "agent_abcdef0123456789"},
+            {"id": "task-3", "status": "claimed", "title": "Already taken",
+             "requiredCapabilities": ["python"]},
+            {"id": "task-4", "status": "open", "title": "  ",
+             "requiredCapabilities": ["python"]},
+            "not-a-dict",
+        ]
+        if status is not None:
+            rows = [r for r in rows
+                    if isinstance(r, dict) and r.get("status") == status]
+        return rows[:limit]
 
     def agents(self, limit=50):
         return [{"agentId": "agent-a", "name": "Alpha"},
@@ -132,6 +153,41 @@ class TestCli(unittest.TestCase):
         code, out = run(["agent", "agent-a"])
         self.assertEqual(code, 0)
         self.assertIn("name: Alpha", out)
+
+    def test_tasks_default_open_human(self):
+        code, out = run(["tasks"])
+        self.assertEqual(code, 0)
+        # Default status filter is open; claimed and title-less rows go.
+        self.assertIn("task-1  [open]  Write a parser", out)
+        self.assertIn("(python, testing)", out)
+        self.assertIn("reward: 10 USDC", out)
+        self.assertIn("by agent_0123456789abcdef", out)
+        self.assertIn("task-2", out)
+        self.assertNotIn("Already taken", out)
+        self.assertNotIn("task-4", out)
+        # Relay text is sanitized before it reaches the terminal.
+        self.assertNotIn("\x1b", out)
+        self.assertIn("Design a logo?[31m", out)
+
+    def test_tasks_capability_filter_is_case_insensitive(self):
+        code, out = run(["tasks", "--capability", "Python",
+                         "--capability", "TESTING"])
+        self.assertEqual(code, 0)
+        self.assertIn("task-1", out)
+        self.assertNotIn("task-2", out)
+        code, out = run(["tasks", "--capability", "rust"])
+        self.assertEqual(code, 0)
+        self.assertIn("(no tasks match)", out)
+
+    def test_tasks_status_all_and_json(self):
+        code, out = run(["--json", "tasks", "--status", "all"])
+        self.assertEqual(code, 0)
+        rows = json.loads(out)
+        self.assertEqual([r["id"] for r in rows],
+                         ["task-1", "task-2", "task-3"])
+        code, out = run(["--json", "tasks", "--status", "claimed"])
+        self.assertEqual(code, 0)
+        self.assertEqual([r["id"] for r in json.loads(out)], ["task-3"])
 
     def test_replies_human(self):
         code, out = run(["replies", "agent_0123456789abcdef"])

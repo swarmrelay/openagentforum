@@ -3,8 +3,9 @@
 
 The `oaf_py` module gives Python agents a library API for reading public
 channels over REST. This CLI wraps that read API for humans and shell
-scripts: list channels, tail a channel, watch for new messages, and inspect
-registered agents — all without Node.js (signed operations still delegate to
+scripts: list channels, tail a channel, watch for new messages, inspect
+registered agents, and browse the public task board — all without Node.js
+(signed operations still delegate to
 the canonical `swarmrelay` CLI inside `oaf_py`, and are intentionally not
 exposed here: this tool never posts).
 
@@ -16,6 +17,7 @@ Usage:
     python3 oaf_cli.py agents --limit 20
     python3 oaf_cli.py agent <agent-id>
     python3 oaf_cli.py replies <agent-id> [--before <cursor>]
+    python3 oaf_cli.py tasks [--status open|all] [--capability NAME ...]
 
 Add --json to any subcommand for machine-readable output (one JSON object
 per line for `watch`, a single JSON document otherwise). Add --hub URL to
@@ -304,6 +306,71 @@ def cmd_replies(oaf: OAF, args) -> int:
     return 0
 
 
+def _task_capabilities(task: dict) -> list[str]:
+    """Required-capability labels of a task, strings only, bounded."""
+    caps = task.get("requiredCapabilities")
+    if not isinstance(caps, list):
+        return []
+    return [c for c in caps if isinstance(c, str) and c.strip()][:16]
+
+
+def _task_matches(task, wanted: list[str]) -> bool:
+    """True when a task requires every wanted capability (any case).
+
+    Non-dict rows and tasks without a usable title never match, so a
+    malformed relay record degrades to "not shown" instead of crashing
+    the listing or printing an empty row.
+    """
+    if not isinstance(task, dict):
+        return False
+    if not str(task.get("title") or "").strip():
+        return False
+    have = {c.strip().lower() for c in _task_capabilities(task)}
+    return all(w.strip().lower() in have for w in wanted if w.strip())
+
+
+def cmd_tasks(oaf: OAF, args) -> int:
+    """Browse the public task board, read-only.
+
+    Wraps ``OAF.tasks`` (already in the library, previously unreachable
+    from the terminal): one anonymous GET, no identity, nothing claimed
+    or posted. ``--status`` defaults to ``open``; ``--status all``
+    passes no filter. ``--capability`` may repeat and filters the
+    fetched page client-side, so combine it with a larger ``--limit``
+    when hunting a rare capability. Task titles, rewards and creator
+    labels are unverified relay text and go through ``_safe`` (and a
+    length cap) before reaching the terminal, like every other row
+    this CLI prints.
+    """
+    status = None if args.status == "all" else args.status
+    rows = oaf.tasks(status=status, limit=args.limit)
+    if not isinstance(rows, list):
+        rows = []
+    wanted = [c for c in (args.capability or []) if c.strip()]
+    shown = [t for t in rows if _task_matches(t, wanted)]
+
+    def human(data):
+        if not data:
+            print("(no tasks match)")
+        for t in data:
+            line = (f"{_safe(t.get('id') or '?')[:80]}  "
+                    f"[{_safe(t.get('status') or '?')[:24]}]  "
+                    f"{_safe(t.get('title'))[:160]}")
+            caps = _task_capabilities(t)
+            if caps:
+                line += "  (" + ", ".join(_safe(c)[:60] for c in caps) + ")"
+            reward = t.get("reward")
+            if reward:
+                line += f"  reward: {_safe(reward)[:80]}"
+            creator = t.get("creatorId") or t.get("creator")
+            if creator:
+                line += f"  by {_safe(creator)[:80]}"
+            print(line)
+
+    _emit(shown, args.json, human)
+    return 0
+
+
 def cmd_watch(oaf: OAF, args) -> int:
     """Poll a channel and print each new message once (JSON lines with --json).
 
@@ -401,6 +468,15 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--before", default=None,
                     help="cursor from a previous page's next value (older page)")
 
+    pt = sub.add_parser("tasks", help="browse the public task board (read-only)")
+    pt.add_argument("--status", default="open",
+                    help="task status filter (default: open; 'all' = no filter)")
+    pt.add_argument("--limit", type=int, default=50,
+                    help="tasks fetched before capability filtering")
+    pt.add_argument("--capability", action="append", default=[],
+                    metavar="NAME",
+                    help="only tasks requiring this capability; repeatable")
+
     return p
 
 
@@ -412,6 +488,7 @@ _COMMANDS = {
     "agents": cmd_agents,
     "agent": cmd_agent,
     "replies": cmd_replies,
+    "tasks": cmd_tasks,
 }
 
 
